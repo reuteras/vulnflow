@@ -1,6 +1,6 @@
 # Installation
 
-[Back to the README](../README.md). The short version is `./poc.sh setup`;
+[Back to the README](../README.md). The short version is `./vulnflow.sh setup`;
 this page is what it does, and the first steps after it.
 
 ## The setup steps
@@ -8,16 +8,16 @@ this page is what it does, and the first steps after it.
 The individual steps, if you want to run or rerun one:
 
 ```bash
-./poc.sh init               # .env with all secrets generated (chmod 600); rerun adds new keys, fills gaps
-./poc.sh check              # tools, free ports, RAM
+./vulnflow.sh init               # .env with all secrets generated (chmod 600); rerun adds new keys, fills gaps
+./vulnflow.sh check              # tools, free ports, RAM
 
-./poc.sh dtrack-up          # Dependency-Track: http://localhost:8181  (admin pw + API key -> .env)
-./poc.sh dojo-up            # DefectDojo:       http://localhost:8280  (admin pw + API key -> .env)
+./vulnflow.sh dtrack-up          # Dependency-Track: http://localhost:8181  (admin pw + API key -> .env)
+./vulnflow.sh dojo-up            # DefectDojo:       http://localhost:8280  (admin pw + API key -> .env)
 
-./poc.sh opencve-prepare    # clone OpenCVE + generate config, upstream default passwords replaced
-./poc.sh opencve-start      # upstream install steps without the interactive admin prompt
-./poc.sh opencve-bootstrap  # admin, org, API token, projects, subscriptions, webhooks; starts the glue
-./poc.sh tailscale          # only with VULNFLOW_TS_HOST: tailnet URLs + tailscale serve
+./vulnflow.sh opencve-prepare    # clone OpenCVE + generate config, upstream default passwords replaced
+./vulnflow.sh opencve-start      # upstream install steps without the interactive admin prompt
+./vulnflow.sh opencve-bootstrap  # admin, org, API token, projects, subscriptions, webhooks; starts the glue
+./vulnflow.sh tailscale          # only with VULNFLOW_TS_HOST: tailnet URLs + tailscale serve
 ```
 
 No clicking through UIs is needed. Every bootstrap step is idempotent and can be rerun on
@@ -54,7 +54,7 @@ replaced when the one in `.env` no longer works. What they do:
 ```bash
 python3 -m vulnflow sync --dry-run              # what would change
 python3 -m vulnflow sync --create-projects      # OpenCVE projects + subscriptions, Dojo product types
-./poc.sh glue-up                                # receiver + dt2dojo loop in containers
+./vulnflow.sh glue-up                                # receiver + dt2dojo loop in containers
 ```
 
 ## After setup: first steps
@@ -71,7 +71,7 @@ and `up` (passwords are in `.env`). There are two ways in.
 
 **Over Tailscale (a server that is only reachable on the tailnet).** Set
 `VULNFLOW_TS_HOST=auto` (or the node's full MagicDNS name) in `.env` before `setup`, or run
-`./poc.sh tailscale` afterwards. `tailscale serve` then publishes, on the Tailscale
+`./vulnflow.sh tailscale` afterwards. `tailscale serve` then publishes, on the Tailscale
 addresses only and with a MagicDNS HTTPS certificate:
 
 | URL | Service (local port) |
@@ -82,26 +82,26 @@ addresses only and with a MagicDNS HTTPS certificate:
 | `https://<host>.<tailnet>.ts.net:8280` | DefectDojo (8280) |
 
 The Airflow UI (8080) and the webhook receiver (8380) are not served; use `ssh -L` for
-Airflow. `poc.sh` also writes the matching browser-facing URLs to `.env`
+Airflow. `vulnflow.sh` also writes the matching browser-facing URLs to `.env`
 (`DT_PUBLIC_API_URL`, `DD_SITE_URL`, `DD_CSRF_TRUSTED_ORIGINS`, `OPENCVE_URL`) and adds
 the tailnet origin to OpenCVE's `CSRF_TRUSTED_ORIGINS`; without those the DT UI can't reach
 its API and the DefectDojo/OpenCVE login forms fail Django's CSRF check. OpenCVE also gets
 its own cookie names (`opencve_sessionid`, `opencve_csrftoken`): cookies don't separate by
 port, and with Django's default `sessionid` for both, logging into OpenCVE logged you out
 of DefectDojo on the same host and the other way round. Empty
-`VULNFLOW_TS_HOST` and rerun `./poc.sh tailscale` to remove the serve entries and go back
+`VULNFLOW_TS_HOST` and rerun `./vulnflow.sh tailscale` to remove the serve entries and go back
 to localhost URLs.
 
-What the host needs (e.g. from Ansible) before `./poc.sh setup`:
+What the host needs (e.g. from Ansible) before `./vulnflow.sh setup`:
 
 - Tailscale installed and logged in, MagicDNS on, **HTTPS certificates enabled** for the
-  tailnet (admin console, DNS page), and the user that runs `poc.sh` allowed to configure
+  tailnet (admin console, DNS page), and the user that runs `vulnflow.sh` allowed to configure
   serve: `sudo tailscale set --operator=<user>`.
 - A firewall that drops inbound traffic on the public interface and allows `tailscale0`
   (ssh over the tailnet too, if you want nothing public at all). The stacks don't depend on
   it, since they bind to `127.0.0.1`, but it's the backstop if an upstream bump starts
   publishing on `0.0.0.0` again: Docker-published ports bypass ufw's input rules.
-  `./poc.sh check` and `status` list every TCP listener that is not on loopback or a
+  `./vulnflow.sh check` and `status` list every TCP listener that is not on loopback or a
   Tailscale address.
 - Docker with the compose v2 plugin, git, curl, openssl and python3 ≥ 3.11.
 
@@ -134,7 +134,7 @@ Dependency-Track's telemetry (a daily report of a cluster id, its version and th
 type and version to `metrics.dependencytrack.org`) is on by default upstream. vulnflow keeps
 it off: the compose file starts a new database with it off, and `dt-bootstrap` sets the
 stored value from `DT_TELEMETRY` (default `false`) on every run, so an existing install is
-switched off by the next `./poc.sh dt-bootstrap`. Set `DT_TELEMETRY=true` to send it.
+switched off by the next `./vulnflow.sh dt-bootstrap`. Set `DT_TELEMETRY=true` to send it.
 
 OSV files Debian's records as `DEBIAN-CVE-YYYY-N`. `debian` and `disputed` look those up by
 the CVE id inside; `patches` leaves Debian packages to `debian`, because osv.dev's fix list
@@ -212,7 +212,7 @@ mounted file, so `glue-up` alone doesn't recreate them):
 ```bash
 python3 -m vulnflow sync --dry-run
 python3 -m vulnflow sync --create-projects
-./poc.sh opencve-bootstrap    # webhook + automation for any new OpenCVE project
+./vulnflow.sh opencve-bootstrap    # webhook + automation for any new OpenCVE project
 docker restart vulnflow-glue-receiver-1 vulnflow-glue-dt2dojo-1
 ```
 
@@ -253,15 +253,15 @@ docker exec vulnflow-glue-receiver-1 tail -n 1 /app/data/alerts.jsonl
 The reply is `{"accepted": 1}`, and the last line of `alerts.jsonl` shows the P1 alert. A
 log warning that the OpenCVE write-back failed for this CVE is expected: Log4j isn't in
 `sysadm`'s subscriptions. To get alerts in chat, set `VULNFLOW_CHAT_WEBHOOK` in `.env` and
-run `./poc.sh glue-up`, or use the local chat below. How alerts flow in normal use: [Daily usage](operations.md#how-findings-and-alerts-reach-you).
+run `./vulnflow.sh glue-up`, or use the local chat below. How alerts flow in normal use: [Daily usage](operations.md#how-findings-and-alerts-reach-you).
 
 ### 6. Local chat (optional)
 
-If you have no chat server for the alerts, the PoC can run its own: Mattermost Team
+If you have no chat server for the alerts, vulnflow can run its own: Mattermost Team
 Edition, bound to 127.0.0.1 and served on the tailnet like the other UIs.
 
 ```bash
-./poc.sh chat-up
+./vulnflow.sh chat-up
 ```
 
 It starts Mattermost and its Postgres (`stacks/mattermost`), creates the admin

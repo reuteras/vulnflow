@@ -1,5 +1,5 @@
 # Weekly newsletter: everything new that matches each team, plus its alerts, KEV hits and
-# reviews due. `./poc.sh schedule install`.
+# reviews due. `./vulnflow.sh schedule install`.
 [Unit]
 Description=vulnflow weekly newsletter
 

@@ -7,7 +7,7 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
 
 - `vulnflow/` is the glue (stdlib-only Python ≥ 3.11): CLI in `__main__.py`, API clients in
   `clients.py`, first-run automation in `bootstrap.py`, webhook receiver in `receiver.py`.
-- `poc.sh` orchestrates the three upstream stacks with each project's *own* install method
+- `vulnflow.sh` orchestrates the three upstream stacks with each project's *own* install method
   (OpenCVE `install.sh`, DefectDojo's compose file, Dependency-Track's quickstart compose)
   plus small overlays in `stacks/` and `deploy/`. Don't merge them into one compose file.
 - Own machines **push**: `scripts/vulnflow-agent.py` runs on each server/laptop from a timer
@@ -22,8 +22,8 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   with curses' window methods so tests drive it with a fake. Marking goes through
   `triage.apply_ignores` like `ignore`; keep the two writing the same analysis and ledger.
 - Email reports: `vulnflow report daily|weekly` (`vulnflow/report.py`) builds the digest;
-  `./poc.sh report` mails it with the host's `sendmail` (no SMTP code or credentials in
-  vulnflow) and `./poc.sh schedule` installs the systemd units in `deploy/timers/`.
+  `./vulnflow.sh report` mails it with the host's `sendmail` (no SMTP code or credentials in
+  vulnflow) and `./vulnflow.sh schedule` installs the systemd units in `deploy/timers/`.
 - Noisy-product chat channels: `[chat.<name>]` in `machines.toml` (`config.ChatChannel`,
   routing in `receiver.route_channels`). Matching alerts leave the team channel for
   `VULNFLOW_CHAT_WEBHOOK_<NAME>` (written by `mm-bootstrap`); the SOC channel is unaffected.
@@ -145,7 +145,7 @@ Things that keep CI and the hooks in agreement. Don't undo them without a reason
   (keep postgres at the same tag as the Dependency-Track and Mattermost stacks, which
   Dependabot bumps). `vulnflow check-updates`
   (`vulnflow/upstreams.py`, from the daily email report) reports when one is due;
-  `./poc.sh upgrade` deploys a merged pin after a database dump.
+  `./vulnflow.sh upgrade` deploys a merged pin after a database dump.
 - Container images use exact tags (with a digest where Dependabot can keep it), never
   floating ones such as `postgres:18-alpine`: `deploy/Dockerfile` is
   `python:X.Y.Z-slim-<debian>` (not `X.Y-slim`), so builds are reproducible and every
@@ -155,7 +155,7 @@ Things that keep CI and the hooks in agreement. Don't undo them without a reason
 
 ## Bootstrap invariants
 
-- `./poc.sh setup` must stay unattended end to end: no prompts, no UI steps. It chains
+- `./vulnflow.sh setup` must stay unattended end to end: no prompts, no UI steps. It chains
   `init`, `check`, `dtrack-up`, `dojo-up`, `opencve-prepare`, `opencve-start`,
   `opencve-bootstrap`, `vulnflow sync --create-projects` and `status`, and relies on each step
   being safe to rerun so a rerun resumes after a failure.
@@ -165,7 +165,7 @@ Things that keep CI and the hooks in agreement. Don't undo them without a reason
   `verify-container-versions`. When bumping `OPENCVE_REF`, diff the `start)` case in
   upstream `docker/install.sh` and mirror any new steps.
 - `opencve-prepare` patches upstream's `scheduler/Dockerfile` to pin `celery`/`kombu`
-  (`opencve_pin_celery` in `poc.sh`; Celery 5.7 breaks Airflow 2.10.4, opencve/opencve#810).
+  (`opencve_pin_celery` in `vulnflow.sh`; Celery 5.7 breaks Airflow 2.10.4, opencve/opencve#810).
   It restores the file before each checkout and skips itself once upstream's
   `requirements.txt` pins celery. Remove it when an `OPENCVE_REF` with the fix is adopted.
 - `opencve-prepare` also patches upstream's `web/Dockerfile` to upgrade Django to the latest
@@ -208,15 +208,15 @@ Things that keep CI and the hooks in agreement. Don't undo them without a reason
   When bumping `OPENCVE_REF`, check the redis service and any new Redis module commands
   (`json()`, `ft()`, `ts()`) in upstream's code.
 - Optional local chat: `stacks/mattermost` (compose project `vulnflow-chat`, Mattermost
-  Team Edition + postgres), started by `./poc.sh chat-up`, not by `setup`. The receiver
+  Team Edition + postgres), started by `./vulnflow.sh chat-up`, not by `setup`. The receiver
   joins its network through `deploy/docker-compose.glue-chat.yml`, and `mm-bootstrap`
   writes `VULNFLOW_CHAT_WEBHOOK` as `http://mattermost:8065/hooks/<id>`. Senders off that
-  network (dt2dojo on the host network, `poc.sh`'s `vulnflow` on the host) get
+  network (dt2dojo on the host network, `vulnflow.sh`'s `vulnflow` on the host) get
   `VULNFLOW_CHAT_HOOK_BASE=http://127.0.0.1:<MM_PORT>` (overlay, wrapper) and
   `receiver.reachable_hook` rewrites the base; never put it in `.env` (the receiver reads it). Keep its phone-home settings off when bumping it.
 - Exposure: every published port binds to 127.0.0.1, and the target server is reachable
   only over Tailscale. Browser access is `tailscale serve` (HTTPS, tailnet only), driven by
-  `VULNFLOW_TS_HOST` (`ts_*` functions in `poc.sh`), never `0.0.0.0` ports or `funnel`.
+  `VULNFLOW_TS_HOST` (`ts_*` functions in `vulnflow.sh`), never `0.0.0.0` ports or `funnel`.
   The serve setup also writes the browser-facing URLs (`DT_PUBLIC_API_URL`, `DD_SITE_URL`,
   `DD_CSRF_TRUSTED_ORIGINS`, `OPENCVE_URL`) and a marked block in OpenCVE's local
   `settings.py` (`CSRF_TRUSTED_ORIGINS`, and always its own `SESSION_COOKIE_NAME` /
@@ -237,5 +237,5 @@ tests or test plugins without asking.
 - The Docker daemon may not be reachable where agents run. `docker compose config`
   validates compose files without it; say explicitly when something could not be run
   against the real services.
-- `poc.sh` must work with both GNU and BSD (macOS) tools: use `sed -i.bak … && rm`, not
+- `vulnflow.sh` must work with both GNU and BSD (macOS) tools: use `sed -i.bak … && rm`, not
   `sed -i`.

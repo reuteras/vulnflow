@@ -23,7 +23,7 @@
   all-interfaces ports 80/8080 to `127.0.0.1:`; for DefectDojo, `stacks/defectdojo/override.yml`
   replaces upstream's all-interfaces 8280/8443 with `127.0.0.1` (`ports: !override`).
   Docker-published ports bypass an input-only host firewall, so this matters even behind one.
-  `./poc.sh check`/`status` warn about any TCP listener outside loopback and the tailnet.
+  `./vulnflow.sh check`/`status` warn about any TCP listener outside loopback and the tailnet.
 - With `VULNFLOW_TS_HOST` set, browser access goes through `tailscale serve`: TLS ends in
   tailscaled, which listens only on the node's Tailscale addresses, so only tailnet members
   that your ACLs allow can reach the UIs. Nothing is published with `tailscale funnel`.
@@ -31,7 +31,7 @@
   chars, the body ≤ 5 MB, and processing runs on a bounded queue.
 - The glue containers run read-only, with no capabilities, `no-new-privileges`, and a non-root
   UID.
-- `./poc.sh init` generates every secret in `.env`; the bootstraps replace the DT
+- `./vulnflow.sh init` generates every secret in `.env`; the bootstraps replace the DT
   `admin/admin` password, DefectDojo's hard-coded `DD_SECRET_KEY`/`DD_CREDENTIAL_AES_256_KEY`
   and OpenCVE's postgres/Airflow passwords plus Airflow's shared Fernet key and webserver
   `secret_key`. Bootstrap inputs and outputs travel via stdin and
@@ -67,7 +67,7 @@ connects in.
 | `registry.defectdojo.com` | DefectDojo `django` and `nginx` images | `setup`, `upgrade` |
 | Docker Hub | `postgres`, `valkey`, `nginx`, `redis/redis-stack`, the Airflow base image, `python` (glue and OpenCVE web images), `mattermost/mattermost-team-edition` (local chat) | `setup`, `upgrade`, `chat-up` |
 | PyPI | Python packages for OpenCVE's locally built images (vulnflow itself has no runtime dependencies) | OpenCVE build |
-| `api.github.com` | Newest releases of DefectDojo, OpenCVE, Dependency-Track and Valkey (anonymous, four requests per run; sends nothing about you) | `./poc.sh check-updates`, the email reports |
+| `api.github.com` | Newest releases of DefectDojo, OpenCVE, Dependency-Track and Valkey (anonymous, four requests per run; sends nothing about you) | `./vulnflow.sh check-updates`, the email reports |
 
 ### Vulnerability data, while running
 
@@ -75,7 +75,7 @@ connects in.
 | --- | --- | --- | --- |
 | NVD (`nist.gov`) | Dependency-Track's NVD mirror (on by default) | nothing about you: it downloads the whole feed | DT UI, Administration |
 | `storage.googleapis.com/osv-vulnerabilities` | Dependency-Track's OSV mirror, for `DT_OSV_ECOSYSTEMS` | nothing about you: it downloads per-ecosystem archives | `DT_OSV_ECOSYSTEMS=` empty before bootstrap, or DT UI |
-| `metrics.dependencytrack.org` | Dependency-Track telemetry, **off** unless `DT_TELEMETRY=true` (`dt-bootstrap` sets it; the compose file keeps a new database from sending at first start) | once a day: a cluster id, the DT version, the database type and version | `DT_TELEMETRY=false` (the default), then `./poc.sh dt-bootstrap` |
+| `metrics.dependencytrack.org` | Dependency-Track telemetry, **off** unless `DT_TELEMETRY=true` (`dt-bootstrap` sets it; the compose file keeps a new database from sending at first start) | once a day: a cluster id, the DT version, the database type and version | `DT_TELEMETRY=false` (the default), then `./vulnflow.sh dt-bootstrap` |
 | GitHub Advisories | Dependency-Track, only if you enable it with a GitHub token ([OSV in Dependency-Track](install.md#2-osv-in-dependency-track)) | the token | off by default |
 | `github.com` | OpenCVE's Airflow DAG pulls `opencve/opencve-kb`, `opencve-nvd`, `opencve-redhat`, `CVEProject/cvelistV5`, `cisagov/vulnrichment` | nothing about you: full git repositories | stop the DAG |
 | `www.cisa.gov` | receiver enrichment and the email reports: CISA KEV list (cached 6 h); `kev-watch` in each `dt2dojo` round (cached 1 h) | nothing about you: one file download | `VULNFLOW_ENRICH_KEV=0` |

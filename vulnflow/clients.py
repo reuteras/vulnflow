@@ -13,7 +13,7 @@ OpenCVE  (checked against the v3.1.0 tag's source: web/opencve/api/v2/)
         status enum: to_evaluate, pending_review, analysis_in_progress,
         remediation_in_progress, evaluated, resolved, not_applicable, risk_accepted
   Webhook notifications are NOT created through the API: v3.1.0 rejects every private URL
-  there. See stacks/opencve/bootstrap_webhooks.py (Django shell, run by poc.sh).
+  there. See stacks/opencve/bootstrap_webhooks.py (Django shell, run by vulnflow.sh).
 Dependency-Track
   PUT  /api/v1/bom  (JSON, base64 BOM, projectTags)                    documented
   GET  /api/v1/project/tag/{tag}                                        documented

@@ -208,7 +208,7 @@ def machines_schema(inv: Inventory) -> dict[str, Any]:
                 **name,
                 "description": "Mattermost channels for noisy products (the Linux kernel, a "
                 "chatty vendor). Alerts for them go there instead of the team's channel; "
-                "`./poc.sh chat-up` creates the channel and its webhook.",
+                "`./vulnflow.sh chat-up` creates the channel and its webhook.",
                 "propertyNames": {
                     "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
                     "not": {"enum": ["alerts", "soc"]},

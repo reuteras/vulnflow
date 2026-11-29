@@ -138,7 +138,7 @@ path = "/srv/myapp"
 # once, naming them all. New findings on your machines whose component CPE matches (DT's
 # linux_kernel, say) go there too, one line per CVE naming every host. The match is on the subscription that made OpenCVE notify, so the
 # product must be subscribed (above or in the inventory): a team subscribed to the whole
-# vendor reports "linux", not "linux:linux_kernel" (chat-up warns). `./poc.sh chat-up`
+# vendor reports "linux", not "linux:linux_kernel" (chat-up warns). `./vulnflow.sh chat-up`
 # (rerun after a change) creates the channel and writes its webhook to
 # VULNFLOW_CHAT_WEBHOOK_<NAME> in .env.
 #   match     "vendor" (all its products) or "vendor:product", NVD names

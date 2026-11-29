@@ -1,5 +1,5 @@
 # Daily newsletter: only what is urgent for a team (its own systems, exploited, or a public
-# exploit), mailed only when there is something. `./poc.sh schedule install`.
+# exploit), mailed only when there is something. `./vulnflow.sh schedule install`.
 [Unit]
 Description=vulnflow daily newsletter
 

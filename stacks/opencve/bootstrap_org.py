@@ -1,5 +1,5 @@
 # Runs INSIDE the OpenCVE webserver container via `manage.py shell` on stdin;
-# poc.sh opencve-bootstrap prepends one line defining the inputs, so secrets never
+# vulnflow.sh opencve-bootstrap prepends one line defining the inputs, so secrets never
 # appear on a command line:
 #   VF = {"org": "<OPENCVE_ORG>", "user": "vulnflow", "token": "<current OPENCVE_TOKEN>",
 #         "admin": {"username": ..., "email": ..., "password": ...}}
@@ -82,7 +82,7 @@ with transaction.atomic():
         raw = OrganizationAPIToken.create_token(
             organization=org,
             name=TOKEN_NAME,
-            description="vulnflow glue (created by poc.sh opencve-bootstrap)",
+            description="vulnflow glue (created by vulnflow.sh opencve-bootstrap)",
             created_by=user,
             access_mode=WRITE,
         )

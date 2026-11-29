@@ -1,6 +1,6 @@
-# <img src="docs/img/vulnflow-logo.svg" alt="vulnflow logo" width="96" align="right"> vulnflow PoC — CVE tracking per team, from servers and code to network and Windows
+# <img src="docs/img/vulnflow-logo.svg" alt="vulnflow logo" width="96" align="right"> vulnflow — CVE tracking per team, from servers and code to network and Windows
 
-A proof of concept for three-layer vulnerability tracking, all self-hosted:
+Three-layer vulnerability tracking, all self-hosted:
 
 | Layer | Tool | What it answers | Local port |
 | --- | --- | --- | --- |
@@ -8,7 +8,7 @@ A proof of concept for three-layer vulnerability tracking, all self-hosted:
 | Match | **OWASP Dependency-Track 5.x** (Apache-2.0) | "Which of *our* apps/hosts contain the affected component?" — from SBOMs | 8181 (UI), 8180 (API) |
 | Work | **DefectDojo** (BSD-3) | "Who owns this finding, what's its status, is the risk accepted until when?" | 8280 |
 | Glue | **vulnflow** (this repo, stdlib Python) | Inventory sync, KEV/EPSS/CIRCL enrichment, priority tiers, routing to teams | 8380 |
-| Chat (optional) | **Mattermost Team Edition** (`./poc.sh chat-up`) | Where the P1/P2 alerts show up, if you have no chat of your own | 8065 |
+| Chat (optional) | **Mattermost Team Edition** (`./vulnflow.sh chat-up`) | Where the P1/P2 alerts show up, if you have no chat of your own | 8065 |
 
 ## Documentation
 
@@ -87,7 +87,7 @@ Requires Docker 25+ with Compose v2, git, openssl, curl, Python 3.11+, ~12 GB RA
 everything, Debian/Ubuntu host.
 
 ```bash
-./poc.sh setup
+./vulnflow.sh setup
 ```
 
 That's the whole installation, unattended: it runs
@@ -95,7 +95,7 @@ That's the whole installation, unattended: it runs
 `vulnflow sync --create-projects` (DefectDojo product types, DT coverage) and `status`, and
 prints the three logins (passwords are in `.env`). The first run takes about an hour, mostly
 OpenCVE's image build and CVE import. Every step is idempotent, so if something fails, fix
-it and run `./poc.sh setup` again; it picks up where it stopped.
+it and run `./vulnflow.sh setup` again; it picks up where it stopped.
 
 Then see [first steps after setup](docs/install.md#after-setup-first-steps) and
 [SBOMs](docs/sboms.md) to get your hosts and apps into Dependency-Track.
@@ -105,27 +105,27 @@ Then see [first steps after setup](docs/install.md#after-setup-first-steps) and
 Stopping and starting later (data is kept in Docker volumes):
 
 ```bash
-./poc.sh down    # stop all stacks
-./poc.sh up      # start them again, e.g. after a reboot; no rebuild, no bootstrap
-./poc.sh status  # containers and health endpoints
+./vulnflow.sh down    # stop all stacks
+./vulnflow.sh up      # start them again, e.g. after a reboot; no rebuild, no bootstrap
+./vulnflow.sh status  # containers and health endpoints
 ```
 
 `up` uses the images and configuration from the last `setup`; after changing versions
-(`DD_REF`, `OPENCVE_REF`, image tags) run `./poc.sh setup` instead.
+(`DD_REF`, `OPENCVE_REF`, image tags) run `./vulnflow.sh setup` instead.
 
 Upgrading a stack to a version pinned in the repository (database dump first):
 
 ```bash
 git pull
-./poc.sh check-updates          # what is pinned, running and released
-./poc.sh upgrade dojo           # or opencve, dtrack
+./vulnflow.sh check-updates          # what is pinned, running and released
+./vulnflow.sh upgrade dojo           # or opencve, dtrack
 ```
 
 See [Updates](docs/operations.md#updates) for what the output means.
 
-To start over from scratch, `./poc.sh destroy` deletes all containers, data volumes,
+To start over from scratch, `./vulnflow.sh destroy` deletes all containers, data volumes,
 `upstream/`, `data/` and `.env` (it lists what it will delete and asks you to type
-`destroy`; `--yes` skips that). Docker images are kept, so the next `./poc.sh setup` is
+`destroy`; `--yes` skips that). Docker images are kept, so the next `./vulnflow.sh setup` is
 faster.
 
 ## Daily usage
@@ -140,10 +140,10 @@ Mostly automatic: agents upload SBOMs daily, `dt2dojo` copies findings to Defect
   that stopped pushing (`python3 -m vulnflow machines`).
 
 Daily and weekly email reports (updates, new P1/P2 alerts, new findings, silent hosts):
-set `VULNFLOW_REPORT_TO` and run `./poc.sh schedule install`, see
+set `VULNFLOW_REPORT_TO` and run `./vulnflow.sh schedule install`, see
 [Email reports](docs/operations.md#email-reports).
 
-In a terminal on the server, `./poc.sh tui` shows findings, alerts, hosts and updates and
+In a terminal on the server, `./vulnflow.sh tui` shows findings, alerts, hosts and updates and
 can mark findings as false positives or accepted risks.
 
 Details, commands and the monthly routine: [Daily usage](docs/operations.md).

@@ -1,4 +1,4 @@
-"""Terminal UI: `vulnflow tui` (`./poc.sh tui` passes the receiver's alert log in).
+"""Terminal UI: `vulnflow tui` (`./vulnflow.sh tui` passes the receiver's alert log in).
 
 Four tabs, read from the same places as the reports:
 
@@ -860,7 +860,7 @@ def make_writer(
 
 def read_alerts(path: Path | None) -> list[str]:
     if path is None:
-        return ["(no alert log: run through ./poc.sh tui)"]
+        return ["(no alert log: run through ./vulnflow.sh tui)"]
     try:
         return path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError as e:

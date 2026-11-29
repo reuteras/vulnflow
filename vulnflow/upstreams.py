@@ -1,4 +1,4 @@
-"""Upstream versions of the stacks poc.sh installs: `python -m vulnflow check-updates`.
+"""Upstream versions of the stacks vulnflow.sh installs: `python -m vulnflow check-updates`.
 
 Each component has three versions:
 
@@ -16,7 +16,7 @@ and two possible actions:
     upstream > pinned   bump the pin in the repository. DD_REF and OPENCVE_REF by hand after
                         the checks in AGENTS.md ("Bootstrap invariants"); the DT images come
                         as a Dependabot PR.
-    pinned > running    ./poc.sh upgrade <component> (dump of its database, then deploy).
+    pinned > running    ./vulnflow.sh upgrade <component> (dump of its database, then deploy).
 
 Releases younger than the cooldown are listed as information only. Upstream behaviour relied
 on (checked 2026-11-24): GET https://api.github.com/repos/<repo>/releases returns
@@ -47,16 +47,16 @@ DD_OVERRIDE = "stacks/defectdojo/override.yml"
 
 @dataclass(frozen=True)
 class Component:
-    name: str  # poc.sh upgrade <name>
+    name: str  # vulnflow.sh upgrade <name>
     title: str
     repo: str  # GitHub owner/name
     same_major: bool  # compare only within the pinned major (parallel release lines)
     bump: str  # how a newer upstream release gets pinned
-    deploy: str = ""  # how a pinned version reaches the server (default ./poc.sh upgrade)
+    deploy: str = ""  # how a pinned version reaches the server (default ./vulnflow.sh upgrade)
 
     @property
     def deploy_cmd(self) -> str:
-        return self.deploy or f"./poc.sh upgrade {self.name}"
+        return self.deploy or f"./vulnflow.sh upgrade {self.name}"
 
 
 _REF_BUMP = "in .env.example after the AGENTS.md checks"
@@ -76,7 +76,7 @@ COMPONENTS = (
         "valkey-io/valkey",
         True,
         f"bump the valkey image (tag and digest) in {DD_OVERRIDE} by hand",
-        deploy="./poc.sh dojo-up",
+        deploy="./vulnflow.sh dojo-up",
     ),
 )
 
@@ -172,7 +172,7 @@ def running_tag(project: str, service: str) -> str:
     """Image tag of a running compose service's container ("" when not running)."""
     try:
         out = subprocess.run(  # noqa: S603 - fixed argv, no shell
-            [  # noqa: S607 - docker from PATH, as everywhere in poc.sh
+            [  # noqa: S607 - docker from PATH, as everywhere in vulnflow.sh
                 "docker",
                 "ps",
                 "--filter",

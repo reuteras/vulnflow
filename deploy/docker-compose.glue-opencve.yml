@@ -1,7 +1,7 @@
-# Overlay for docker-compose.glue.yml, added by poc.sh when OpenCVE's network exists.
+# Overlay for docker-compose.glue.yml, added by vulnflow.sh when OpenCVE's network exists.
 # OpenCVE (upstream install.sh, compose project "opencve") posts webhooks to
 # http://vulnflow-receiver:${VULNFLOW_PORT}/opencve on its own network; its SSRF guard
-# only allows that because poc.sh opencve-bootstrap allowlists the network's subnet.
+# only allows that because vulnflow.sh opencve-bootstrap allowlists the network's subnet.
 services:
   receiver:
     networks:

@@ -1,5 +1,5 @@
-# Optional local chat for the PoC: Mattermost Team Edition, so P1/P2 alerts from the
-# receiver have somewhere to go without an outside chat service. `./poc.sh chat-up` starts
+# Optional local chat for vulnflow: Mattermost Team Edition, so P1/P2 alerts from the
+# receiver have somewhere to go without an outside chat service. `./vulnflow.sh chat-up` starts
 # it, creates the admin, team `vulnflow`, channel `alerts` and an incoming webhook, and
 # points VULNFLOW_CHAT_WEBHOOK at it (vulnflow/bootstrap.py, bootstrap_mattermost).
 #   - Mattermost 12.1 needs PostgreSQL 15+
@@ -21,7 +21,7 @@ services:
     environment:
       TZ: "UTC"
       MM_SQLSETTINGS_DRIVERNAME: "postgres"
-      MM_SQLSETTINGS_DATASOURCE: "postgres://mattermost:${MM_DB_PASSWORD:?set MM_DB_PASSWORD in .env (./poc.sh init)}@postgres:5432/mattermost?sslmode=disable&connect_timeout=10"
+      MM_SQLSETTINGS_DATASOURCE: "postgres://mattermost:${MM_DB_PASSWORD:?set MM_DB_PASSWORD in .env (./vulnflow.sh init)}@postgres:5432/mattermost?sslmode=disable&connect_timeout=10"
       MM_SERVICESETTINGS_SITEURL: "${MM_SITE_URL:-http://localhost:8065}"
       MM_SERVICESETTINGS_ENABLEINCOMINGWEBHOOKS: "true"
       MM_SERVICESETTINGS_ENABLESECURITYFIXALERT: "false"
@@ -51,7 +51,7 @@ services:
     environment:
       POSTGRES_DB: "mattermost"
       POSTGRES_USER: "mattermost"
-      POSTGRES_PASSWORD: "${MM_DB_PASSWORD:?set MM_DB_PASSWORD in .env (./poc.sh init)}"
+      POSTGRES_PASSWORD: "${MM_DB_PASSWORD:?set MM_DB_PASSWORD in .env (./vulnflow.sh init)}"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
