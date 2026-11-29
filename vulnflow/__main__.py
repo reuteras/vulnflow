@@ -12,6 +12,7 @@ import time
 from dataclasses import asdict
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .clients import OSV, DefectDojo, DependencyTrack, OpenCVE, project_label
 from .config import (
@@ -30,6 +31,9 @@ from .intel import Enricher, KevCache, VulnCheckKev
 from .jobs import dt_to_dojo, sync_inventory
 from .priority import assess
 from .ranking import Ranked, Ranker
+
+if TYPE_CHECKING:
+    from .web import Service
 
 
 def _enricher(data_dir: Path) -> Enricher:
@@ -320,6 +324,44 @@ def _dt_ui_url() -> str:
     u = urlsplit(api)
     host = u.hostname or ""
     return urlunsplit((u.scheme, f"{host}:{env('DT_UI_PORT', '8181') or '8181'}", "", "", ""))
+
+
+def _start_page_services() -> list[Service]:
+    """The start page's cards from the browser-facing URLs in .env (vulnflow.sh writes them
+    for VULNFLOW_TS_HOST); Mattermost only when mm-bootstrap pointed the chat at it."""
+    from .receiver import MM_HOOK_BASE
+    from .web import Service
+
+    services = [
+        Service(
+            "OpenCVE",
+            env("OPENCVE_URL", "http://localhost"),
+            "CVE feed, subscriptions and alerts per team",
+            env("OPENCVE_ADMIN_USER", "admin") or "admin",
+        ),
+        Service(
+            "Dependency-Track",
+            _dt_ui_url(),
+            "SBOMs of hosts, devices and repositories, and their findings",
+            "admin",
+        ),
+        Service(
+            "DefectDojo",
+            env("DD_SITE_URL"),
+            "Findings per team (product type) for triage",
+            env("DD_ADMIN_USER", "admin") or "admin",
+        ),
+    ]
+    if env("VULNFLOW_CHAT_WEBHOOK").startswith(MM_HOOK_BASE.rstrip("/") + "/"):
+        services.append(
+            Service(
+                "Mattermost",
+                env("MM_SITE_URL"),
+                "Alert channels",
+                env("MM_ADMIN_USER", "admin") or "admin",
+            )
+        )
+    return services
 
 
 def _kev_index(data_dir: Path) -> dict[str, dict]:
@@ -1181,6 +1223,10 @@ def main(argv: list[str] | None = None) -> int:
         help="repeat every N seconds (for running as a service)",
     )
 
+    wb = sub.add_parser("web", help="serve the start page (links to the services)")
+    wb.add_argument("--host", default="0.0.0.0")  # noqa: S104 - runs in a container
+    wb.add_argument("--port", type=int, default=None)
+
     sv = sub.add_parser("serve", help="run the OpenCVE webhook receiver")
     sv.add_argument("--host", default="0.0.0.0")  # noqa: S104 - runs in a container
     sv.add_argument("--port", type=int, default=None)
@@ -1502,6 +1548,15 @@ def main(argv: list[str] | None = None) -> int:
         for w in chat_channel_warnings(mm_machines.chat_channels, mm_inv.teams):
             print(f"  warn  {w}")
         return _mm_bootstrap(a.env_file, a.wait, mm_machines)
+    if a.cmd == "web":
+        from .web import render, serve
+
+        serve(
+            render(_start_page_services()),
+            a.host,
+            a.port or int(env("VULNFLOW_WEB_PORT", "8381") or 8381),
+        )
+        return 0
     if a.cmd == "check-updates":
         from .upstreams import check, report
 

@@ -217,8 +217,12 @@ Things that keep CI and the hooks in agreement. Don't undo them without a reason
 - Exposure: every published port binds to 127.0.0.1, and the target server is reachable
   only over Tailscale. Browser access is `tailscale serve` (HTTPS, tailnet only), driven by
   `VULNFLOW_TS_HOST` (`ts_*` functions in `vulnflow.sh`), never `0.0.0.0` ports or `funnel`.
-  Every service has its own tailnet port (OpenCVE `OPENCVE_TS_PORT`, 8480); 443 stays free
-  for a vulnflow start page.
+  Every service has its own tailnet port (OpenCVE `OPENCVE_TS_PORT`, 8480); 443 is the start
+  page (glue service `web`, `vulnflow/web.py`, 127.0.0.1:`VULNFLOW_WEB_PORT`): links built
+  from the browser-facing URLs in `.env` and login user names, never secrets, no scripts or
+  forms. A new browser-facing service gets a card there (`_start_page_services`).
+  `tailscale serve` can't serve a file or directory for a non-root operator, so every serve
+  target is a 127.0.0.1 port.
   The serve setup also writes the browser-facing URLs (`DT_PUBLIC_API_URL`, `DD_SITE_URL`,
   `DD_CSRF_TRUSTED_ORIGINS`, `OPENCVE_URL`) and a marked block in OpenCVE's local
   `settings.py` (`CSRF_TRUSTED_ORIGINS`, `WEB_BASE_URL` with Airflow's

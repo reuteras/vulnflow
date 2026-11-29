@@ -173,7 +173,7 @@ cmd_check() {
   load_env
   local p
   for p in 80 8080 "${DT_API_PORT:-8180}" "${DT_UI_PORT:-8181}" "${DD_PORT:-8280}" 8443 \
-    "${VULNFLOW_PORT:-8380}"; do
+    "${VULNFLOW_PORT:-8380}" "${VULNFLOW_WEB_PORT:-8381}"; do
     if port_free "$p"; then echo "  port $p free"; else warn "port $p already in use"; fi
   done
   check_exposure
@@ -547,6 +547,7 @@ cmd_glue_up() {
   [[ -n "${VULNFLOW_WEBHOOK_TOKEN:-}" ]] || die "VULNFLOW_WEBHOOK_TOKEN empty"
   glue_compose up -d --build
   log "Receiver: http://127.0.0.1:${VULNFLOW_PORT:-8380}/opencve"
+  log "Start page: http://127.0.0.1:${VULNFLOW_WEB_PORT:-8381}/"
   if docker network inspect "$OPENCVE_NET" >/dev/null 2>&1; then
     log "  and http://vulnflow-receiver:${VULNFLOW_PORT:-8380}/opencve on $OPENCVE_NET"
   fi
@@ -587,7 +588,8 @@ cmd_chat_up() {
 #   https://<host>:DT_UI_PORT  Dependency-Track  -> 127.0.0.1:DT_UI_PORT
 #   https://<host>:DT_API_PORT DT API (the DT UI calls it from the browser; also SBOM uploads)
 #   https://<host>:DD_PORT     DefectDojo        -> 127.0.0.1:DD_PORT
-# https://<host> (443) is left for a vulnflow start page (#140).
+#   https://<host>             start page (links to the above) -> 127.0.0.1:VULNFLOW_WEB_PORT
+#                              (the glue service `web`, `vulnflow web`)
 # Not served: Airflow (8080) and the webhook receiver (OpenCVE reaches it on its docker
 # network). tailscale serve listens on the Tailscale addresses only and keeps its config
 # across reboots. Needs root or `tailscale set --operator=<user>`, and HTTPS certificates
@@ -610,6 +612,8 @@ ts_resolve() {
 }
 
 ts_ports() { # tailnet-port:local-port
+  # The start page takes 443 unless OPENCVE_TS_PORT was set to it
+  if [[ "${OPENCVE_TS_PORT:-8480}" != 443 ]]; then echo "443:${VULNFLOW_WEB_PORT:-8381}"; fi
   printf '%s\n' "${OPENCVE_TS_PORT:-8480}:$OPENCVE_LOCAL_PORT" \
     "${DT_UI_PORT:-8181}:${DT_UI_PORT:-8181}" "${DT_API_PORT:-8180}:${DT_API_PORT:-8180}" "${DD_PORT:-8280}:${DD_PORT:-8280}"
   if chat_installed; then echo "${MM_PORT:-8065}:${MM_PORT:-8065}"; fi
@@ -617,11 +621,6 @@ ts_ports() { # tailnet-port:local-port
 
 ts_serve() { # on|off
   local pub loc
-  # Installs from before OpenCVE got its own port served it on 443; drop that saved entry.
-  # Remove this when the start page (#140) takes 443.
-  if [[ "${OPENCVE_TS_PORT:-8480}" != 443 ]]; then
-    tailscale serve --https=443 off >/dev/null 2>&1 || true
-  fi
   while IFS=: read -r pub loc; do
     if [[ "$1" == on ]]; then
       tailscale serve --bg --https="$pub" "http://127.0.0.1:$loc" >/dev/null \
@@ -729,6 +728,11 @@ print_logins() {
     dt="https://$TS_HOST:${DT_UI_PORT:-8181}" dd="https://$TS_HOST:${DD_PORT:-8280}"
     oc="https://$TS_HOST:${OPENCVE_TS_PORT:-8480}"
   fi
+  if [[ -n "$TS_HOST" ]]; then
+    log "Start page: https://$TS_HOST (links to everything below)"
+  else
+    log "Start page: http://localhost:${VULNFLOW_WEB_PORT:-8381}"
+  fi
   log "Logins (passwords in .env):"
   log "  Dependency-Track $dt  admin / DT_ADMIN_PASSWORD"
   log "  DefectDojo       $dd  ${DD_ADMIN_USER:-admin} / DD_ADMIN_PASSWORD"
@@ -766,6 +770,7 @@ cmd_status() {
   local u urls=("http://localhost:${DT_API_PORT:-8180}/health"
     "http://localhost:${DD_PORT:-8280}/login"
     "http://localhost:${VULNFLOW_PORT:-8380}/healthz"
+    "http://localhost:${VULNFLOW_WEB_PORT:-8381}/healthz"
     "$(opencve_local_url)/")
   if chat_installed; then urls+=("http://localhost:${MM_PORT:-8065}/api/v4/system/ping"); fi
   for u in "${urls[@]}"; do
@@ -831,6 +836,7 @@ cmd_up() {
   wait_http "http://localhost:${DD_PORT:-8280}/login" 600
   wait_http "$(opencve_local_url)/" 300
   wait_http "http://localhost:${VULNFLOW_PORT:-8380}/healthz" 120
+  wait_http "http://localhost:${VULNFLOW_WEB_PORT:-8381}/healthz" 120
   if [[ -n "$TS_HOST" ]]; then
     log "tailscale serve on $TS_HOST"
     ts_serve on
