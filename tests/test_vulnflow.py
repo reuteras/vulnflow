@@ -720,10 +720,15 @@ def test_vulncheck_kev_pages_merges_labels_and_falls_back(tmp_path):
 
     # cached for 6 h: a new cache object downloads nothing
     asked.clear()
-    assert set(
-        KevCache(tmp_path, transport=t, vulncheck=VulnCheckKev(tmp_path, token, transport=t)).index()
-    ) == set(kev)
+    cache = KevCache(tmp_path, transport=t, vulncheck=VulnCheckKev(tmp_path, token, transport=t))
+    assert set(cache.index()) == set(kev)
     assert not asked
+    # each catalog as it lists it (the per-catalog channels): VulnCheck's own entry too
+    by = cache.by_source()
+    assert set(by["CISA"]) == {"CVE-2024-3400"}
+    assert (
+        set(by["VulnCheck"]) == set(kev) and by["VulnCheck"]["CVE-2024-3400"]["kevSource"] == "VulnCheck"
+    )
 
     # stale copy and VulnCheck down: the old copy is used
     old = (tmp_path / "vulncheck-kev.json").stat().st_mtime - 7 * 3600
@@ -738,7 +743,8 @@ def test_vulncheck_kev_pages_merges_labels_and_falls_back(tmp_path):
     assert set(KevCache(tmp_path, transport=down, vulncheck=vc).index()) == set(kev)
     # no copy at all: CISA only, nothing raised
     (tmp_path / "vulncheck-kev.json").unlink()
-    assert set(KevCache(tmp_path, transport=down, vulncheck=vc).index()) == {"CVE-2024-3400"}
+    cache = KevCache(tmp_path, transport=down, vulncheck=vc)
+    assert set(cache.index()) == {"CVE-2024-3400"} and set(cache.by_source()) == {"CISA"}
 
 
 def test_vulncheck_kev_reaches_signals_and_ranking():
@@ -7892,3 +7898,152 @@ def test_start_page_services_from_env(monkeypatch):
     monkeypatch.setenv("VULNFLOW_CHAT_WEBHOOK", "http://mattermost:8065/hooks/abc")
     svc = {s.name: s for s in _start_page_services()}
     assert svc["Mattermost"].url == "https://h.ts.net:8065"
+
+
+def _vc(entry: dict) -> dict:
+    return {**entry, "kevSource": "VulnCheck"}
+
+
+def test_kev_watch_catalog_channels_per_source_record_and_retry(inv, tmp_path):
+    """#136: a channel per catalog, with its own record: CISA adding a CVE VulnCheck listed
+    before is posted in the CISA channel (the team/SOC messages had it once), and a failed
+    channel is retried alone."""
+    from vulnflow import kevwatch
+
+    state = tmp_path / "kev-seen.json"
+    old = _kev_entry("CVE-2020-0001", "Microsoft", "Windows", "2020-01-01")
+    # both catalogs already known to the team/SOC part, as on a running install
+    state.write_text(json.dumps({"seen": ["CVE-2020-0001"], "sources": ["CISA", "VulnCheck"]}))
+    cisa = {"CVE-2020-0001": {**old, "kevSource": "CISA"}}
+    vc = {"CVE-2020-0001": _vc(old)}
+    posts: dict[str, list[str]] = {"CISA": [], "VulnCheck": [], "soc": []}
+    send = {"CISA": posts["CISA"].append, "VulnCheck": posts["VulnCheck"].append}
+
+    def run(cisa, vc, catalog_send=send, **kw):
+        index = {**vc, **cisa}  # CISA's entry wins, like KevCache.index
+        return kevwatch.watch(
+            inv,
+            index,
+            state,
+            lambda: [("dev", "code:web@2", "openssl 3.0.1", "CVE-2026-0300")],
+            None,
+            posts["soc"].append,
+            catalogs={"CISA": cisa, "VulnCheck": vc},
+            catalog_send=catalog_send,
+            **kw,
+        )
+
+    # first run of the channels: record each catalog, post nothing
+    res = run(cisa, vc)
+    assert res.channel_baseline == {"CISA": 1, "VulnCheck": 1} and not any(posts.values())
+    assert kevwatch.load_channels(state) == {"CISA": {"CVE-2020-0001"}, "VulnCheck": {"CVE-2020-0001"}}
+    assert _kev_state(state) == ({"CVE-2020-0001"}, {"CISA", "VulnCheck"})
+
+    # VulnCheck lists one first: VulnCheck channel and SOC get it
+    x = _kev_entry("CVE-2026-0300", "OpenSSL", "OpenSSL", "2026-11-20")
+    vc = {**vc, "CVE-2026-0300": _vc(x)}
+    res = run(cisa, vc)
+    assert not posts["CISA"] and len(posts["soc"]) == 1
+    (m,) = posts["VulnCheck"]
+    assert m.startswith("New in VulnCheck KEV (1):")
+    assert "CVE-2026-0300 OpenSSL OpenSSL: OpenSSL bug (VulnCheck KEV, added 2026-11-20)" in m
+    assert "-> findings in dev" in m
+
+    # CISA adds it later: CISA channel posts it, team/SOC don't again; CISA's channel fails
+    # once and is retried alone
+    cisa = {**cisa, "CVE-2026-0300": {**x, "dateAdded": "2026-11-28", "kevSource": "CISA"}}
+
+    def broken(text):
+        raise OSError("down")
+
+    res = run(cisa, vc, {**send, "CISA": broken})
+    assert res.errors == ["CISA KEV channel delivery failed: down"] and not res.new
+    assert kevwatch.load_channels(state)["CISA"] == {"CVE-2020-0001"}
+    posts["VulnCheck"].clear()
+    res = run(cisa, vc, dry_run=True)
+    assert [h.cve for h in res.channel_new["CISA"]] == ["CVE-2026-0300"] and not posts["CISA"]
+    res = run(cisa, vc)
+    (m,) = posts["CISA"]
+    assert "(CISA KEV, added 2026-11-28)" in m and len(posts["soc"]) == 1 and not posts["VulnCheck"]
+    assert not res.errors and kevwatch.load_channels(state)["CISA"] == set(cisa)
+
+    # no token any more: no VulnCheck catalog, its record stays; a catalog without a
+    # webhook keeps no record
+    res = run(cisa, {}, {"VulnCheck": posts["VulnCheck"].append})
+    assert not res.channel_new and "VulnCheck" in kevwatch.load_channels(state)
+
+
+def test_kev_catalog_message_lists_matches_first_and_caps():
+    from vulnflow import kevwatch
+
+    hits = [
+        kevwatch.KevHit(f"CVE-2026-{i:04d}", "Acme", "Widget", "bug", "2026-11-01", False, "VulnCheck")
+        for i in range(30)
+    ]
+    hits[28].follows = ["network"]
+    msg = kevwatch.format_catalog("VulnCheck", hits, limit=25)
+    assert msg is not None
+    lines = msg.splitlines()
+    assert lines[0] == "New in VulnCheck KEV (30):" and len(lines) == 27
+    assert lines[1].startswith("- CVE-2026-0028") and lines[1].endswith("-> network follows")
+    assert lines[-1] == "(+5 more, all matching nothing of ours)"
+    assert kevwatch.format_catalog("CISA", []) is None
+
+
+def test_kev_watch_cli_catalog_webhook_and_mm_bootstrap_channels(tmp_path, monkeypatch, capsys):
+    from vulnflow.__main__ import main
+
+    catalog = {"vulnerabilities": [_kev_entry("CVE-2020-0001", "Microsoft", "Windows", "2020-01-01")]}
+    posted: list[str] = []
+
+    def hook(m, url, h, b):
+        posted.append(json.loads(b)["text"])
+        return Response(200, b"ok", {})
+
+    t = FakeTransport(
+        {
+            "GET known_exploited_vulnerabilities.json": lambda m, u, h, b: Response(
+                200, json.dumps(catalog).encode(), {}
+            ),
+            "POST chat.example/hooks/kev-cisa": hook,
+        }
+    )
+    monkeypatch.setattr("vulnflow.net.urllib_transport", t)
+    for k, v in {
+        "VULNFLOW_CHAT_WEBHOOK": "",
+        "VULNFLOW_SOC_WEBHOOK": "",
+        "VULNFLOW_KEV_WEBHOOK_CISA": "http://chat.example/hooks/kev-cisa",
+        "VULNFLOW_KEV_WEBHOOK_VULNCHECK": "http://chat.example/hooks/kev-vulncheck",
+        "VULNCHECK_API_TOKEN": "",
+        "VULNFLOW_ENRICH_KEV": "1",
+        "DT_API_KEY": "",
+    }.items():
+        monkeypatch.setenv(k, v)
+    env_file = tmp_path / ".env"
+    env_file.write_text("")
+    args = ["--env-file", str(env_file), "--inventory", str(INV), "--data-dir", str(tmp_path)]
+    assert main([*args, "kev-watch"]) == 0
+    assert "CISA KEV channel, first run, 1 entries recorded" in capsys.readouterr().out
+    catalog["vulnerabilities"].append(_kev_entry("CVE-2026-0011", "Citrix", "NetScaler", "2026-11-25"))
+    (tmp_path / "kev.json").unlink()
+    assert main([*args, "kev-watch"]) == 0
+    assert "new   CISA KEV channel: 1 entries" in capsys.readouterr().out
+    (m,) = posted  # no token: nothing for the VulnCheck webhook
+    assert m.startswith("New in CISA KEV (1):\n- CVE-2026-0011 Citrix NetScaler")
+
+    # mm-bootstrap: kev-cisa always, kev-vulncheck only with a token
+    asked: list[tuple[str, ...]] = []
+
+    def fake_bootstrap(url, *, channels, **kw):
+        asked.append(channels)
+        return {c: f"http://mattermost:8065/hooks/{c}" for c in channels}
+
+    monkeypatch.setattr("vulnflow.bootstrap.bootstrap_mattermost", fake_bootstrap)
+    monkeypatch.setenv("MM_ADMIN_PASSWORD", secrets.token_hex(8))
+    assert main([*args, "mm-bootstrap"]) == 0
+    assert asked[-1] == ("alerts", "soc", "kev-cisa")
+    monkeypatch.setenv("VULNCHECK_API_TOKEN", secrets.token_hex(8))
+    assert main([*args, "mm-bootstrap"]) == 0
+    assert asked[-1] == ("alerts", "soc", "kev-cisa", "kev-vulncheck")
+    written = env_file.read_text()
+    assert "VULNFLOW_KEV_WEBHOOK_VULNCHECK=http://mattermost:8065/hooks/kev-vulncheck" in written

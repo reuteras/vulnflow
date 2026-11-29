@@ -20,6 +20,14 @@ new source (adding a VulnCheck token would otherwise post its 4000+ extra entrie
 entry counts as seen once its messages were delivered, so a failed delivery is retried on
 the next run. A CVE is seen once, whichever catalog listed it first: VulnCheck often lists
 one before CISA, and CISA adding it later is not posted again.
+
+Each catalog can also have a channel of its own (CATALOG_CHANNELS: `kev-cisa`, and
+`kev-vulncheck` with a token): every new entry in that catalog, as the catalog lists it, with
+the same matches as the SOC message. These keep their own record per catalog (`channels` in
+the state file), so CISA adding a CVE that VulnCheck listed weeks ago is still posted in the
+CISA channel; the first run of a channel only records; delivery is tracked per channel. One
+message per run, at most CATALOG_LINES entries (matches first): VulnCheck adds about 13 a
+day, up to ~100 on a busy day (measured over 60 days to 2026-11-29).
 """
 
 from __future__ import annotations
@@ -34,10 +42,16 @@ from pathlib import Path
 from typing import Any
 
 from .config import Inventory
-from .intel import CISA
+from .intel import CISA, VULNCHECK
 
 log = logging.getLogger(__name__)
 STATE_FILE = "kev-seen.json"
+# catalog (kevSource) -> (.env key of its webhook, Mattermost channel mm-bootstrap creates)
+CATALOG_CHANNELS = {
+    CISA: ("VULNFLOW_KEV_WEBHOOK_CISA", "kev-cisa"),
+    VULNCHECK: ("VULNFLOW_KEV_WEBHOOK_VULNCHECK", "kev-vulncheck"),
+}
+CATALOG_LINES = 25
 LOG_FILE = "kev-new.jsonl"  # next to the state: one line per entry posted, for the reports
 
 # (team, project label, component and version, CVE id) of one open finding
@@ -78,6 +92,8 @@ class WatchResult:
     baseline_sources: list[str] = field(default_factory=list)
     new: list[KevHit] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    channel_baseline: dict[str, int] = field(default_factory=dict)  # catalog -> recorded
+    channel_new: dict[str, list[KevHit]] = field(default_factory=dict)  # catalog -> posted
 
 
 def load_seen(path: Path) -> tuple[set[str], set[str]] | None:
@@ -90,12 +106,26 @@ def load_seen(path: Path) -> tuple[set[str], set[str]] | None:
     return {str(c).upper() for c in data.get("seen", [])}, sources
 
 
-def save_seen(path: Path, seen: set[str], sources: set[str]) -> None:
+def load_channels(path: Path) -> dict[str, set[str]]:
+    """catalog -> the CVE IDs its channel has been sent (or recorded on its first run)."""
+    if not path.is_file():
+        return {}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return {str(k): {str(c).upper() for c in v} for k, v in (data.get("channels") or {}).items()}
+
+
+def save_seen(
+    path: Path, seen: set[str], sources: set[str], channels: dict[str, set[str]] | None = None
+) -> None:
+    """channels None keeps what the file has."""
+    if channels is None:
+        channels = load_channels(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(
-        json.dumps({"seen": sorted(seen), "sources": sorted(sources)}) + "\n", encoding="utf-8"
-    )
+    data: dict[str, Any] = {"seen": sorted(seen), "sources": sorted(sources)}
+    if channels:
+        data["channels"] = {k: sorted(v) for k, v in sorted(channels.items())}
+    tmp.write_text(json.dumps(data) + "\n", encoding="utf-8")
     tmp.replace(path)
 
 
@@ -160,6 +190,22 @@ def format_team(hits: list[KevHit], inv: Inventory, opencve_url: str = "") -> st
     return "\n".join(lines)
 
 
+def format_catalog(source: str, hits: list[KevHit], limit: int = CATALOG_LINES) -> str | None:
+    """A catalog's own channel: its new entries, the ones that hit something first."""
+    if not hits:
+        return None
+    ordered = [h for h in hits if h.matched] + [h for h in hits if not h.matched]
+    lines = [f"New in {source} KEV ({len(hits)}):"]
+    lines += [f"- {_head(h)} -> {h.where()}" for h in ordered[:limit]]
+    if len(ordered) > limit:
+        lines.append(
+            f"(+{len(ordered) - limit} more, all matching nothing of ours)"
+            if not any(h.matched for h in ordered[limit:])
+            else f"(+{len(ordered) - limit} more)"
+        )
+    return "\n".join(lines)
+
+
 def format_soc(hits: list[KevHit]) -> str | None:
     """The SOC channel: every new entry, with what it hits."""
     if not hits:
@@ -178,57 +224,99 @@ def watch(
     team_send: Callable[[str], None] | None = None,
     soc_send: Callable[[str], None] | None = None,
     *,
+    catalogs: dict[str, dict[str, dict[str, Any]]] | None = None,
+    catalog_send: dict[str, Callable[[str], None]] | None = None,
     opencve_url: str = "",
     dry_run: bool = False,
 ) -> WatchResult:
     """One run: new KEV entries since the last one, matched and posted. findings is only
-    called when there is something new (it asks Dependency-Track)."""
+    called when there is something new (it asks Dependency-Track), and at most once.
+    catalogs (KevCache.by_source) and catalog_send (catalog -> sender) drive the
+    per-catalog channels; a catalog without a sender keeps no record."""
     res = WatchResult()
+    found: list[Finding] | None = None
+
+    def get_findings() -> list[Finding]:
+        nonlocal found
+        if found is None:
+            try:
+                found = list(findings())
+            except Exception as e:
+                res.errors.append(f"Dependency-Track findings: {e}")
+                found = []
+        return found
+
     current = {c.upper() for c in index}
     sources = {_source(e) for e in index.values()}
     loaded = load_seen(state)
+    channels = load_channels(state)
+    dirty = False
     if loaded is None:
         res.baseline, res.baseline_sources = len(current), sorted(sources)
-        if not dry_run:
-            save_seen(state, current, sources)
-        return res
-    seen, known = loaded
-    unseen = current - seen
-    # a source seen for the first time: record its entries, don't post them
-    quiet = {c for c in unseen if _source(index[c]) not in known}
-    if quiet:
-        res.baseline, res.baseline_sources = len(quiet), sorted(sources - known)
-        seen = seen | quiet
-        if not dry_run:
-            save_seen(state, seen, known | sources)
-    known = known | sources
-    fresh = sorted(unseen - quiet, key=lambda c: (str(index[c].get("dateAdded", "")), c))
-    if not fresh:
-        return res
-    try:
-        found = list(findings())
-    except Exception as e:
-        res.errors.append(f"Dependency-Track findings: {e}")
-        found = []
-    res.new = match(inv, [index[c] for c in fresh], found)
-    if dry_run:
-        return res
-    delivered = True
-    for send, msg, what in (
-        (team_send, format_team(res.new, inv, opencve_url), "chat"),
-        (soc_send, format_soc(res.new), "SOC chat"),
-    ):
+        seen, known, dirty = current, sources, True
+    else:
+        seen, known = loaded
+        unseen = current - seen
+        # a source seen for the first time: record its entries, don't post them
+        quiet = {c for c in unseen if _source(index[c]) not in known}
+        if quiet:
+            res.baseline, res.baseline_sources = len(quiet), sorted(sources - known)
+            seen, dirty = seen | quiet, True
+        if sources - known:
+            known, dirty = known | sources, True
+        fresh = sorted(unseen - quiet, key=lambda c: (str(index[c].get("dateAdded", "")), c))
+        if fresh:
+            res.new = match(inv, [index[c] for c in fresh], get_findings())
+            if not dry_run and _deliver(
+                res,
+                [
+                    (team_send, format_team(res.new, inv, opencve_url), "chat"),
+                    (soc_send, format_soc(res.new), "SOC chat"),
+                ],
+            ):
+                append_log(state.parent / LOG_FILE, res.new)
+                seen, dirty = seen | set(fresh), True
+
+    for source, send in sorted((catalog_send or {}).items()):
+        entries = {c.upper(): e for c, e in ((catalogs or {}).get(source) or {}).items()}
+        if not entries:
+            continue  # VulnCheck without a token (or unavailable): skip, keep the record
+        if source not in channels:
+            res.channel_baseline[source] = len(entries)
+            channels[source], dirty = set(entries), True
+            continue
+        new = sorted(
+            set(entries) - channels[source],
+            key=lambda c: (str(entries[c].get("dateAdded", "")), c),
+        )
+        if not new:
+            continue
+        hits = match(inv, [entries[c] for c in new], get_findings())
+        res.channel_new[source] = hits
+        if not dry_run and _deliver(
+            res, [(send, format_catalog(source, hits), f"{source} KEV channel")]
+        ):
+            channels[source], dirty = channels[source] | set(new), True
+
+    if dirty and not dry_run:
+        save_seen(state, seen, known, channels)
+    return res
+
+
+def _deliver(
+    res: WatchResult, messages: list[tuple[Callable[[str], None] | None, str | None, str]]
+) -> bool:
+    """Send each message that has a sender; False (and an error) when any delivery failed."""
+    ok = True
+    for send, msg, what in messages:
         if send is None or msg is None:
             continue
         try:
             send(msg)
         except Exception as e:
-            delivered = False
+            ok = False
             res.errors.append(f"{what} delivery failed: {e}")
-    if delivered:
-        append_log(state.parent / LOG_FILE, res.new)
-        save_seen(state, seen | set(fresh), known)
-    return res
+    return ok
 
 
 def append_log(path: Path, hits: list[KevHit], now: datetime | None = None) -> None:

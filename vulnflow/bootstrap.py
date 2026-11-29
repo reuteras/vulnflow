@@ -576,6 +576,10 @@ def _mm_login(http: Http, user: str, password: str) -> str:
     return next((v for k, v in r.headers.items() if k.lower() == "token"), "")
 
 
+# Display names where str.title() reads wrong
+MM_DISPLAY_NAMES = {"soc": "SOC", "kev-cisa": "KEV CISA", "kev-vulncheck": "KEV VulnCheck"}
+
+
 def bootstrap_mattermost(
     base_url: str,
     *,
@@ -641,7 +645,7 @@ def _mm_channel_hook(http: Http, team_id: str, channel: str, hook_base: str) -> 
             json_body={
                 "team_id": team_id,
                 "name": channel,
-                "display_name": channel.upper() if channel == "soc" else channel.title(),
+                "display_name": MM_DISPLAY_NAMES.get(channel) or channel.title(),
                 "type": "O",
             },
         )

@@ -72,6 +72,20 @@ counts as seen once its messages were delivered, so a chat outage is retried.
 `dt2dojo --no-kev-watch` turns it off. The vendor match is by name only (KEV's "Palo Alto
 Networks" against NVD's `paloaltonetworks`), not by product or version.
 
+**A channel per catalog.** To follow a catalog without reading the SOC channel, give it a
+channel of its own: `VULNFLOW_KEV_WEBHOOK_CISA` and, with a VulnCheck token,
+`VULNFLOW_KEV_WEBHOOK_VULNCHECK`. `./vulnflow.sh chat-up` creates the local Mattermost's
+`kev-cisa` and `kev-vulncheck` channels and sets both; with another chat, create the channels
+and set the webhook URLs yourself. Each channel gets every new entry in its catalog, as that
+catalog lists it (name, date), with the same matches as the SOC message, in one message per
+round: at most 25 entries, those that hit something first, then a "+N more" line. VulnCheck
+adds about 13 entries a day, and up to about 100 on a busy day (measured over the 60 days to
+2026-11-29); CISA about one. Each channel keeps its own record in `kev-seen.json`: CISA adding
+a CVE that VulnCheck listed weeks earlier is posted in `kev-cisa` (the team and SOC channels
+had it once already). The first run of a channel only records, and a failed post is retried
+for that channel alone. Removing the VulnCheck token stops posts to `kev-vulncheck`; the
+channel stays.
+
 **VulnCheck KEV (optional).** With a free community token from VulnCheck in `.env` as
 `VULNCHECK_API_TOKEN`, vulnflow adds VulnCheck's Known Exploited Vulnerabilities catalog to
 CISA's: in November 2026 it listed 6164 CVEs against CISA's roughly 1800, often because of

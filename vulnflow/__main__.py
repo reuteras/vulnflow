@@ -27,7 +27,7 @@ from .config import (
     load_inventory,
     load_machines,
 )
-from .intel import Enricher, KevCache, VulnCheckKev
+from .intel import CISA, VULNCHECK, Enricher, KevCache, VulnCheckKev
 from .jobs import dt_to_dojo, sync_inventory
 from .priority import assess
 from .ranking import Ranked, Ranker
@@ -151,7 +151,7 @@ def _dt_bootstrap(env_file: str, team_name: str, wait: float) -> int:
 
 def _kev_watch(inv: Inventory, dt: DependencyTrack | None, data_dir: Path, dry_run: bool) -> int:
     """`kev-watch` (and every dt2dojo round): new KEV entries -> chat, see kevwatch.py."""
-    from .kevwatch import STATE_FILE, Finding, watch
+    from .kevwatch import CATALOG_CHANNELS, STATE_FILE, Finding, watch
     from .patches import open_findings
     from .receiver import chat_sender
 
@@ -159,7 +159,9 @@ def _kev_watch(inv: Inventory, dt: DependencyTrack | None, data_dir: Path, dry_r
         print("  skip  kev-watch (VULNFLOW_ENRICH_KEV=0)")
         return 0
     try:
-        index = _kev_cache(data_dir, ttl_seconds=3600).index()
+        cache = _kev_cache(data_dir, ttl_seconds=3600)
+        index = cache.index()
+        catalogs = cache.by_source()
     except Exception as e:
         print(f"  error kev-watch: KEV catalog unavailable: {e}", file=sys.stderr)
         return 1
@@ -185,6 +187,10 @@ def _kev_watch(inv: Inventory, dt: DependencyTrack | None, data_dir: Path, dry_r
         findings,
         chat_sender(team_hook) if team_hook else None,
         chat_sender(soc_hook) if soc_hook else None,
+        catalogs=catalogs,
+        catalog_send={
+            source: chat_sender(env(key)) for source, (key, _) in CATALOG_CHANNELS.items() if env(key)
+        },
         opencve_url=env("OPENCVE_URL"),
         dry_run=dry_run,
     )
@@ -195,7 +201,11 @@ def _kev_watch(inv: Inventory, dt: DependencyTrack | None, data_dir: Path, dry_r
         )
     for h in res.new:
         print(f"  new   {h.cve} {h.vendor} {h.product} ({h.source} KEV) -> {h.where()}")
-    if not res.baseline and not res.new:
+    for source, n in sorted(res.channel_baseline.items()):
+        print(f"  ok    kev-watch: {source} KEV channel, first run, {n} entries recorded")
+    for source, hits in sorted(res.channel_new.items()):
+        print(f"  new   {source} KEV channel: {len(hits)} entries")
+    if not (res.baseline or res.new or res.channel_baseline or res.channel_new):
         print("  ok    kev-watch: nothing new in KEV")
     for msg in res.errors:
         print(f"  error kev-watch: {msg}", file=sys.stderr)
@@ -551,15 +561,23 @@ def _maintenance_dt() -> DependencyTrack | None:
 
 def _mm_bootstrap(env_file: str, wait: float, machines: Machines) -> int:
     from .bootstrap import BootstrapError, bootstrap_mattermost, set_env_values
+    from .kevwatch import CATALOG_CHANNELS
 
     extra = tuple(machines.chat_channels)  # [chat.*]: a channel per noisy product
+    # a channel per KEV catalog: CISA's, and VulnCheck's with a token (a removed token
+    # leaves its channel alone; kev-watch just stops posting there)
+    kev: list[tuple[str, str]] = []
+    if env_flag("VULNFLOW_ENRICH_KEV"):
+        kev.append(CATALOG_CHANNELS[CISA])
+        if env("VULNCHECK_API_TOKEN").strip():
+            kev.append(CATALOG_CHANNELS[VULNCHECK])
 
     try:
         urls = bootstrap_mattermost(
             env("MM_URL", f"http://localhost:{env('MM_PORT', '8065')}"),
             admin_user=env("MM_ADMIN_USER", "admin"),
             admin_password=env("MM_ADMIN_PASSWORD", required=True),
-            channels=("alerts", "soc", *extra),
+            channels=("alerts", "soc", *extra, *(c for _, c in kev)),
             wait_timeout=wait,
         )
     except BootstrapError as e:
@@ -567,6 +585,7 @@ def _mm_bootstrap(env_file: str, wait: float, machines: Machines) -> int:
         return 1
     keys = [("VULNFLOW_CHAT_WEBHOOK", "alerts"), ("VULNFLOW_SOC_WEBHOOK", "soc")]
     keys += [(machines.chat_channels[c].webhook_env, c) for c in extra]
+    keys += kev
     for key, channel in keys:
         if env(key) == urls[channel]:
             print(f"  ok    {key} already points at Mattermost's {channel} channel")

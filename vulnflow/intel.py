@@ -179,6 +179,7 @@ class KevCache:
         self.http = Http(url, transport=transport, timeout=60)
         self.vulncheck = vulncheck
         self._index: dict[str, dict] | None = None
+        self._sources: dict[str, dict[str, dict]] = {}
         self._loaded_at = 0.0
 
     def _fresh_on_disk(self) -> bool:
@@ -192,18 +193,27 @@ class KevCache:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self.path.write_bytes(r.body)
         data = json.loads(self.path.read_bytes())
-        index = {v["cveID"].upper(): {**v, "kevSource": CISA} for v in data.get("vulnerabilities", [])}
-        cisa = len(index)
+        cisa = {v["cveID"].upper(): {**v, "kevSource": CISA} for v in data.get("vulnerabilities", [])}
+        sources = {CISA: cisa}
+        index = dict(cisa)
         if self.vulncheck is not None:
             try:
-                for cid, entry in self.vulncheck.index().items():
+                sources[VULNCHECK] = self.vulncheck.index()
+                for cid, entry in sources[VULNCHECK].items():
                     index.setdefault(cid, entry)
             except Exception as e:
                 log.warning("VulnCheck KEV unavailable, CISA KEV only: %s", e)
-        self._index = index
+        self._index, self._sources = index, sources
         self._loaded_at = time.time()
-        log.info("KEV loaded: %d entries (%d CISA)", len(index), cisa)
+        log.info("KEV loaded: %d entries (%d CISA)", len(index), len(cisa))
         return self._index
+
+    def by_source(self) -> dict[str, dict[str, dict]]:
+        """Each catalog's own index ({"CISA": ..., "VulnCheck": ...}; VulnCheck only with a
+        token and when it loaded), each entry as that catalog lists it. Same downloads and
+        cache as index()."""
+        self.index()
+        return self._sources
 
 
 class Enricher:
