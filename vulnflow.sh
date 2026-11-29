@@ -33,6 +33,7 @@
 #   newsletter M      M = weekly|daily|alert <id>: per-team OSINT newsletter ([news.*] in
 #                     machines.toml), mailed with sendmail
 #   schedule A        A = install|remove|status: systemd timers for the reports and newsletters
+#   completion        print bash/zsh tab completion: source <(./vulnflow.sh completion)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -1166,8 +1167,10 @@ case "${1:-}" in
   up) cmd_up ;;
   down) cmd_down ;;
   destroy) cmd_destroy "${2:-}" ;;
+  # stdout only: no logs, no .env needed
+  completion) python3 -m vulnflow --env-file /nonexistent completion --script "$ROOT/vulnflow.sh" ;;
   *)
-    sed -n '2,35p' "$0"
+    sed -n '2,/^set -euo pipefail$/p' "$0" | sed '$d'
     exit 1
     ;;
 esac

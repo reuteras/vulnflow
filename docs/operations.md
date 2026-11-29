@@ -156,6 +156,25 @@ Marking writes the same Dependency-Track analysis as `ignore` (and to the same l
 `unignore` takes it back), so it needs `DT_ADMIN_PASSWORD` in `.env`; without it the TUI is
 read-only. A finding somebody else already triaged is left alone and stays in the list.
 
+## Tab completion
+
+`./vulnflow.sh completion` prints a completion script for bash and zsh (zsh through its
+`bashcompinit`). It is generated from `vulnflow.sh` and the Python CLI each time, so it
+can't fall behind. It completes `vulnflow.sh`'s commands and their fixed arguments
+(`report daily|weekly`, `upgrade dojo|opencve|dtrack`, …), and the Python CLI's
+subcommands, options and choices, with host names from `machines.toml` for `agent-bundle`
+and `agent-revoke`. For the Python CLI, use a shell function named `vulnflow`; an alias
+doesn't work in zsh, which expands aliases before completing, so it would complete
+`python3` instead.
+
+```sh
+# ~/.zshrc or ~/.bashrc (path to your clone)
+source <(~/vulnflow/vulnflow.sh completion)
+vulnflow() { (cd ~/vulnflow && python3 -m vulnflow "$@"); }
+```
+
+Rerun the `source` line (or open a new shell) after pulling a version with new commands.
+
 ## Sysadmin: common tasks
 
 ### A P1/P2 alert arrives

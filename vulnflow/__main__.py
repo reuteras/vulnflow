@@ -1095,7 +1095,8 @@ def _report(a: argparse.Namespace, inv: Inventory) -> int:
     return 1 if any(s.error for s in sections) else 0
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
+    """The CLI's parser; also walked by `completion` (completion.py)."""
     ap = argparse.ArgumentParser(prog="vulnflow", description=__doc__)
     ap.add_argument("--env-file", default=".env")
     ap.add_argument("--inventory", default="inventory/inventory.toml")
@@ -1547,6 +1548,18 @@ def main(argv: list[str] | None = None) -> int:
         "versions not deployed yet",
     )
 
+    sub.add_parser(
+        "completion",
+        help="print the bash/zsh completion for vulnflow.sh and `vulnflow` (alias of python3 -m "
+        "vulnflow); load it with: source <(./vulnflow.sh completion)",
+    ).add_argument("--script", default=None, help="vulnflow.sh to read the commands from")
+    # the completion script's helper: host names from machines.toml (not in the help)
+    sub.add_parser("_complete").add_argument("what", choices=("hosts",))
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = build_parser()
     a = ap.parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if a.verbose else logging.INFO,
@@ -1567,6 +1580,16 @@ def main(argv: list[str] | None = None) -> int:
         for w in chat_channel_warnings(mm_machines.chat_channels, mm_inv.teams):
             print(f"  warn  {w}")
         return _mm_bootstrap(a.env_file, a.wait, mm_machines)
+    if a.cmd == "completion":
+        from .completion import bash_script
+
+        print(bash_script(ap, Path(a.script) if a.script else None), end="")
+        return 0
+    if a.cmd == "_complete":
+        from .completion import host_names
+
+        print("\n".join(host_names(Path(a.machines))))
+        return 0
     if a.cmd == "web":
         from .web import render as render_start_page
         from .web import serve as serve_start_page

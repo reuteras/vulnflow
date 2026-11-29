@@ -42,6 +42,10 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   with a record per catalog in `kev-seen.json` (`channels`). Entries come from
   `KevCache.by_source()`, each as its catalog lists it. A first run (of the watch, a new
   source or a new channel) only records, so nothing floods the chat.
+- Tab completion: `./vulnflow.sh completion` (`vulnflow/completion.py`) generates a bash/zsh
+  script from `vulnflow.sh`'s top-level `case` block and `build_parser()`. A new
+  `vulnflow.sh` command with fixed arguments needs an entry in `SCRIPT_ARGS`; the Python
+  CLI needs nothing. Checked by tests in a real bash and by hand in zsh.
 - Newsletters: `vulnflow newsletter weekly|daily|alert <id>` (`vulnflow/news.py`): feeds from
   `[news.*]` in `machines.toml`, matched per team. Feeds are always downloaded whole and
   filtered locally; never add a request that carries a team's keywords, products or CVEs

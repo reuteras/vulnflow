@@ -8047,3 +8047,85 @@ def test_kev_watch_cli_catalog_webhook_and_mm_bootstrap_channels(tmp_path, monke
     assert asked[-1] == ("alerts", "soc", "kev-cisa", "kev-vulncheck")
     written = env_file.read_text()
     assert "VULNFLOW_KEV_WEBHOOK_VULNCHECK=http://mattermost:8065/hooks/kev-vulncheck" in written
+
+
+_COMPLETE_DRIVER = """
+src=$1; shift
+. "$src"
+vulnflow() { python3 -m vulnflow "$@"; }
+COMP_WORDS=("$@")
+COMP_CWORD=$(( $# - 1 ))
+case "${COMP_WORDS[0]}" in
+  *vulnflow.sh) _vulnflow_sh ;;
+  *) _vulnflow_py ;;
+esac
+echo "${COMPREPLY[*]}"
+"""
+
+
+def test_completion_covers_script_and_cli_and_completes_in_bash(tmp_path, monkeypatch):
+    """#141: generated from vulnflow.sh's case block and the argparse parser, so it can't
+    drift; driven through a real bash."""
+    from vulnflow.__main__ import build_parser
+    from vulnflow.completion import SCRIPT_ARGS, _subparsers, bash_script, script_commands
+
+    commands = script_commands(ROOT / "vulnflow.sh")
+    assert {"setup", "up", "report", "upgrade", "destroy", "completion"} <= set(commands)
+    assert set(SCRIPT_ARGS) <= set(commands)  # every fixed-argument entry is a real command
+    ap = build_parser()
+    subs = _subparsers(ap)
+    # vulnflow.sh's fixed choices match the Python CLI's where both have them
+
+    def choices(sub: str, dest: str) -> set[str]:
+        return {str(c) for a in subs[sub]._actions if a.dest == dest for c in a.choices or ()}
+
+    assert choices("report", "kind") == {"daily", "weekly"} <= set(SCRIPT_ARGS["report"])
+    assert choices("newsletter", "mode") == set(SCRIPT_ARGS["newsletter"])
+    script = tmp_path / "completion.sh"
+    script.write_text(bash_script(ap, ROOT / "vulnflow.sh"))
+    text = script.read_text()
+    (top,) = [line for line in text.splitlines() if line.startswith('    "") words=')]
+    assert '"sync ' in top and "_complete" not in top  # the helper is not offered
+    for name in subs:
+        assert f"    {name}) words=" in text
+    import shutil
+
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("no bash")
+    subprocess.run([bash, "-n", str(script)], check=True)  # noqa: S603 - our generated file
+
+    driver = tmp_path / "drive.sh"
+    driver.write_text(_COMPLETE_DRIVER)
+    (tmp_path / "machines.toml").write_text('[hosts.alpha]\nos = "linux"\n[hosts.beta]\nos = "linux"\n')
+    monkeypatch.setenv("VULNFLOW_MACHINES", str(tmp_path / "machines.toml"))
+
+    def complete(*words: str) -> str:
+        r = subprocess.run(  # noqa: S603 - fixed argv: bash, our driver and script
+            [bash, str(driver), str(script), *words],
+            cwd=ROOT,  # the driver's vulnflow function runs python3 -m vulnflow here
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return r.stdout.strip()
+
+    assert complete("./vulnflow.sh", "rep") == "report"
+    assert complete("./vulnflow.sh", "upgrade", "d") == "dojo dtrack"
+    assert complete("./vulnflow.sh", "report", "daily", "--") == "--always"
+    assert complete("vulnflow", "agent-") == "agent-bundle agent-revoke"
+    assert complete("vulnflow", "--env-file", "x", "kev") == "kev-watch"  # option value skipped
+    assert complete("vulnflow", "ignore", "--state", "N") == "NOT_AFFECTED"
+    assert complete("vulnflow", "agent-revoke", "") == "--help alpha beta"
+
+
+def test_completion_host_names_tolerate_missing_or_bad_toml(tmp_path):
+    from vulnflow.completion import host_names
+
+    assert host_names(tmp_path / "missing.toml") == []
+    bad = tmp_path / "bad.toml"
+    bad.write_text("[hosts\n")
+    assert host_names(bad) == []
+    odd = tmp_path / "odd.toml"
+    odd.write_text('[hosts."a b"]\n[hosts.ok-1]\n')
+    assert host_names(odd) == ["ok-1"]  # nothing a shell would split or interpret
