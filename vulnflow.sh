@@ -648,17 +648,35 @@ ts_env_values() {
 #    for the names, so OpenCVE's change (one new login there, once).
 #  - with tailscale serve, the HTTPS origin: Django compares the browser's Origin with the
 #    plain-HTTP request nginx forwards.
+#  - WEB_BASE_URL, the base of the links in OpenCVE's own notifications (default
+#    https://app.opencve.io). Airflow builds the same links from [opencve] web_base_url
+#    (airflow.cfg ships a placeholder), set through AIRFLOW__OPENCVE__WEB_BASE_URL in
+#    docker/.env, which every Airflow service loads (`up -d` recreates them on a change).
 # Written in place, not with sed -i: a file bind mount keeps pointing at the old inode.
 OPENCVE_SETTINGS_CHANGED=0
 opencve_set_origins() { # tailnet name, or empty for no trusted origin
-  local f="$UP/opencve/web/opencve/conf/settings.py" before new
+  local f="$UP/opencve/web/opencve/conf/settings.py" denv="$UP/opencve/docker/.env" before new
+  local url="${OPENCVE_URL:-http://localhost}"
+  if [[ -n "$1" ]]; then url="https://$1:${OPENCVE_TS_PORT:-8480}"; fi
+  url="${url%/}"
+  if [[ ! "$url" =~ ^https?://[A-Za-z0-9.:-]+(/[A-Za-z0-9._~/-]*)?$ ]]; then
+    warn "OPENCVE_URL=$url is not a plain http(s) URL; OpenCVE's WEB_BASE_URL not set"
+    url=""
+  fi
+  if [[ -n "$url" && -f "$denv" ]] \
+    && ! grep -qxF "AIRFLOW__OPENCVE__WEB_BASE_URL=$url" "$denv"; then
+    set_kv "$denv" AIRFLOW__OPENCVE__WEB_BASE_URL "$url"
+    log "OpenCVE: Airflow web_base_url $url"
+  fi
   [[ -f "$f" ]] || return 0
   before="$(cat "$f")"
   new="$(sed '/^# BEGIN vulnflow/,/^# END vulnflow/d' "$f")"
   new+=$'\n'"# BEGIN vulnflow (vulnflow.sh): own cookie names (DefectDojo uses the defaults on the"
-  new+=$'\n'"# same host), and with tailscale serve the HTTPS origin"
+  new+=$'\n'"# same host), the base URL of notification links, and with tailscale serve the"
+  new+=$'\n'"# HTTPS origin"
   new+=$'\n'"SESSION_COOKIE_NAME = \"opencve_sessionid\""
   new+=$'\n'"CSRF_COOKIE_NAME = \"opencve_csrftoken\""
+  if [[ -n "$url" ]]; then new+=$'\n'"WEB_BASE_URL = \"$url\""; fi
   if [[ -n "$1" ]]; then
     new+=$'\n'"CSRF_TRUSTED_ORIGINS = [\"https://$1:${OPENCVE_TS_PORT:-8480}\"]"
   fi
@@ -667,10 +685,10 @@ opencve_set_origins() { # tailnet name, or empty for no trusted origin
   printf '%s\n' "$new" >"$f"
   OPENCVE_SETTINGS_CHANGED=1
   if [[ -n "$1" ]]; then
-    log "OpenCVE: settings.py: own cookie names," \
+    log "OpenCVE: settings.py: own cookie names, WEB_BASE_URL $url," \
       "trusts origin https://$1:${OPENCVE_TS_PORT:-8480}"
   else
-    log "OpenCVE: settings.py: own cookie names, no tailnet origin"
+    log "OpenCVE: settings.py: own cookie names, WEB_BASE_URL ${url:-unset}, no tailnet origin"
   fi
 }
 
