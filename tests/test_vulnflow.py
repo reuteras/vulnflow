@@ -7887,15 +7887,15 @@ def test_start_page_services_from_env(monkeypatch):
         "DD_SITE_URL": "https://h.ts.net:8280",
         "DD_ADMIN_USER": "dojo",
         "MM_SITE_URL": "https://h.ts.net:8065",
-        "VULNFLOW_CHAT_WEBHOOK": "https://chat.example.com/hooks/abc",
     }.items():
         monkeypatch.setenv(k, v)
     monkeypatch.delenv("DT_PUBLIC_UI_URL", raising=False)
     svc = {s.name: s for s in _start_page_services()}
     assert svc["Dependency-Track"].url == "https://h.ts.net:8181"
     assert svc["DefectDojo"].login == "dojo"
-    assert "Mattermost" not in svc  # the chat is not the local Mattermost
-    monkeypatch.setenv("VULNFLOW_CHAT_WEBHOOK", "http://mattermost:8065/hooks/abc")
+    monkeypatch.delenv("VULNFLOW_WEB_MATTERMOST", raising=False)
+    assert "Mattermost" not in {s.name for s in _start_page_services()}  # no local chat
+    monkeypatch.setenv("VULNFLOW_WEB_MATTERMOST", "1")  # set by the chat overlay
     svc = {s.name: s for s in _start_page_services()}
     assert svc["Mattermost"].url == "https://h.ts.net:8065"
 

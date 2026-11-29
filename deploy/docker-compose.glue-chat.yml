@@ -11,6 +11,10 @@ services:
   dt2dojo:
     environment:
       VULNFLOW_CHAT_HOOK_BASE: "http://127.0.0.1:${MM_PORT:-8065}"
+  # the start page lists Mattermost (it doesn't get the webhook URLs to tell)
+  web:
+    environment:
+      VULNFLOW_WEB_MATTERMOST: "1"
 
 networks:
   chat:
