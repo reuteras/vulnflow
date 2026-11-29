@@ -230,6 +230,17 @@ set_kv() { # file key value
 opencve_args() { if [[ -n "${OPENCVE_REF:-}" ]]; then echo "-r $OPENCVE_REF"; fi; }
 opencve_compose() { (cd "$UP/opencve/docker" && docker compose "$@"); }
 
+# Upstream's nginx resolves `webserver` once at start (proxy_pass http://webserver:8000, no
+# resolver), so after a compose up that recreated the webserver (new address) it answers 502
+# until it restarts. Take the webserver's container id before the up, call this after.
+opencve_webserver_id() { opencve_compose ps -q webserver 2>/dev/null || true; }
+opencve_fix_nginx() { # webserver container id from before the compose up
+  [[ -n "$(opencve_compose ps -q nginx 2>/dev/null)" ]] || return 0
+  [[ "$(opencve_webserver_id)" != "$1" ]] || return 0
+  log "OpenCVE: webserver recreated; restarting nginx (it keeps the old address)"
+  opencve_compose restart nginx
+}
+
 # restart: unless-stopped for OpenCVE's long-running services (upstream: on-failure, so a
 # reboot left them down), and the rest of stacks/opencve/docker-compose.override.yaml.
 # docker compose loads the file from that directory by itself. Copied by every command that
@@ -386,12 +397,14 @@ cmd_opencve_start() {
   # init-docker-stack runs `docker compose up -d`: copy the overlay first, so a changed
   # stacks/opencve/docker-compose.override.yaml applies here as in opencve-prepare and up
   opencve_overlay
-  local step
+  local step web0
+  web0="$(opencve_webserver_id)"
   for step in init-docker-stack clone-repositories import-opencve-kb start-opencve-dag; do
     # shellcheck disable=SC2046
     (cd "$UP/opencve/docker" && ./install.sh $(opencve_args) "$step") \
       || die "OpenCVE install.sh $step failed"
   done
+  opencve_fix_nginx "$web0"
   # Same check as upstream's verify-container-versions (only built into "start")
   local want web sched
   want="$(sed -n 's/^OPENCVE_VERSION=//p' "$UP/opencve/docker/.env")"
@@ -801,9 +814,12 @@ cmd_up() {
   dojo_compose up -d
   log "OpenCVE"
   opencve_overlay
+  local web0
+  web0="$(opencve_webserver_id)"
   opencve_compose up -d
   # settings.py is a bind mount: a running webserver only sees a change after a restart
   if ((OPENCVE_SETTINGS_CHANGED)); then opencve_compose restart webserver; fi
+  opencve_fix_nginx "$web0"
   if chat_installed; then
     log "Mattermost"
     chat_compose up -d
