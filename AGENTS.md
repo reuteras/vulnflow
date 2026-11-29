@@ -5,7 +5,8 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
 
 ## Project shape
 
-- `vulnflow/` is the glue (stdlib-only Python ≥ 3.11): CLI in `__main__.py`, API clients in
+- `vulnflow/` is the glue (Python ≥ 3.11, no runtime dependencies today; see "Versions and
+  dependencies"): CLI in `__main__.py`, API clients in
   `clients.py`, first-run automation in `bootstrap.py`, webhook receiver in `receiver.py`.
 - `vulnflow.sh` orchestrates the three upstream stacks with each project's *own* install method
   (OpenCVE `install.sh`, DefectDojo's compose file, Dependency-Track's quickstart compose)
@@ -50,7 +51,7 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   `[news.*]` in `machines.toml`, matched per team. Feeds are always downloaded whole and
   filtered locally; never add a request that carries a team's keywords, products or CVEs
   (it would show their stack). Feed XML goes through `xml.etree` (expat's limits); keep it
-  stdlib-only and without generated summaries.
+  without generated summaries.
 - Device list (`vulnflow/devices.py`, `device-sboms`, every `dt2dojo` round): network and
   appliance devices from `devices.csv` (gitignored and dockerignored like `machines.toml`;
   `devices.example.csv` is the committed template) become one-component SBOMs `net:<name>`
@@ -140,7 +141,17 @@ Things that keep CI and the hooks in agreement. Don't undo them without a reason
 
 ## Versions and dependencies
 
-- Runtime dependencies: none. Keep `vulnflow` stdlib-only; dev tools are exact pins in
+- Standard library only is a hard rule for one thing: the client agent
+  (`scripts/vulnflow-agent.py`), which runs on servers and laptops we don't control the
+  Python of (down to macOS's 3.9) and must stay one file.
+- Elsewhere, use the best tool for the job, with the supply-chain rules below (exact pins,
+  committed lockfile, cooldown, no install hooks; every dependency has to earn its place).
+  Mind where code runs: `vulnflow.sh` runs `python3 -m vulnflow` on the server host with the
+  system Python and no venv (bootstraps, `env-set`, `sync`, reports, the TUI), so a
+  dependency in the `vulnflow` package needs those commands moved into a container or a
+  venv first. A container-only service (e.g. the #140 web app) can take pinned dependencies
+  in its own image and lockfile, which Dependabot and `osv-images` then cover.
+- Today `vulnflow` has no runtime dependencies; dev tools are exact pins in
   `pyproject.toml`, and `uv.lock` is committed and must stay in sync (`uv lock --check`).
 - **Cooldown:** pick the newest release that is at least 7 days old (packages, pre-commit
   revs, action SHAs, container images, upstream git tags). Then read the notes of every
