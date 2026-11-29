@@ -1549,10 +1549,11 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  warn  {w}")
         return _mm_bootstrap(a.env_file, a.wait, mm_machines)
     if a.cmd == "web":
-        from .web import render, serve
+        from .web import render as render_start_page
+        from .web import serve as serve_start_page
 
-        serve(
-            render(_start_page_services()),
+        serve_start_page(
+            render_start_page(_start_page_services()),
             a.host,
             a.port or int(env("VULNFLOW_WEB_PORT", "8381") or 8381),
         )
