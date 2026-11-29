@@ -76,10 +76,14 @@ addresses only and with a MagicDNS HTTPS certificate:
 
 | URL | Service (local port) |
 | --- | --- |
-| `https://<host>.<tailnet>.ts.net` | OpenCVE (80) |
+| `https://<host>.<tailnet>.ts.net:8480` | OpenCVE (80); `OPENCVE_TS_PORT` |
 | `https://<host>.<tailnet>.ts.net:8181` | Dependency-Track UI (8181) |
 | `https://<host>.<tailnet>.ts.net:8180` | Dependency-Track API (8180): the DT UI calls it from the browser; SBOM uploads from other tailnet machines can use it too |
 | `https://<host>.<tailnet>.ts.net:8280` | DefectDojo (8280) |
+
+`https://<host>.<tailnet>.ts.net` itself (port 443) is left free for a vulnflow start page.
+Installs from before OpenCVE moved to 8480 served it there; `./vulnflow.sh tailscale` (or
+`up`) removes that old entry and updates `OPENCVE_URL`, so old bookmarks need the port.
 
 The Airflow UI (8080) and the webhook receiver (8380) are not served; use `ssh -L` for
 Airflow. `vulnflow.sh` also writes the matching browser-facing URLs to `.env`

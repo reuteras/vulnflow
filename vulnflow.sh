@@ -570,10 +570,11 @@ cmd_chat_up() {
 # ---- Tailscale -------------------------------------------------------------------
 # With VULNFLOW_TS_HOST set, every service stays bound to 127.0.0.1 and `tailscale serve`
 # proxies the browser-facing ones on the tailnet only, over HTTPS (MagicDNS certificate):
-#   https://<host>             OpenCVE           -> 127.0.0.1:80
+#   https://<host>:OPENCVE_TS_PORT OpenCVE -> 127.0.0.1:80 (default 8480)
 #   https://<host>:DT_UI_PORT  Dependency-Track  -> 127.0.0.1:DT_UI_PORT
 #   https://<host>:DT_API_PORT DT API (the DT UI calls it from the browser; also SBOM uploads)
 #   https://<host>:DD_PORT     DefectDojo        -> 127.0.0.1:DD_PORT
+# https://<host> (443) is left for a vulnflow start page (#140).
 # Not served: Airflow (8080) and the webhook receiver (OpenCVE reaches it on its docker
 # network). tailscale serve listens on the Tailscale addresses only and keeps its config
 # across reboots. Needs root or `tailscale set --operator=<user>`, and HTTPS certificates
@@ -596,13 +597,18 @@ ts_resolve() {
 }
 
 ts_ports() { # tailnet-port:local-port
-  printf '%s\n' "443:$OPENCVE_LOCAL_PORT" "${DT_UI_PORT:-8181}:${DT_UI_PORT:-8181}" \
-    "${DT_API_PORT:-8180}:${DT_API_PORT:-8180}" "${DD_PORT:-8280}:${DD_PORT:-8280}"
+  printf '%s\n' "${OPENCVE_TS_PORT:-8480}:$OPENCVE_LOCAL_PORT" \
+    "${DT_UI_PORT:-8181}:${DT_UI_PORT:-8181}" "${DT_API_PORT:-8180}:${DT_API_PORT:-8180}" "${DD_PORT:-8280}:${DD_PORT:-8280}"
   if chat_installed; then echo "${MM_PORT:-8065}:${MM_PORT:-8065}"; fi
 }
 
 ts_serve() { # on|off
   local pub loc
+  # Installs from before OpenCVE got its own port served it on 443; drop that saved entry.
+  # Remove this when the start page (#140) takes 443.
+  if [[ "${OPENCVE_TS_PORT:-8480}" != 443 ]]; then
+    tailscale serve --https=443 off >/dev/null 2>&1 || true
+  fi
   while IFS=: read -r pub loc; do
     if [[ "$1" == on ]]; then
       tailscale serve --bg --https="$pub" "http://127.0.0.1:$loc" >/dev/null \
@@ -624,7 +630,8 @@ ts_env_values() {
     printf '%s\n' "DT_PUBLIC_API_URL=https://$1:${DT_API_PORT:-8180}" \
       "DD_SITE_URL=https://$1:${DD_PORT:-8280}" \
       "DD_CSRF_TRUSTED_ORIGINS=https://$1:${DD_PORT:-8280},$dd" \
-      "OPENCVE_URL=https://$1" "OPENCVE_API_URL=${OPENCVE_API_URL:-http://localhost}" \
+      "OPENCVE_URL=https://$1:${OPENCVE_TS_PORT:-8480}" \
+      "OPENCVE_API_URL=${OPENCVE_API_URL:-http://localhost}" \
       "MM_SITE_URL=https://$1:${MM_PORT:-8065}"
   else
     printf '%s\n' "DT_PUBLIC_API_URL=http://localhost:${DT_API_PORT:-8180}" "DD_SITE_URL=$dd" \
@@ -635,9 +642,9 @@ ts_env_values() {
 
 # OpenCVE's local settings.py (from install.sh prepare, bind-mounted into the webserver)
 # gets a marked block:
-#  - its own cookie names. Cookies don't separate by port, and OpenCVE (https://<host>) and
-#    DefectDojo (https://<host>:8280) are both Django apps with the default `sessionid` and
-#    `csrftoken`: logging into one logged you out of the other. DefectDojo has no setting
+#  - its own cookie names. Cookies don't separate by port, and OpenCVE (https://<host>:8480)
+#    and DefectDojo (https://<host>:8280) are both Django apps with the default `sessionid`
+#    and `csrftoken`: logging into one logged you out of the other. DefectDojo has no setting
 #    for the names, so OpenCVE's change (one new login there, once).
 #  - with tailscale serve, the HTTPS origin: Django compares the browser's Origin with the
 #    plain-HTTP request nginx forwards.
@@ -653,14 +660,15 @@ opencve_set_origins() { # tailnet name, or empty for no trusted origin
   new+=$'\n'"SESSION_COOKIE_NAME = \"opencve_sessionid\""
   new+=$'\n'"CSRF_COOKIE_NAME = \"opencve_csrftoken\""
   if [[ -n "$1" ]]; then
-    new+=$'\n'"CSRF_TRUSTED_ORIGINS = [\"https://$1\"]"
+    new+=$'\n'"CSRF_TRUSTED_ORIGINS = [\"https://$1:${OPENCVE_TS_PORT:-8480}\"]"
   fi
   new+=$'\n'"# END vulnflow"
   [[ "$new" == "$before" ]] && return 0
   printf '%s\n' "$new" >"$f"
   OPENCVE_SETTINGS_CHANGED=1
   if [[ -n "$1" ]]; then
-    log "OpenCVE: settings.py: own cookie names, trusts origin https://$1"
+    log "OpenCVE: settings.py: own cookie names," \
+      "trusts origin https://$1:${OPENCVE_TS_PORT:-8480}"
   else
     log "OpenCVE: settings.py: own cookie names, no tailnet origin"
   fi
@@ -688,7 +696,7 @@ print_logins() {
   local oc="http://localhost"
   if [[ -n "$TS_HOST" ]]; then
     dt="https://$TS_HOST:${DT_UI_PORT:-8181}" dd="https://$TS_HOST:${DD_PORT:-8280}"
-    oc="https://$TS_HOST"
+    oc="https://$TS_HOST:${OPENCVE_TS_PORT:-8480}"
   fi
   log "Logins (passwords in .env):"
   log "  Dependency-Track $dt  admin / DT_ADMIN_PASSWORD"
