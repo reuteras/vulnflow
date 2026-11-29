@@ -37,8 +37,8 @@
   `secret_key`. Bootstrap inputs and outputs travel via stdin and
   `.env` (mode 600), never on a command line.
 - The start page (glue service `web`) is published on `127.0.0.1` only and, with
-  `VULNFLOW_TS_HOST`, on `https://<host>` in the tailnet. It has no volumes, reads only the
-  URLs and admin user names from `.env`, and sends a CSP that allows no scripts, forms or
+  `VULNFLOW_TS_HOST`, on `https://<host>` in the tailnet. It has no volumes and gets only the
+  URLs and admin user names it shows, not `.env` (no API keys or webhook URLs), and sends a CSP that allows no scripts, forms or
   outside resources. Anyone on the tailnet who can reach the host can read it.
 - The receiver is published on `127.0.0.1` only; OpenCVE reaches it over OpenCVE's own
   docker network. OpenCVE v3.1.0's SSRF guard (API/UI only) rejects that private URL, so the

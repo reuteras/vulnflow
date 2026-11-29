@@ -6,7 +6,8 @@
 #    OpenCVE's network as "vulnflow-receiver" so OpenCVE's webhook reaches it there.
 #  - web serves the start page (links to the services) on 127.0.0.1 only; with
 #    VULNFLOW_TS_HOST, vulnflow.sh publishes it on https://<host> with tailscale serve.
-#    It reads nothing but .env, so it gets no volumes.
+#    No volumes, and not the whole .env (which holds every API key): only the URLs and
+#    user names on the page, interpolated by compose from .env (--env-file).
 name: vulnflow-glue
 
 x-common: &common
@@ -36,6 +37,18 @@ services:
     <<: *common
     command: ["web", "--host", "0.0.0.0"]
     volumes: []
+    env_file: []
+    environment:
+      OPENCVE_URL: ${OPENCVE_URL:-http://localhost}
+      OPENCVE_ADMIN_USER: ${OPENCVE_ADMIN_USER:-admin}
+      DT_PUBLIC_UI_URL: ${DT_PUBLIC_UI_URL:-}
+      DT_PUBLIC_API_URL: ${DT_PUBLIC_API_URL:-}
+      DT_UI_PORT: ${DT_UI_PORT:-8181}
+      DD_SITE_URL: ${DD_SITE_URL:-}
+      DD_ADMIN_USER: ${DD_ADMIN_USER:-admin}
+      MM_SITE_URL: ${MM_SITE_URL:-}
+      MM_ADMIN_USER: ${MM_ADMIN_USER:-admin}
+      VULNFLOW_WEB_PORT: ${VULNFLOW_WEB_PORT:-8381}
     ports:
       - "127.0.0.1:${VULNFLOW_WEB_PORT:-8381}:${VULNFLOW_WEB_PORT:-8381}"
     healthcheck:

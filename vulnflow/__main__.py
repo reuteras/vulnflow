@@ -338,8 +338,8 @@ def _dt_ui_url() -> str:
 
 def _start_page_services() -> list[Service]:
     """The start page's cards from the browser-facing URLs in .env (vulnflow.sh writes them
-    for VULNFLOW_TS_HOST); Mattermost only when mm-bootstrap pointed the chat at it."""
-    from .receiver import MM_HOOK_BASE
+    for VULNFLOW_TS_HOST); Mattermost only with VULNFLOW_WEB_MATTERMOST=1, which the chat
+    overlay sets (the web container gets no webhook URLs or other secrets)."""
     from .web import Service
 
     services = [
@@ -362,7 +362,7 @@ def _start_page_services() -> list[Service]:
             env("DD_ADMIN_USER", "admin") or "admin",
         ),
     ]
-    if env("VULNFLOW_CHAT_WEBHOOK").startswith(MM_HOOK_BASE.rstrip("/") + "/"):
+    if env("VULNFLOW_WEB_MATTERMOST") == "1":
         services.append(
             Service(
                 "Mattermost",
