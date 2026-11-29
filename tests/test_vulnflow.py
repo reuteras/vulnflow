@@ -7821,3 +7821,74 @@ def test_finding_watch_links_to_opencve_via_aliases_and_to_dojo_and_dt():
     assert ChatLinks(opencve="https://oc").for_finding(ranked("cve-2024-1")) == (
         " · [OpenCVE](https://oc/cve/CVE-2024-1)"
     )
+
+
+def test_start_page_render_escapes_and_skips_bad_urls():
+    from vulnflow.web import Service, render
+
+    page = render(
+        [
+            Service("OpenCVE", "https://h.ts.net:8480/", "CVE feed", "admin"),
+            Service("DefectDojo", "https://h.ts.net:8280", "Findings", 'a<b&"c'),
+            Service("Bad", "javascript:alert(1)", "x", "admin"),
+            Service("Empty", "", "x", "admin"),
+        ]
+    ).decode()
+    assert '<a href="https://h.ts.net:8480">' in page  # trailing slash dropped
+    assert "login: a&lt;b&amp;&quot;c (password in .env)" in page
+    assert "javascript:" not in page and ">Empty<" not in page and ">Bad<" not in page
+    assert "<script" not in page
+    assert "No service URLs" in render([Service("Bad", "ftp://x", "x", "a")]).decode()
+
+
+def test_start_page_http_routes_and_headers():
+    from http.server import ThreadingHTTPServer
+
+    from vulnflow.web import make_handler as web_handler
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), web_handler(b"<p>page</p>"))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{httpd.server_address[1]}"
+    try:
+        with urllib.request.urlopen(f"{url}/") as r:
+            assert r.status == 200 and r.read() == b"<p>page</p>"
+            assert r.headers["Content-Type"] == "text/html; charset=utf-8"
+            assert "default-src 'none'" in r.headers["Content-Security-Policy"]
+            assert r.headers["X-Frame-Options"] == "DENY"
+        with urllib.request.urlopen(f"{url}/index.html?x=1") as r:
+            assert r.read() == b"<p>page</p>"
+        with urllib.request.urlopen(f"{url}/healthz") as r:
+            assert json.loads(r.read()) == {"status": "ok"}
+        head = urllib.request.Request(f"{url}/", method="HEAD")
+        with urllib.request.urlopen(head) as r:
+            assert r.status == 200 and r.read() == b""
+            assert r.headers["Content-Length"] == str(len(b"<p>page</p>"))
+        with pytest.raises(urllib.error.HTTPError) as err:
+            urllib.request.urlopen(f"{url}/.env")
+        assert err.value.code == 404
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_start_page_services_from_env(monkeypatch):
+    from vulnflow.__main__ import _start_page_services
+
+    for k, v in {
+        "OPENCVE_URL": "https://h.ts.net:8480",
+        "DT_PUBLIC_API_URL": "https://h.ts.net:8180",
+        "DT_UI_PORT": "8181",
+        "DD_SITE_URL": "https://h.ts.net:8280",
+        "DD_ADMIN_USER": "dojo",
+        "MM_SITE_URL": "https://h.ts.net:8065",
+        "VULNFLOW_CHAT_WEBHOOK": "https://chat.example.com/hooks/abc",
+    }.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.delenv("DT_PUBLIC_UI_URL", raising=False)
+    svc = {s.name: s for s in _start_page_services()}
+    assert svc["Dependency-Track"].url == "https://h.ts.net:8181"
+    assert svc["DefectDojo"].login == "dojo"
+    assert "Mattermost" not in svc  # the chat is not the local Mattermost
+    monkeypatch.setenv("VULNFLOW_CHAT_WEBHOOK", "http://mattermost:8065/hooks/abc")
+    svc = {s.name: s for s in _start_page_services()}
+    assert svc["Mattermost"].url == "https://h.ts.net:8065"

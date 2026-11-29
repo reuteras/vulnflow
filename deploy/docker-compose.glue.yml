@@ -4,6 +4,9 @@
 #  - receiver runs on a bridge network, published on 127.0.0.1 only. When OpenCVE is
 #    installed, vulnflow.sh adds docker-compose.glue-opencve.yml, which also attaches it to
 #    OpenCVE's network as "vulnflow-receiver" so OpenCVE's webhook reaches it there.
+#  - web serves the start page (links to the services) on 127.0.0.1 only; with
+#    VULNFLOW_TS_HOST, vulnflow.sh publishes it on https://<host> with tailscale serve.
+#    It reads nothing but .env, so it gets no volumes.
 name: vulnflow-glue
 
 x-common: &common
@@ -28,6 +31,18 @@ services:
     ports:
       - "127.0.0.1:${VULNFLOW_PORT:-8380}:${VULNFLOW_PORT:-8380}"
     # healthcheck: GET /healthz, defined in deploy/Dockerfile
+
+  web:
+    <<: *common
+    command: ["web", "--host", "0.0.0.0"]
+    volumes: []
+    ports:
+      - "127.0.0.1:${VULNFLOW_WEB_PORT:-8381}:${VULNFLOW_WEB_PORT:-8381}"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,urllib.request;urllib.request.urlopen('http://127.0.0.1:'+os.environ.get('VULNFLOW_WEB_PORT','8381')+'/healthz')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 
   dt2dojo:
     <<: *common
