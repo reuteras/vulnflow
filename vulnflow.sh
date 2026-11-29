@@ -575,10 +575,12 @@ cmd_chat_up() {
   chat_compose up -d
   vulnflow mm-bootstrap
   load_env # VULNFLOW_CHAT_WEBHOOK, VULNFLOW_SOC_WEBHOOK
-  log "Receiver on the chat network"
-  glue_compose up -d --force-recreate receiver
+  # The receiver joins the chat network; both read the webhooks mm-bootstrap just wrote
+  # (dt2dojo: kev-watch's KEV channels and finding-watch's [chat.*] channels)
+  log "Receiver on the chat network, dt2dojo with the new webhooks"
+  glue_compose up -d --force-recreate receiver dt2dojo
   if [[ -n "$TS_HOST" ]]; then ts_serve on; fi
-  log "Chat: $(chat_url)  ${MM_ADMIN_USER:-admin} / MM_ADMIN_PASSWORD, team vulnflow, channels alerts and soc"
+  log "Chat: $(chat_url)  ${MM_ADMIN_USER:-admin} / MM_ADMIN_PASSWORD, team vulnflow, channels alerts, soc, kev-cisa (+ kev-vulncheck) and [chat.*]"
 }
 
 # ---- Tailscale -------------------------------------------------------------------
