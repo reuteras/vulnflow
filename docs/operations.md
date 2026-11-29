@@ -28,8 +28,8 @@ the server. The receiver then:
 3. appends every change to `alerts.jsonl` in its data volume (for the SIEM and the
    reports), with `notify` saying why it notified (empty: logged only);
 4. for P1 and P2 changes that notify: posts a message mentioning the team to chat (`VULNFLOW_CHAT_WEBHOOK`:
-   your own Mattermost, Slack or Teams webhook, or the PoC's local Mattermost from
-   `./poc.sh chat-up`, channel `alerts`), and sets the CVE's status in the OpenCVE project to `to_evaluate` if nobody has set one;
+   your own Mattermost, Slack or Teams webhook, or vulnflow's local Mattermost from
+   `./vulnflow.sh chat-up`, channel `alerts`), and sets the CVE's status in the OpenCVE project to `to_evaluate` if nobody has set one;
 5. for P1 (`VULNFLOW_SOC_MIN_TIER`) changes that notify, whatever the team and also when no team owns the
    project: posts it to the SOC channel (`VULNFLOW_SOC_WEBHOOK`; the local Mattermost's
    `soc` channel), naming the team instead of mentioning it.
@@ -119,7 +119,7 @@ new critical/high/KEV findings, hosts that stopped uploading, and versions to de
 Dependency-Track analyses new SBOMs within minutes; DefectDojo follows at the next
 `dt2dojo` round (`python3 -m vulnflow dt2dojo` runs one now).
 
-## In the terminal: `./poc.sh tui`
+## In the terminal: `./vulnflow.sh tui`
 
 The same data without a browser, on the server (over ssh):
 
@@ -381,13 +381,13 @@ show the one they can.
 | daily | 06:30 | only when something needs action | upstream updates to deploy, new P1/P2 alerts from OpenCVE, new CISA KEV entries that hit a finding or a followed vendor, new critical/high/KEV findings in Dependency-Track, hosts that stopped pushing |
 | weekly | Monday 06:45 | always | the same, plus all of the week's new and resolved findings, open findings per team and severity, accepted risks (`eol`/`certified` projects and their review dates), vendor systems (open findings and how long the oldest has waited), projects without asset context, every upstream version |
 
-Set the recipient and install the timers once, as the user that runs `./poc.sh`:
+Set the recipient and install the timers once, as the user that runs `./vulnflow.sh`:
 
 ```bash
 python3 -m vulnflow env-set <<<'VULNFLOW_REPORT_TO=you@example.org'
-./poc.sh schedule install    # systemd timers from deploy/timers/ (sudo); remove | status
-./poc.sh report weekly       # send one now
-./poc.sh report daily --always   # a daily even when there is nothing to act on
+./vulnflow.sh schedule install    # systemd timers from deploy/timers/ (sudo); remove | status
+./vulnflow.sh report weekly       # send one now
+./vulnflow.sh report daily --always   # a daily even when there is nothing to act on
 ```
 
 New findings are listed internet-facing or exploited first, then those on a `critical`
@@ -412,7 +412,7 @@ first run of each kind records a baseline and lists no changes. A finding is the
 on a new image tag or package version, so an upgrade that keeps a CVE does not report it
 again; findings that were suppressed (`ignore`) count as resolved. The state is in
 `data/report-state.json`. `python3 -m vulnflow report daily --no-save` previews a report
-without recording it, and without `VULNFLOW_REPORT_TO` `./poc.sh report` prints instead of
+without recording it, and without `VULNFLOW_REPORT_TO` `./vulnflow.sh report` prints instead of
 mailing. The daily report includes `check-updates`, so a separate nightly `check-updates` is
 no longer needed.
 
@@ -428,10 +428,10 @@ runs, with links and why each item matched. No generated summaries.
 | `alert <id>` | by hand | everything known about one CVE, GHSA id or keyword, now, to the teams it concerns |
 
 ```bash
-./poc.sh newsletter weekly --dry-run         # print it, mark nothing as sent
-./poc.sh newsletter alert CVE-2026-1001      # to the teams it concerns
-./poc.sh newsletter alert fortios --team network
-./poc.sh schedule install                    # the daily and weekly timers, with the reports
+./vulnflow.sh newsletter weekly --dry-run         # print it, mark nothing as sent
+./vulnflow.sh newsletter alert CVE-2026-1001      # to the teams it concerns
+./vulnflow.sh newsletter alert fortios --team network
+./vulnflow.sh schedule install                    # the daily and weekly timers, with the reports
 ```
 
 Feeds and addresses are in `machines.toml` (see `machines.example.toml`): `[news.feeds.<name>]`
@@ -464,7 +464,7 @@ CVE-2025-0001: P4 Watch | KEV=no EPSS=0.0056 (p47) sightings={'published-proof-o
 
 ## Updates
 
-`./poc.sh check-updates` (also part of the daily [email report](#email-reports)) compares, for
+`./vulnflow.sh check-updates` (also part of the daily [email report](#email-reports)) compares, for
 DefectDojo, OpenCVE, Dependency-Track and DefectDojo's Valkey, the newest upstream GitHub
 release that is at least 7 days old, the version pinned in the repository
 (`DD_REF`/`OPENCVE_REF` in `.env.example`, the image tags in
@@ -474,23 +474,29 @@ release that is at least 7 days old, the version pinned in the repository
 ```text
 DefectDojo: running 3.5.200, pinned 3.5.201
   UPDATE 3.5.202 released 2026-11-20: bump DD_REF in .env.example after the AGENTS.md checks
-  READY  3.5.201 is pinned: ./poc.sh upgrade dojo
+  READY  3.5.201 is pinned: ./vulnflow.sh upgrade dojo
   new    3.5.300 (cooldown until 2026-12-01)
 ```
 
 - **UPDATE**: bump the pin in the repository (Dependency-Track: Dependabot opens the PR).
 - **Valkey** is pinned in the DefectDojo overlay ahead of `DD_REF` and bumped by hand (tag
   and digest; Dependabot doesn't read that file). Its release notes say `Upgrade urgency
-  SECURITY` when the cooldown is worth skipping. READY means `./poc.sh dojo-up`: Valkey
+  SECURITY` when the cooldown is worth skipping. READY means `./vulnflow.sh dojo-up`: Valkey
   only holds DefectDojo's Celery queue and cache.
-- **READY**: on the server, `git pull` and `./poc.sh upgrade dojo|opencve|dtrack`. It dumps
+- **READY**: on the server, `git pull` and `./vulnflow.sh upgrade dojo|opencve|dtrack`. It dumps
   that stack's databases to `data/backups/` (newest 5 kept), sets the version in `.env` and
   reruns the stack's setup steps (clone/checkout, build, migrations on start, bootstrap).
-  `./poc.sh upgrade dojo 3.5.202 --now` takes a version that is not the reviewed pin.
+  `./vulnflow.sh upgrade dojo 3.5.202 --now` takes a version that is not the reviewed pin.
 
-**New settings after a `git pull`.** `./poc.sh env-sync` adds the keys that are new in
+**New settings after a `git pull`.** `./vulnflow.sh env-sync` adds the keys that are new in
 `.env.example` to `.env`, each with its comment lines and default value, after the key
 that comes before it in the example. Values already in `.env` are never changed, and keys
 the example doesn't know are only listed (the `VULNFLOW_CHAT_WEBHOOK_<NAME>` keys
-`mm-bootstrap` writes are expected). `--dry-run` shows what it would add. `./poc.sh init`,
+`mm-bootstrap` writes are expected). `--dry-run` shows what it would add. `./vulnflow.sh init`,
 and so `setup`, runs it too, before it fills in empty secrets.
+
+**`poc.sh` is now `vulnflow.sh`.** The old name still works for now: `poc.sh` is a shim
+that prints a warning and runs `vulnflow.sh`, so cron entries, shell history and timers
+installed before the rename keep running. It will be removed in a later release. Timers
+installed with the old name call `poc.sh` until you rerun `./vulnflow.sh schedule install`;
+`./vulnflow.sh status` warns while they do.

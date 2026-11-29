@@ -1,8 +1,8 @@
 """Daily and weekly email digests (`vulnflow report daily|weekly`).
 
-`./poc.sh report <kind>` runs this and mails the result with the host's own `sendmail`;
-`./poc.sh schedule install` sets up the systemd timers in deploy/timers/ that call it.
-Nothing here sends mail or talks to Docker: poc.sh passes the receiver's alerts.jsonl in.
+`./vulnflow.sh report <kind>` runs this and mails the result with the host's own `sendmail`;
+`./vulnflow.sh schedule install` sets up the systemd timers in deploy/timers/ that call it.
+Nothing here sends mail or talks to Docker: vulnflow.sh passes the receiver's alerts.jsonl in.
 
 Output: Markdown (default), or with --mime a complete multipart/alternative message (the
 Markdown as text/plain, an HTML rendering of the same sections as text/html) for

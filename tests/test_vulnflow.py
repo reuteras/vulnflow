@@ -195,7 +195,7 @@ def test_enricher_respects_disabled_sources(tmp_path):
 
 # ---------------------------------------------------------------------- receiver
 PAYLOAD = {
-    "organization": "polisen-poc",
+    "organization": "example-corp",
     "project": "sysadm",
     "notification": "webhook",
     "period": {"start": "2026-11-19T05:00:00Z", "end": "2026-11-19T06:00:00Z"},
@@ -971,10 +971,10 @@ def test_handler_rejects_weak_token(inv, tmp_path):
 # --------------------------------------------------------------------- API clients
 def test_opencve_put_subscriptions_payload():
     t = FakeTransport({"PUT /subscriptions": {}})
-    oc = OpenCVE("http://oc", "polisen poc", "opc_org.a.b", transport=t)
+    oc = OpenCVE("http://oc", "example corp", "opc_org.a.b", transport=t)
     oc.put_subscriptions("sysadm", ["fortinet"], {"apache": ["http_server"]})
     _, url, h, body = t.calls[0]
-    assert url == ("http://oc/api/v2/organizations/polisen%20poc/projects/sysadm/subscriptions")
+    assert url == ("http://oc/api/v2/organizations/example%20corp/projects/sysadm/subscriptions")
     assert h["Authorization"] == "Bearer opc_org.a.b"
     assert json.loads(body) == {"vendors": ["fortinet"], "products": {"apache": ["http_server"]}}
 
@@ -6425,7 +6425,7 @@ def test_check_updates_cooldown_ready_and_major_line(tmp_path: Path) -> None:
     assert dojo.waiting and dojo.waiting.tag == "3.5.300"
     text = "\n".join(dojo.lines())
     assert "UPDATE 3.5.202" in text and "bump DD_REF in .env.example" in text
-    assert "READY  3.5.201 is pinned: ./poc.sh upgrade dojo" in text
+    assert "READY  3.5.201 is pinned: ./vulnflow.sh upgrade dojo" in text
     assert "3.5.300 (cooldown until 2026-12-01)" in text
 
     assert not st["opencve"].actionable  # v3.1.0 everywhere
@@ -6442,7 +6442,7 @@ def test_check_updates_cooldown_ready_and_major_line(tmp_path: Path) -> None:
     assert vk.waiting and vk.waiting.tag == "9.2.0"  # same major; 8.1.12 ignored
     assert vk.lines() == [
         "Valkey (DefectDojo): running 9.1.2, pinned 9.1.4",
-        "  READY  9.1.4 is pinned: ./poc.sh dojo-up",
+        "  READY  9.1.4 is pinned: ./vulnflow.sh dojo-up",
         "  new    9.2.0 (cooldown until 2026-11-26)",
     ]
     assert "Nothing to do." not in report(list(st.values()))

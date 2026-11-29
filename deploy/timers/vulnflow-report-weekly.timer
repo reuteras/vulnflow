@@ -1,5 +1,5 @@
 # Weekly report, always mailed: the week's new and resolved findings, open totals per team,
-# all upstream versions, hosts that stopped pushing. `./poc.sh schedule install`.
+# all upstream versions, hosts that stopped pushing. `./vulnflow.sh schedule install`.
 [Unit]
 Description=vulnflow weekly report
 

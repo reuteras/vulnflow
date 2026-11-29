@@ -118,7 +118,7 @@ def reachable_hook(url: str) -> str:
     """The webhook URL as this process reaches it. dt2dojo (host network: finding-watch,
     kev-watch) and commands run on the host can't resolve "mattermost"; for them
     VULNFLOW_CHAT_HOOK_BASE (http://127.0.0.1:<MM_PORT>, set by the chat overlay and by
-    poc.sh) replaces the network name. Other webhook URLs are left alone."""
+    vulnflow.sh) replaces the network name. Other webhook URLs are left alone."""
     base = os.environ.get("VULNFLOW_CHAT_HOOK_BASE", "").rstrip("/")
     if base and url.startswith(MM_HOOK_BASE + "/"):
         return base + url[len(MM_HOOK_BASE) :]

@@ -559,7 +559,7 @@ def _dd_bootstrap(env_file: str, wait: float) -> int:
 def _opencve_bootstrap(inv: Inventory) -> int:
     oc = _opencve()
     if oc is None:
-        print("  error OPENCVE_TOKEN missing; run ./poc.sh opencve-bootstrap", file=sys.stderr)
+        print("  error OPENCVE_TOKEN missing; run ./vulnflow.sh opencve-bootstrap", file=sys.stderr)
         return 1
     rep = sync_inventory(inv, opencve=oc, dtrack=None, dojo=None, create_projects=True)
     rep.print()
@@ -725,7 +725,7 @@ def _agent_dt_url() -> str:
     if "localhost" in url or "127.0.0.1" in url:
         print(
             f"  warn  agents would upload to {url}, which only works on this server; set "
-            "VULNFLOW_TS_HOST (./poc.sh tailscale) or VULNFLOW_AGENT_DT_URL",
+            "VULNFLOW_TS_HOST (./vulnflow.sh tailscale) or VULNFLOW_AGENT_DT_URL",
             file=sys.stderr,
         )
     return url
@@ -904,7 +904,7 @@ def _context_sections(inv: Inventory, a: argparse.Namespace, dt: DependencyTrack
 
 
 def _report(a: argparse.Namespace, inv: Inventory) -> int:
-    """`report daily|weekly`: the digest poc.sh mails (see vulnflow/report.py)."""
+    """`report daily|weekly`: the digest vulnflow.sh mails (see vulnflow/report.py)."""
     from . import report as rp
     from .machines import last_pushes
     from .upstreams import check
@@ -1089,7 +1089,7 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         default=None,
         metavar="DIR",
-        help="write one .eml per recipient here (poc.sh sends them); else print Markdown",
+        help="write one .eml per recipient here (vulnflow.sh sends them); else print Markdown",
     )
     pz = sub.add_parser(
         "priorities",
@@ -1426,7 +1426,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser(
         "opencve-bootstrap",
         help="create OpenCVE projects/subscriptions from the inventory "
-        "(org + token come from poc.sh opencve-bootstrap)",
+        "(org + token come from vulnflow.sh opencve-bootstrap)",
     )
     owi = sub.add_parser(
         "opencve-webhook-input",
@@ -1447,7 +1447,7 @@ def main(argv: list[str] | None = None) -> int:
     rpt = sub.add_parser(
         "report",
         help="daily/weekly digest: updates, new P1/P2 alerts, new and resolved findings, "
-        "stale hosts (./poc.sh report mails it)",
+        "stale hosts (./vulnflow.sh report mails it)",
     )
     rpt.add_argument("kind", choices=("daily", "weekly"))
     rpt.add_argument(
@@ -1555,7 +1555,9 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         maint = None if a.no_prune else _maintenance_dt()
         if maint is None and not a.no_prune:
-            print("  skip  prune (DT_MAINTENANCE_API_KEY not set; ./poc.sh dt-bootstrap creates it)")
+            print(
+                "  skip  prune (DT_MAINTENANCE_API_KEY not set; ./vulnflow.sh dt-bootstrap creates it)"
+            )
         while True:
             machines = load_machines(a.machines, inv.teams)  # reread: edits apply next round
             ranker = _ranker(inv, dt, data_dir, machines)
@@ -1613,7 +1615,8 @@ def main(argv: list[str] | None = None) -> int:
         maint = _maintenance_dt()
         if maint is None:
             print(
-                "  error context needs DT_MAINTENANCE_API_KEY (./poc.sh dt-bootstrap)", file=sys.stderr
+                "  error context needs DT_MAINTENANCE_API_KEY (./vulnflow.sh dt-bootstrap)",
+                file=sys.stderr,
             )
             return 2
         machines = load_machines(a.machines, inv.teams)
@@ -1739,7 +1742,7 @@ def main(argv: list[str] | None = None) -> int:
         maint = _maintenance_dt()
         if maint is None:
             print(
-                "  error DT_MAINTENANCE_API_KEY not set; ./poc.sh dt-bootstrap creates team "
+                "  error DT_MAINTENANCE_API_KEY not set; ./vulnflow.sh dt-bootstrap creates team "
                 "vulnflow-maintenance and its key",
                 file=sys.stderr,
             )
@@ -1863,7 +1866,7 @@ def main(argv: list[str] | None = None) -> int:
         maint = _maintenance_dt()
         if maint is None:
             print(
-                "  error DT_MAINTENANCE_API_KEY not set; ./poc.sh dt-bootstrap creates team "
+                "  error DT_MAINTENANCE_API_KEY not set; ./vulnflow.sh dt-bootstrap creates team "
                 "vulnflow-maintenance and its key",
                 file=sys.stderr,
             )
@@ -1909,7 +1912,7 @@ def main(argv: list[str] | None = None) -> int:
         maint = _maintenance_dt()
         if maint is None:
             print(
-                "  error DT_MAINTENANCE_API_KEY not set; ./poc.sh dt-bootstrap creates team "
+                "  error DT_MAINTENANCE_API_KEY not set; ./vulnflow.sh dt-bootstrap creates team "
                 "vulnflow-maintenance and its key",
                 file=sys.stderr,
             )

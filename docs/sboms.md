@@ -208,7 +208,7 @@ python3 -m vulnflow device-sboms             # upload what is due (dt2dojo does 
 python3 -m vulnflow device-sboms --force     # upload every device now
 ```
 
-`./poc.sh glue-up` mounts the list into `dt2dojo` when it exists. It uses `DT_API_KEY`,
+`./vulnflow.sh glue-up` mounts the list into `dt2dojo` when it exists. It uses `DT_API_KEY`,
 like the GitHub releases. Matching needs NVD to have CPEs on a CVE, which often comes late:
 keep the OpenCVE product subscriptions as the early warning.
 
@@ -279,7 +279,7 @@ path = "/srv/myapp"
 `python3 -m vulnflow machines` lists the hosts by group. Once Dependency-Track is up it also
 shows each host's last upload and marks hosts as `STALE` when they haven't pushed for
 `--stale-days` (default 2) or never did; the exit code is 1 then. With push, a machine that
-has gone quiet is the failure you would otherwise not notice. `./poc.sh status` runs it.
+has gone quiet is the failure you would otherwise not notice. `./vulnflow.sh status` runs it.
 
 ### Rolling out the agents
 
@@ -428,7 +428,7 @@ team, fix the tags in the DT UI (or delete the project and let the next push rec
 | `containers` | any with docker | running container images (syft on each image) | OSV by purl for language packages, OS packages by distro |
 
 The server itself needs 4-8 GB of swap if it has less than 16 GB RAM, so the first imports
-can't get OOM-killed (`./poc.sh check` warns):
+can't get OOM-killed (`./vulnflow.sh check` warns):
 
 ```bash
 sudo fallocate -l 8G /swapfile && sudo chmod 600 /swapfile
@@ -449,7 +449,7 @@ echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
   syft finds nothing.
 - OSV has to cover the ecosystems you use: `DT_OSV_ECOSYSTEMS` in `.env` (default
   `Debian,PyPI,crates.io`; npm is in DT's own default list, `Ubuntu` is an OSV name you can
-  add) and rerun `./poc.sh dt-bootstrap`. Without `crates.io`, Rust projects (from CI) show
+  add) and rerun `./vulnflow.sh dt-bootstrap`. Without `crates.io`, Rust projects (from CI) show
   0 findings because nothing matches their crates: they have no CPEs for NVD.
 - Findings for a fresh upload take a while; the Dependency-Track UI shows the analysis queue.
 - Dependency-Track's API server is capped at 2 GB in `stacks/dependency-track/docker-compose.yml`

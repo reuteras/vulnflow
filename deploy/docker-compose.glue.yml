@@ -2,7 +2,7 @@
 #  - dt2dojo uses the host network so "localhost:8180/8280" in .env reach DT and
 #    DefectDojo exactly as they do from the shell.
 #  - receiver runs on a bridge network, published on 127.0.0.1 only. When OpenCVE is
-#    installed, poc.sh adds docker-compose.glue-opencve.yml, which also attaches it to
+#    installed, vulnflow.sh adds docker-compose.glue-opencve.yml, which also attaches it to
 #    OpenCVE's network as "vulnflow-receiver" so OpenCVE's webhook reaches it there.
 name: vulnflow-glue
 

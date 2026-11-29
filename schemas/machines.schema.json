@@ -637,7 +637,7 @@
           ]
         }
       },
-      "description": "Mattermost channels for noisy products (the Linux kernel, a chatty vendor). Alerts for them go there instead of the team's channel; `./poc.sh chat-up` creates the channel and its webhook.",
+      "description": "Mattermost channels for noisy products (the Linux kernel, a chatty vendor). Alerts for them go there instead of the team's channel; `./vulnflow.sh chat-up` creates the channel and its webhook.",
       "additionalProperties": {
         "type": "object",
         "additionalProperties": false,

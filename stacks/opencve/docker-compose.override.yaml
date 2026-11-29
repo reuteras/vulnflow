@@ -1,5 +1,5 @@
-# Copied by poc.sh (opencve-prepare and up) next to upstream's docker/docker-compose.yaml,
-# where `docker compose` loads it automatically: upstream's install.sh and poc.sh both run
+# Copied by vulnflow.sh (opencve-prepare and up) next to upstream's docker/docker-compose.yaml,
+# where `docker compose` loads it automatically: upstream's install.sh and vulnflow.sh both run
 # plain `docker compose` in that directory.
 #
 # Upstream sets `restart: on-failure`, and a clean shutdown stops the containers with exit
