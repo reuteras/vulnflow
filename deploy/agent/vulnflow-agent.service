@@ -1,11 +1,11 @@
 # systemd unit for scripts/vulnflow-agent.py on a Linux server (started by the .timer).
-# Install (Ansible): the script to /usr/local/lib/vulnflow-agent/vulnflow-agent.py,
-# config.json + key from `vulnflow agent-bundle` to /etc/vulnflow-agent/ (root, 600),
-# this file and vulnflow-agent.timer to /etc/systemd/system/, then
-#   systemctl daemon-reload && systemctl enable --now vulnflow-agent.timer
-# Runs as root: the system scan reads every package database, the containers scan needs
-# the docker socket or root's podman socket (podman.socket), and the agent drops to the
-# owner of brew for the Homebrew scan.
+# Install: deploy/agent/install-linux.sh, as the user the agent should run as. It puts the
+# script in /usr/local/lib/vulnflow-agent/ (root, 644), config.json + key from
+# `vulnflow agent-bundle` in /etc/vulnflow-agent/ (that user, 700/600), and User=/Group= in
+# vulnflow-agent.service.d/user.conf. Without that drop-in the unit runs as root and the
+# agent refuses to start: only vulnflow-agent-root.service (containers only) runs as root.
+# The user needs read access to what it scans: the package databases are world-readable,
+# docker needs the docker group, brew must be the brew owner's.
 [Unit]
 Description=vulnflow agent: push this host's SBOMs to Dependency-Track
 Wants=network-online.target

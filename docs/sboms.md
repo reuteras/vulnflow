@@ -297,22 +297,35 @@ a key taken from a laptop can upload SBOMs but can't read the portfolio. Rerunni
 key that still works (`--rotate` forces a new one). `agent-revoke <host>` deletes that team
 and every key of that host, for example when a laptop is lost.
 
-Then Ansible copies, per host:
+Then, per host, as the user the agent should run as (both installers fetch script, units
+and bundle from the server in one ssh; `--uninstall` removes the agent):
 
-| | Linux server (runs as root) | MacBook (runs as the user) |
+| | Linux server (runs as the installing user) | MacBook (runs as the user) |
 | --- | --- | --- |
-| agent | `/usr/local/lib/vulnflow-agent/vulnflow-agent.py` | `~/.local/share/vulnflow-agent/vulnflow-agent.py` |
-| bundle | `/etc/vulnflow-agent/config.json` + `key` (root, 600) | `~/.config/vulnflow-agent/config.json` + `key` (600) |
-| timer | [`deploy/agent/vulnflow-agent.service`](../deploy/agent/vulnflow-agent.service) + `.timer` to `/etc/systemd/system/`, `systemctl enable --now vulnflow-agent.timer` (e.g. from an Ansible role) | [`deploy/agent/install-macos.sh`](../deploy/agent/install-macos.sh) `server:path/to/vulnflow` does all of it: fetches script, plist and bundle in one ssh, installs [`local.vulnflow.agent.plist`](../deploy/agent/local.vulnflow.agent.plist) and loads it (`--uninstall` removes it) |
+| agent | `/usr/local/lib/vulnflow-agent/vulnflow-agent.py` (root, 644) | `~/.local/share/vulnflow-agent/vulnflow-agent.py` |
+| bundle | `/etc/vulnflow-agent/config.json` + `key` (the user, 600) | `~/.config/vulnflow-agent/config.json` + `key` (600) |
+| timer | [`deploy/agent/install-linux.sh`](../deploy/agent/install-linux.sh) `server:path/to/vulnflow` (a directory on the vulnflow server itself): installs [`vulnflow-agent.service`](../deploy/agent/vulnflow-agent.service) + `.timer` with `User=`/`Group=` of whoever runs it (`vulnflow-agent.service.d/user.conf`), and with `containers_as = "root"` the root, containers-only instance | [`deploy/agent/install-macos.sh`](../deploy/agent/install-macos.sh) `server:path/to/vulnflow` does all of it: fetches script, plist and bundle in one ssh, installs [`local.vulnflow.agent.plist`](../deploy/agent/local.vulnflow.agent.plist) and loads it (`--uninstall` removes it) |
 | tools | syft (pinned), python3; for `containers` docker, or podman with `systemctl enable --now podman.socket` | syft (`brew install syft`); macOS's own `/usr/bin/python3` (3.9) is enough |
 
-The agent is one standard-library-only file and needs nothing else. On Linux it runs as
-root: the system scan reads every package database, and the containers scan needs the
-docker socket or root's podman socket (syft's `podman:` source talks to the API socket, so
-enable `podman.socket`). Rootless podman containers are found through their `conmon`
-processes: the agent lists them as their user and has that user export each image as an
-OCI archive on stdout into a file under `/var/tmp` (deleted after the scan; needs room for
-the largest image), which root then scans. syft itself unpacks every image under a private
+The agent is one standard-library-only file and needs nothing else. It runs as the user
+who installed it, never as root: the package databases are world-readable (on a Debian 13
+server a scan as a user found everything the root scan had; it can't read `/root` and a
+few root-only directories), docker works through the `docker` group, and the brew scan
+needs the Homebrew owner, since Homebrew refuses root. The agent refuses a user config as
+root, so a unit without its `User=` drop-in fails instead of running as root.
+
+Only one thing needs root: a containers scan that has to see root's podman (syft's
+`podman:` source talks to the API socket, so enable `podman.socket`) or other users'
+rootless podman. For that host set `containers_as = "root"` in machines.toml: the bundle
+then gets `config-root.json`, the user instance leaves containers out, and
+`vulnflow-agent-root.service` runs as root with only the containers scan. Its config is in
+`/etc/vulnflow-agent-root/` (root, 600), so the agent's user can't change what root runs;
+the agent refuses any other scan with it, and as root it runs only tools in the OS's own
+directories (`/usr/bin`, `/usr/local/bin`, … : syft from the `.deb`, not from Homebrew)
+that root owns all the way up. Rootless podman containers are found through their `conmon`
+processes: the root instance lists them as their user and has that user export each image
+as an OCI archive on stdout into a file under `/var/tmp` (deleted after the scan; needs
+room for the largest image), which root then scans. syft itself unpacks every image under a private
 directory in `/var/tmp` (its `TMPDIR`), not `/tmp`, which is often a tmpfs smaller than a
 large image (Debian 13: half the RAM). Podman never gets a path: rootless podman runs in
 the user's mount namespace, which can't see the unit's private `/var/tmp`. Forgejo runner
@@ -324,11 +337,10 @@ stops being uploaded. The system scan skips home directories, caches (`/var/cach
 container storage (docker, containerd, podman) and kernel modules (`ProtectKernelModules`
 hides them from the unit anyway; the kernel itself comes from `/boot` and dpkg), and no SBOM carries
 syft's per-file entries (`SYFT_FILE_METADATA_SELECTION=none`): on a Debian server those are
-40,000+ files Dependency-Track can't match. For the Homebrew scan it switches to the user that owns `brew`, because
-Homebrew refuses to run as root. Try it by hand first:
+40,000+ files Dependency-Track can't match. Try it by hand first:
 
 ```bash
-sudo python3 /usr/local/lib/vulnflow-agent/vulnflow-agent.py --dry-run   # scan, upload nothing
+python3 /usr/local/lib/vulnflow-agent/vulnflow-agent.py --dry-run         # scan, upload nothing
 python3 ~/.local/share/vulnflow-agent/vulnflow-agent.py --out /tmp/sboms # write the SBOMs
 ```
 

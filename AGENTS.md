@@ -17,7 +17,11 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   Python 3.9 (no `match`, no runtime `X | Y`; annotations are fine with `from __future__
   import annotations`). CI runs it on 3.9 (`agent-py39` in `tests.yml`). Its
   `CONFIG_FORMAT` must match `AGENT_CONFIG_FORMAT` in `vulnflow/machines.py`, which renders
-  the per-host config (`vulnflow agent-bundle`). Each host has its own DT team
+  the per-host config (`vulnflow agent-bundle`). It runs as the user who installed it
+  (`deploy/agent/install-linux.sh` writes `User=`); only `config-root.json` (`containers_as =
+  "root"`, containers scan only) runs as root, in `vulnflow-agent-root.service`, and then
+  only with tools from `ROOT_PATH` that root owns all the way up. Keep that split: don't add
+  scans to the root instance. Each host has its own DT team
   `agent-<host>` with only `BOM_UPLOAD` + `PROJECT_CREATION_UPLOAD`.
 - TUI: `vulnflow tui` (`vulnflow/tui.py`, stdlib `curses`); its screen logic takes any object
   with curses' window methods so tests drive it with a fake. Marking goes through

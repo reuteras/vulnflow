@@ -30,7 +30,7 @@ die() {
   exit 1
 }
 
-[[ "$(uname -s)" == Darwin ]] || die "this installer is for macOS (Linux servers use the Ansible role)"
+[[ "$(uname -s)" == Darwin ]] || die "this installer is for macOS (Linux: install-linux.sh)"
 [[ $EUID -ne 0 ]] || die "run as the user whose Mac this is, not with sudo"
 
 if [[ "${1:-}" == --uninstall ]]; then

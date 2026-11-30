@@ -1,0 +1,25 @@
+# The root instance of the vulnflow agent: only the containers scan, for hosts with
+# containers_as = "root" in machines.toml (root's podman via podman.socket, and every
+# user's rootless podman, which only root can act for). install-linux.sh installs it when
+# the bundle has a config-root.json; that config goes to /etc/vulnflow-agent-root/ (root,
+# 700/600), so the agent's user can't change what root runs. The agent refuses any other
+# scan as root, and runs only tools that root owns in the OS's own directories.
+[Unit]
+Description=vulnflow agent (root, containers only): push container SBOMs to Dependency-Track
+Wants=network-online.target
+After=network-online.target tailscaled.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/vulnflow-agent/vulnflow-agent.py --config /etc/vulnflow-agent-root/config.json
+Environment=SYFT_CHECK_FOR_APP_UPDATE=false PYTHONUNBUFFERED=1
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=2h
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes

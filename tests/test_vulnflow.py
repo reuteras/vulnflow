@@ -4197,6 +4197,9 @@ def test_machines_groups_overrides_and_defaults(tmp_path):
         MACHINES_TOML + '[hosts.x]\nteam = "dev"\nlanguage_paths = ["/etc"]\n',
         MACHINES_TOML + '[hosts.y]\ngroup = "nogroup"\nteam = "dev"\n',
         MACHINES_TOML + "[machines.old]\n",
+        MACHINES_TOML.replace('version = "pinned-1"', 'containers_as = "root"'),  # no containers
+        MACHINES_TOML.replace('kind = "macos"', 'kind = "macos"\ncontainers_as = "root"'),
+        MACHINES_TOML.replace('hosts = ["web1", "db1"]', 'hosts = ["web1", "db1"]\ncontainers_as = "x"'),
     ],
 )
 def test_machines_validation(tmp_path, bad):
@@ -4234,6 +4237,52 @@ def test_agent_config_projects_and_tags(tmp_path):
         "team-dev",
         "kind-host",
     ]
+
+
+def test_agent_bundle_root_instance_only_for_containers(tmp_path):
+    from vulnflow.machines import agent_config, agent_root_config, write_bundle
+
+    url = "https://vf.tail1.ts.net:8180"
+    inv, m = load_estate(tmp_path)
+    web1 = m.hosts["web1"]
+    assert agent_config(web1, m, inv, url)["role"] == "user"
+    assert agent_root_config(web1, m, inv, url) is None  # default: containers as the user
+    text = MACHINES_TOML.replace(
+        'hosts = ["web1", "db1"]', 'hosts = ["web1", "db1"]\ncontainers_as = "root"'
+    ).replace('version = "pinned-1"', 'version = "pinned-1"\ncontainers_as = "user"')
+    inv, m = load_estate(tmp_path, text)
+    user = agent_config(m.hosts["web1"], m, inv, url)
+    root = agent_root_config(m.hosts["web1"], m, inv, url)
+    assert user["containers"] is None and user["host_project"]["scans"] == ["system"]
+    assert user["code"]  # code stays with the user instance
+    assert root is not None and root["role"] == "root"
+    assert root["containers"] == {"tags": ["team-dev", "kind-container", "host-web1"]}
+    assert root["host_project"] is None and root["code"] == [] and root["language_paths"] == []
+    out = tmp_path / "agents"
+    key = secrets.token_hex(8)
+    d = write_bundle(out, "web1", user, key, root)
+    assert json.loads((d / "config-root.json").read_text())["role"] == "root"
+    assert (d / "config-root.json").stat().st_mode & 0o777 == 0o600
+    write_bundle(out, "web1", user, key)  # back to containers_as = "user"
+    assert not (d / "config-root.json").exists()
+
+
+def test_agent_runs_only_its_role(tmp_path):
+    a = load_agent()
+    p = tmp_path / "config.json"
+    user: dict[str, Any] = {"role": "user", "host_project": {"scans": ["system"]}, "containers": None}
+    root: dict[str, Any] = {"role": "root", "host_project": None, "code": [], "containers": {"tags": []}}
+    a.check_role(user, p, 1000)
+    a.check_role({k: v for k, v in user.items() if k != "role"}, p, 1000)  # older bundles
+    a.check_role(root, p, 0)
+    with pytest.raises(SystemExit, match="not as root"):
+        a.check_role(user, p, 0)
+    with pytest.raises(SystemExit, match="root instance"):
+        a.check_role(root, p, 1000)
+    with pytest.raises(SystemExit, match="only containers"):
+        a.check_role({**root, "host_project": {"scans": ["system"]}}, p, 0)
+    with pytest.raises(SystemExit, match="only containers"):
+        a.check_role({**root, "code": [{"name": "code:x", "path": "/srv/x"}]}, p, 0)
 
 
 def test_machines_github_section(inv, tmp_path):
@@ -5959,7 +6008,10 @@ def _as_root(a, monkeypatch, tmp_path):
 def test_agent_as_root_ignores_tools_root_cannot_trust(tmp_path, monkeypatch):
     a = load_agent()
     own = _as_root(a, monkeypatch, tmp_path)
-    assert a.search_path() == "/usr/bin"  # another user's bin is left out of PATH
+    # as root only the OS's own directories, never PATH from the environment
+    monkeypatch.setenv("PATH", f"{own}{os.pathsep}/usr/bin")
+    assert set(a.search_path().split(os.pathsep)) <= set(a.ROOT_PATH)
+    assert str(own) not in a.search_path()
     assert not (a.which("syft") or "").startswith(str(own))  # nor run as root
     # npm only needs to say where global modules are: it runs as the user who owns it
     exe, kw = a.user_tool("npm")
@@ -5995,10 +6047,12 @@ def test_agent_as_root_runs_git_as_the_repository_owner(tmp_path, monkeypatch):
 @pytest.mark.skipif(os.geteuid() == 0, reason="needs files not owned by root")
 def test_agent_untrusted_by_names_who_could_replace_the_tool(tmp_path):
     a = load_agent()
+    assert a._untrusted_by("/bin/sh") is None  # root's own shell
     d = tmp_path / "d"
     d.mkdir()
-    (d / "tool").symlink_to("/bin/sh")  # resolved: root's own shell
-    assert a._untrusted_by(str(d / "tool")) is None
+    # a symlink to root's shell in a directory of ours: we could re-point it
+    (d / "tool").symlink_to("/bin/sh")
+    assert a._untrusted_by(str(d / "tool")) == os.getuid()
     (d / "tool2").write_text("")
     assert a._untrusted_by(str(d / "tool2")) == os.getuid()
 

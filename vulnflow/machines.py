@@ -5,8 +5,15 @@ its SBOMs to Dependency-Track over the tailnet; nothing connects to the machines
 vulnflow server this module turns machines.toml (not in git, like .env) into one
 bundle per host for Ansible to copy:
 
-    <out>/<host>/config.json   what to scan, project names and tags, DT URL, cpe_map
-    <out>/<host>/key           that host's own Dependency-Track API key (mode 600)
+    <out>/<host>/config.json       what to scan, project names and tags, DT URL, cpe_map
+    <out>/<host>/config-root.json  only with containers_as = "root": the containers scan,
+                                   for the second agent instance that runs as root
+    <out>/<host>/key               that host's own Dependency-Track API key (mode 600)
+
+The agent runs as the user who installs it (deploy/agent/install-linux.sh sets User= to
+$SUDO_USER; on macOS a LaunchAgent). Only the containers scan of root's podman and other
+users' rootless podman needs root; that part goes into config-root.json and the agent
+refuses anything else as root.
 
 Each host gets its own Dependency-Track team agent-<host> with only BOM_UPLOAD and
 PROJECT_CREATION_UPLOAD: a stolen key can't read the portfolio, and revoking one machine
@@ -42,7 +49,9 @@ def host_scans(m: Machine) -> list[str]:
 
 
 def agent_config(m: Machine, machines: Machines, inv: Inventory, dt_url: str) -> dict[str, Any]:
-    """The agent config for one host (the JSON scripts/vulnflow-agent.py reads)."""
+    """The agent config for one host (the JSON scripts/vulnflow-agent.py reads), for the
+    instance that runs as the installing user: everything but a containers scan that
+    containers_as = "root" hands to agent_root_config."""
 
     def tag(team: str) -> str:
         return inv.teams[team].dtrack_tag
@@ -57,7 +66,7 @@ def agent_config(m: Machine, machines: Machines, inv: Inventory, dt_url: str) ->
             "scans": host_scans(m),
         }
     containers = None
-    if "containers" in m.scans:
+    if "containers" in m.scans and m.containers_as == "user":
         containers = {"tags": [tag(m.containers_team), "kind-container", f"host-{m.name}"]}
     code = [
         {
@@ -71,12 +80,34 @@ def agent_config(m: Machine, machines: Machines, inv: Inventory, dt_url: str) ->
     ]
     return {
         "vulnflow_agent_config": AGENT_CONFIG_FORMAT,
+        "role": "user",
         "host": m.name,
         "dt_url": dt_url,
         "host_project": host_project,
         "containers": containers,
         "code": code,
         "language_paths": m.language_paths,
+        "cpe_map": machines.cpe_map,
+    }
+
+
+def agent_root_config(
+    m: Machine, machines: Machines, inv: Inventory, dt_url: str
+) -> dict[str, Any] | None:
+    """config-root.json: only the containers scan, for the root instance; None unless
+    containers_as = "root"."""
+    if m.containers_as != "root" or "containers" not in m.scans:
+        return None
+    tags = [inv.teams[m.containers_team].dtrack_tag, "kind-container", f"host-{m.name}"]
+    return {
+        "vulnflow_agent_config": AGENT_CONFIG_FORMAT,
+        "role": "root",
+        "host": m.name,
+        "dt_url": dt_url,
+        "host_project": None,
+        "containers": {"tags": tags},
+        "code": [],
+        "language_paths": [],
         "cpe_map": machines.cpe_map,
     }
 
@@ -90,12 +121,20 @@ def read_bundle_key(out: Path, host: str) -> str:
     return f.read_text(encoding="utf-8").strip() if f.is_file() else ""
 
 
-def write_bundle(out: Path, host: str, config: dict[str, Any], key: str) -> Path:
-    """Write config.json and key; the directory and both files are private (700/600)."""
+def write_bundle(
+    out: Path, host: str, config: dict[str, Any], key: str, root_config: dict[str, Any] | None = None
+) -> Path:
+    """Write config.json, key and (when given) config-root.json; the directory and the
+    files are private (700/600). A config-root.json the host no longer needs is removed."""
     d = bundle_dir(out, host)
     d.mkdir(parents=True, exist_ok=True, mode=0o700)
     d.chmod(0o700)
-    for name, text in (("config.json", json.dumps(config, indent=2) + "\n"), ("key", key + "\n")):
+    files = [("config.json", json.dumps(config, indent=2) + "\n"), ("key", key + "\n")]
+    if root_config is not None:
+        files.append(("config-root.json", json.dumps(root_config, indent=2) + "\n"))
+    else:
+        (d / "config-root.json").unlink(missing_ok=True)
+    for name, text in files:
         f = d / name
         f.touch(mode=0o600, exist_ok=True)
         f.chmod(0o600)
