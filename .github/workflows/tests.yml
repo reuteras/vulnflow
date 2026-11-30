@@ -103,8 +103,9 @@ jobs:
 
       - name: Run tests
         run: |
-          uv sync --project webapp --locked
-          uv run --project webapp --directory webapp pytest
+          cd webapp
+          uv sync --locked
+          uv run --locked pytest
 
   # The required check (ruleset required-checks); see dev-docs docs/github.md.
   tests-passed:
