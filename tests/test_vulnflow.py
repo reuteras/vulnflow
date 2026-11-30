@@ -8905,7 +8905,7 @@ def test_opencve_sso_settings_block(tmp_path):
         pytest.skip("no bash")
     conf = tmp_path / "upstream" / "opencve" / "web" / "opencve" / "conf"
     conf.mkdir(parents=True)
-    (conf / ".env").write_text("OPENCVE_X=1\n")
+    (conf / ".env").write_text("OPENCVE_X=1\nVULNFLOW_OIDC_CLIENT_SECRET=old-wrong-name\n")
     (conf / "settings.py").write_text("from opencve.conf.base import *\n")
     secret = secrets.token_hex(32)
     script = f"""
@@ -8931,8 +8931,13 @@ OPENCVE_OIDC_SECRET=bad opencve_set_origins h.example.ts.net 2>&1 | grep -c "not
     assert "WEB_BASE_URL" in (conf / "settings.py").read_text()
     settings_py = (tmp_path / "upstream" / "settings.with-sso").read_text()
     assert secret not in settings_py  # only in conf/.env (mode 600 upstream)
-    assert f"VULNFLOW_OIDC_CLIENT_SECRET={secret}" in (conf / ".env").read_text()
-    assert 'env.str("VULNFLOW_OIDC_CLIENT_SECRET")' in settings_py
+    # OpenCVE's base.py reads conf/.env with the prefix OPENCVE_ (env = environ.Env(...));
+    # the key without it made settings.py raise and the webserver crash-loop (2026-11-30)
+    cenv = (conf / ".env").read_text()
+    assert f"OPENCVE_OIDC_CLIENT_SECRET={secret}" in cenv
+    assert "VULNFLOW_OIDC_CLIENT_SECRET" not in cenv  # the old name is removed
+    assert (conf / ".env").stat().st_mode & 0o777 == 0o600
+    assert 'env.str("OIDC_CLIENT_SECRET", default="")' in settings_py
     assert (
         "ENABLE_REGISTER = False" in settings_py
         and "SOCIALACCOUNT_EMAIL_AUTHENTICATION = False" in settings_py
