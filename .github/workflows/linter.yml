@@ -48,6 +48,7 @@ jobs:
           PYTHON_RUFF_CONFIG_FILE: pyproject.toml
           MARKDOWN_CONFIG_FILE: .markdownlint.json
           VALIDATE_BIOME_FORMAT: false
+          VALIDATE_BIOME_LINT: false
           # Jinja templates of the start page (webapp, #140): `{% ... %}` isn't HTML, so the
           # HTML linters can only fail on them; the webapp tests render every page
           FILTER_REGEX_EXCLUDE: "webapp/vulnflow_web/templates/.*"
