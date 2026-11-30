@@ -6217,10 +6217,15 @@ def test_agent_rootless_podman_and_runner_jobs(tmp_path, monkeypatch):
     monkeypatch.setattr(a, "ARCHIVE_DIR", str(tmp_path))
     real_syft = a.syft
 
-    def syft(target, extra=()):
+    chowned: list[tuple[str, int]] = []
+    monkeypatch.setattr(a.os, "chown", lambda path, uid, gid: chowned.append((str(path), uid)))
+
+    def syft(target, extra=(), as_pw=None):
         if target.startswith("oci-archive:"):
             assert Path(target.split(":", 1)[1]).read_text(encoding="utf-8") == "oci"
+            assert as_pw is pw  # root never parses a user's image itself
             return a.parse_docs(syft_doc(("grafana", "12.3.0")))
+        assert as_pw is None
         return real_syft(target, extra)
 
     monkeypatch.setattr(a, "syft", syft)
@@ -6238,10 +6243,33 @@ def test_agent_rootless_podman_and_runner_jobs(tmp_path, monkeypatch):
     for _, env in as_alice:
         assert env["XDG_RUNTIME_DIR"] == "/run/user/1000" and env["HOME"] == "/home/alice"
     assert saved and not saved[0].parent.exists()  # the archive dir is removed afterwards
+    assert {uid for _, uid in chowned} == {1000}  # archive and its dir handed to alice
+    assert str(saved[0]) in {path for path, _ in chowned}
     # syft unpacks images under ARCHIVE_DIR (on disk), not a tmpfs /tmp, and cleans up
     calls = zip(tools.calls, tools.envs, strict=True)
     syft_tmp = [Path(e["TMPDIR"]) for c, e in calls if c[0].endswith("syft") and e]
     assert syft_tmp and all(d.parent == tmp_path and not d.exists() for d in syft_tmp)
+
+
+def test_agent_syft_as_a_user(tmp_path, monkeypatch):
+    a = load_agent()
+    pw = pwd.struct_passwd(("alice", "x", 1000, 1000, "", "/home/alice", "/bin/bash"))
+    monkeypatch.setattr(a, "ARCHIVE_DIR", str(tmp_path))
+    monkeypatch.setattr(a, "which", lambda tool: "/usr/bin/syft")
+    chowned = []
+    monkeypatch.setattr(a.os, "chown", lambda path, uid, gid: chowned.append((path, uid, gid)))
+    seen = {}
+
+    def run(argv, timeout=1800, **kw):
+        seen.update(kw)
+        return 0, syft_doc(("grafana", "12.3.0")), ""
+
+    monkeypatch.setattr(a, "run", run)
+    docs = a.syft("oci-archive:/var/tmp/x/image.tar", as_pw=pw)
+    assert docs and seen["user"] == 1000 and seen["group"] == 1000
+    assert seen["env"]["HOME"] == "/home/alice" and seen["env"]["SYFT_FILE_METADATA_SELECTION"] == "none"
+    work = seen["env"]["TMPDIR"]
+    assert chowned == [(work, 1000, 1000)]  # its TMPDIR is the user's
 
 
 def deb(name: str, version: str, upstream: str = "") -> dict:
