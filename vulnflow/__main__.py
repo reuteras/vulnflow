@@ -1,6 +1,6 @@
 """CLI: python -m vulnflow {sync,dt2dojo,serve,enrich,patches,debian,vendor,disputed,
 ignore,unignore,upload-sbom,machines,agent-bundle,agent-revoke,dt-bootstrap,dd-bootstrap,opencve-bootstrap,
-opencve-webhook-input,env-set,glue-env,dt-acl,access-policy,check-updates}"""
+opencve-webhook-input,env-set,glue-env,dt-acl,access-policy,oidc-clients,check-updates}"""
 
 from __future__ import annotations
 
@@ -882,6 +882,51 @@ def _dt_acl(
     return 1 if res.errors or (strict and not ok) else 0
 
 
+OIDC_CALLBACKS = {
+    # allauth 65.13.0 (openid_connect/urls.py, OPENID_CONNECT_URL_PREFIX "oidc") under
+    # OpenCVE v3.1.0's `settings/` (opencve/urls.py); provider id tsidp (vulnflow.sh)
+    "opencve": "/settings/oidc/tsidp/login/callback/",
+}
+
+
+def _oidc_clients(env_file: str) -> int:
+    """`oidc-clients`: the clients.json entries for stack-tsidp, and OPENCVE_OIDC_SECRET in
+    .env (created when missing; the same value goes to stack-tsidp as CLIENT_SECRET_OPENCVE).
+    Dependency-Track is left out: its browser login needs a public client, which tsidp
+    v0.0.21 doesn't have (tailscale/tsidp#174); DefectDojo 3.x open source has no SSO."""
+    import secrets as _secrets
+
+    from .bootstrap import set_env_values
+
+    base = env("OPENCVE_URL").rstrip("/")
+    if not base.startswith("https://"):
+        print(f"  error OPENCVE_URL must be the https:// tailnet URL, got {base!r}", file=sys.stderr)
+        return 2
+    if not env("VULNFLOW_OIDC_ISSUER"):
+        print(
+            "  warn  VULNFLOW_OIDC_ISSUER is empty: set it, then ./vulnflow.sh tailscale",
+            file=sys.stderr,
+        )
+    if not env("OPENCVE_OIDC_SECRET"):
+        set_env_values(env_file, {"OPENCVE_OIDC_SECRET": _secrets.token_hex(32)})
+        print(f"  new   OPENCVE_OIDC_SECRET written to {env_file}", file=sys.stderr)
+    clients = [
+        {
+            "client_id": "opencve",
+            "client_name": "OpenCVE (vulnflow)",
+            "redirect_uris": [base + OIDC_CALLBACKS["opencve"]],
+            "token_endpoint_auth_method": "client_secret_basic",
+        }
+    ]
+    print(
+        "  In stack-tsidp: add these to clients.json, and in its .env on the tsidp host\n"
+        "  CLIENT_SECRET_OPENCVE=<the value of OPENCVE_OIDC_SECRET in this .env>",
+        file=sys.stderr,
+    )
+    print(json.dumps(clients, indent=2))
+    return 0
+
+
 def _ci_key(a: argparse.Namespace) -> int:
     """`ci-key`: a DT team ci-<name> per CI pipeline; the key goes to <out>/<name>/key."""
     from .bootstrap import BootstrapError, ci_key, dt_admin_http
@@ -1495,6 +1540,10 @@ def build_parser() -> argparse.ArgumentParser:
     ab.add_argument("--out", default="data/agents", help="directory for <host>/config.json + key")
     ab.add_argument("--rotate", action="store_true", help="new key even if the old one works")
 
+    sub.add_parser(
+        "oidc-clients",
+        help="tsidp clients.json entries for vulnflow's services; creates OPENCVE_OIDC_SECRET",
+    )
     sub.add_parser(
         "access-policy",
         help="print the tailnet policy grants for [access.*] in machines.toml (tsidp groups claim)",
@@ -2290,6 +2339,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.cmd == "dt-acl":
         return _dt_acl(a, inv, strict=True)
+
+    if a.cmd == "oidc-clients":
+        return _oidc_clients(a.env_file)
 
     if a.cmd == "access-policy":
         from .access import policy_snippet

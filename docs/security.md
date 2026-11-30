@@ -33,6 +33,13 @@
   chars, the body ≤ 5 MB, and processing runs on a bounded queue.
 - The glue containers run read-only, with no capabilities, `no-new-privileges`, and a non-root
   UID.
+- People's logins (optional, OpenCVE today): tsidp, the tailnet login as OpenID Connect,
+  run outside vulnflow. Only tsidp sign-ups with a `vulnflow-*` role claim from the tailnet
+  policy get an account; without the claim the login is refused, so removing someone from
+  the tailnet group locks them out at their next login. Accounts are never linked by email
+  (tsidp sends no `email_verified`). Header-based login (`Tailscale-User-Login`) is not used:
+  any local process can reach the `127.0.0.1` ports and set a header. One break-glass local
+  admin per service stays, its password in `.env`.
 - `./vulnflow.sh init` generates every secret in `.env`; the bootstraps replace the DT
   `admin/admin` password, DefectDojo's hard-coded `DD_SECRET_KEY`/`DD_CREDENTIAL_AES_256_KEY`
   and OpenCVE's postgres/Airflow passwords plus Airflow's shared Fernet key and webserver

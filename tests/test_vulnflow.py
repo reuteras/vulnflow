@@ -8,13 +8,15 @@ import os
 import pwd
 import re
 import secrets
+import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
 from dataclasses import asdict, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import patch
 
 import pytest
@@ -8751,3 +8753,188 @@ def test_access_policy_grants_one_per_claim(tmp_path, capsys):
     out = capsys.readouterr().out
     body = json.loads("\n".join(line for line in out.splitlines() if not line.startswith("//")))
     assert body == grants
+
+
+# ------------------------------------------------------------ OpenCVE single sign-on (#143)
+def test_oidc_clients_creates_the_secret_and_prints_the_entry(tmp_path, monkeypatch, capsys):
+    from vulnflow.__main__ import main
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("OPENCVE_OIDC_SECRET=\n")
+    env_file.chmod(0o600)
+    monkeypatch.setenv("OPENCVE_URL", "https://vf.example.ts.net:8480/")
+    monkeypatch.setenv("VULNFLOW_OIDC_ISSUER", "https://idp.example.ts.net")
+    monkeypatch.delenv("OPENCVE_OIDC_SECRET", raising=False)
+    assert main(["--env-file", str(env_file), "oidc-clients"]) == 0
+    out = capsys.readouterr()
+    secret = env_file.read_text().split("OPENCVE_OIDC_SECRET=", 1)[1].strip()
+    assert re.fullmatch(r"[0-9a-f]{64}", secret)
+    assert secret not in out.out and secret not in out.err  # never printed
+    assert json.loads(out.out) == [
+        {
+            "client_id": "opencve",
+            "client_name": "OpenCVE (vulnflow)",
+            "redirect_uris": ["https://vf.example.ts.net:8480/settings/oidc/tsidp/login/callback/"],
+            "token_endpoint_auth_method": "client_secret_basic",
+        }
+    ]
+    monkeypatch.setenv("OPENCVE_OIDC_SECRET", secret)
+    assert main(["--env-file", str(env_file), "oidc-clients"]) == 0
+    assert env_file.read_text().count("OPENCVE_OIDC_SECRET=") == 1  # kept, not replaced
+    monkeypatch.setenv("OPENCVE_URL", "http://localhost")
+    assert main(["--env-file", str(env_file), "oidc-clients"]) == 2
+
+
+def _load_sso_adapter(monkeypatch):
+    """stacks/opencve/vulnflow_sso.py with stand-ins for Django, allauth and OpenCVE."""
+    import importlib.util
+    import types
+
+    class Immediate(Exception):
+        pass
+
+    class Membership:
+        OWNER, ADMIN, MEMBER = "owner", "admin", "member"
+        rows: ClassVar[list] = []
+
+        def __init__(self, **kw):
+            self.__dict__.update(kw)
+            self.saved = 0
+
+        def save(self, update_fields=None):
+            self.saved += 1
+
+        class objects:
+            @staticmethod
+            def get_or_create(user, organization, defaults):
+                for m in Membership.rows:
+                    if m.user is user and m.organization is organization:
+                        return m, False
+                m = Membership(user=user, organization=organization, **defaults)
+                Membership.rows.append(m)
+                return m, True
+
+    org = object()
+
+    class Organization:
+        class objects:
+            @staticmethod
+            def filter(name):
+                return types.SimpleNamespace(first=lambda: org if name == "vulnflow" else None)
+
+    class BaseAdapter:
+        def pre_social_login(self, request, sociallogin):
+            pass
+
+        def save_user(self, request, sociallogin, form=None):
+            return sociallogin.user
+
+    errors: list = []
+    stubs = {
+        "allauth": types.ModuleType("allauth"),
+        "allauth.core": types.ModuleType("allauth.core"),
+        "allauth.core.exceptions": types.SimpleNamespace(ImmediateHttpResponse=Immediate),
+        "django": types.ModuleType("django"),
+        "django.conf": types.SimpleNamespace(
+            settings=types.SimpleNamespace(VULNFLOW_OPENCVE_ORG="vulnflow")
+        ),
+        "django.contrib": types.SimpleNamespace(
+            messages=types.SimpleNamespace(error=lambda request, msg: errors.append(msg))
+        ),
+        "django.shortcuts": types.SimpleNamespace(redirect=lambda name: f"redirect:{name}"),
+        "django.utils": types.SimpleNamespace(timezone=types.SimpleNamespace(now=lambda: "now")),
+        "organizations": types.ModuleType("organizations"),
+        "organizations.models": types.SimpleNamespace(Membership=Membership, Organization=Organization),
+        "users": types.ModuleType("users"),
+        "users.adapters": types.SimpleNamespace(SocialAccountAdapter=BaseAdapter),
+    }
+    for name, mod in stubs.items():
+        monkeypatch.setitem(sys.modules, name, mod)
+    spec = importlib.util.spec_from_file_location(
+        "vulnflow_sso", ROOT / "stacks" / "opencve" / "vulnflow_sso.py"
+    )
+    assert spec and spec.loader
+    sso = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sso)
+    return sso, Membership, Immediate, org, errors
+
+
+def test_opencve_sso_claims_and_roles(monkeypatch):
+    sso, membership, immediate, org, errors = _load_sso_adapter(monkeypatch)
+    import types
+
+    assert sso.groups_claim({"userinfo": {"groups": ["vulnflow-admin", "other", "vulnflow-soc"]}}) == [
+        "vulnflow-admin",
+        "vulnflow-soc",
+    ]
+    assert sso.groups_claim({"id_token": {"groups": "[vulnflow-dev-viewer, x]"}}) == [
+        "vulnflow-dev-viewer"
+    ]
+    assert sso.groups_claim({"userinfo": {"sub": "1"}}) == []
+    assert sso.org_role(["vulnflow-admin", "vulnflow-soc"]) == "owner"
+    assert sso.org_role(["vulnflow-dev-triager"]) == "member"
+    assert sso.org_role([]) is None
+
+    adapter = sso.SocialAccountAdapter()
+    user = object()
+
+    def login(groups, provider="tsidp", existing=False):
+        account = types.SimpleNamespace(provider=provider, extra_data={"userinfo": {"groups": groups}})
+        return types.SimpleNamespace(account=account, user=user, is_existing=existing)
+
+    # sign-up only through tsidp and only with a vulnflow role
+    assert adapter.is_open_for_signup(None, login(["vulnflow-soc"]))
+    assert not adapter.is_open_for_signup(None, login([]))
+    assert not adapter.is_open_for_signup(None, login(["vulnflow-soc"], provider="github"))
+    # no role: refused, with a message
+    with pytest.raises(immediate):
+        adapter.pre_social_login(None, login(["someone-else"]))
+    assert errors
+    # first login creates the membership, later logins follow the claims (demotion too)
+    adapter.save_user(None, login(["vulnflow-admin"]))
+    assert [(m.user, m.organization, m.role) for m in membership.rows] == [(user, org, "owner")]
+    adapter.pre_social_login(None, login(["vulnflow-dev-viewer"], existing=True))
+    assert membership.rows[0].role == "member" and membership.rows[0].saved == 1
+    adapter.pre_social_login(None, login(["vulnflow-dev-viewer"], provider="github", existing=True))
+    assert len(membership.rows) == 1  # other providers are left to OpenCVE
+
+
+def test_opencve_sso_settings_block(tmp_path):
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("no bash")
+    conf = tmp_path / "upstream" / "opencve" / "web" / "opencve" / "conf"
+    conf.mkdir(parents=True)
+    (conf / ".env").write_text("OPENCVE_X=1\n")
+    (conf / "settings.py").write_text("from opencve.conf.base import *\n")
+    secret = secrets.token_hex(32)
+    script = f"""
+set -euo pipefail
+UP={tmp_path}/upstream OPENCVE_SETTINGS_CHANGED=0
+warn() {{ echo "warn: $*" >&2; }}; log() {{ :; }}
+eval "$(sed -n '/^set_kv() {{/,/^}}/p' {ROOT}/vulnflow.sh)"
+eval "$(sed -n '/^OPENCVE_SSO=0/,/^# Resolve the tailnet name/p' {ROOT}/vulnflow.sh)"
+export VULNFLOW_OIDC_ISSUER=https://idp.example.ts.net OPENCVE_OIDC_SECRET={secret} OPENCVE_ORG=vulnflow
+export OPENCVE_URL=https://h.example.ts.net:8480
+opencve_set_origins h.example.ts.net; echo "changed=$OPENCVE_SETTINGS_CHANGED"
+OPENCVE_SETTINGS_CHANGED=0; opencve_set_origins h.example.ts.net; echo "again=$OPENCVE_SETTINGS_CHANGED"
+cp "$UP/opencve/web/opencve/conf/settings.py" "$UP/settings.with-sso"
+OPENCVE_OIDC_SECRET=bad opencve_set_origins h.example.ts.net 2>&1 | grep -c "not set"
+"""
+    r = subprocess.run(  # noqa: S603 - fixed argv: bash and a script built here
+        [bash, "-c", script], capture_output=True, text=True, check=True
+    )
+    out = r.stdout.split()
+    assert out == ["changed=1", "again=0", "1"]
+    # a bad value fails closed: the SSO settings go, the rest of the block stays
+    assert "SOCIALACCOUNT" not in (conf / "settings.py").read_text()
+    assert "WEB_BASE_URL" in (conf / "settings.py").read_text()
+    settings_py = (tmp_path / "upstream" / "settings.with-sso").read_text()
+    assert secret not in settings_py  # only in conf/.env (mode 600 upstream)
+    assert f"VULNFLOW_OIDC_CLIENT_SECRET={secret}" in (conf / ".env").read_text()
+    assert 'env.str("VULNFLOW_OIDC_CLIENT_SECRET")' in settings_py
+    assert (
+        "ENABLE_REGISTER = False" in settings_py
+        and "SOCIALACCOUNT_EMAIL_AUTHENTICATION = False" in settings_py
+    )
+    compile(settings_py, "settings.py", "exec")

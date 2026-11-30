@@ -675,6 +675,51 @@ ts_env_values() {
 #    docker/.env, which every Airflow service loads (`up -d` recreates them on a change).
 # Written in place, not with sed -i: a file bind mount keeps pointing at the old inode.
 OPENCVE_SETTINGS_CHANGED=0
+# Single sign-on through tsidp (#143), once VULNFLOW_OIDC_ISSUER and OPENCVE_OIDC_SECRET are
+# set (`python3 -m vulnflow oidc-clients`): allauth's OpenID Connect provider `tsidp` with
+# vulnflow's adapter (stacks/opencve/vulnflow_sso.py); local sign-up closed; the local admin
+# stays as break-glass. The client secret goes to OpenCVE's conf/.env (mode 600, read by
+# base.py), never to the world-readable settings.py. opencve_sso_env checks the values and
+# writes the secret (run directly: it sets OPENCVE_SETTINGS_CHANGED), opencve_sso_settings
+# prints the settings lines.
+OPENCVE_SSO=0
+opencve_sso_env() {
+  local issuer="${VULNFLOW_OIDC_ISSUER:-}" secret="${OPENCVE_OIDC_SECRET:-}" org="${OPENCVE_ORG:-}"
+  local cenv="$UP/opencve/web/opencve/conf/.env"
+  OPENCVE_SSO=0
+  [[ -n "$issuer" && -n "$secret" ]] || return 0
+  if [[ ! "$issuer" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?/?$ || ! "$secret" =~ ^[0-9a-f]{32,}$ \
+    || ! "$org" =~ ^[A-Za-z0-9._-]+$ || ! -f "$cenv" ]]; then
+    warn "OpenCVE single sign-on not set: VULNFLOW_OIDC_ISSUER must be https://<host>," \
+      "OPENCVE_OIDC_SECRET hex (vulnflow oidc-clients), OPENCVE_ORG a plain name"
+    return 0
+  fi
+  if ! grep -qxF "VULNFLOW_OIDC_CLIENT_SECRET=$secret" "$cenv"; then
+    set_kv "$cenv" VULNFLOW_OIDC_CLIENT_SECRET "$secret"
+    OPENCVE_SETTINGS_CHANGED=1
+  fi
+  OPENCVE_SSO=1
+}
+
+opencve_sso_settings() {
+  local issuer="${VULNFLOW_OIDC_ISSUER:-}" org="${OPENCVE_ORG:-}"
+  ((OPENCVE_SSO)) || return 0
+  printf '\n%s' \
+    "# single sign-on through tsidp (#143); stacks/opencve/vulnflow_sso.py" \
+    "INSTALLED_APPS = [*INSTALLED_APPS, \"allauth.socialaccount.providers.openid_connect\"]" \
+    "SOCIALACCOUNT_PROVIDERS = {\"openid_connect\": {\"OAUTH_PKCE_ENABLED\": True, \"APPS\": [{" \
+    "    \"provider_id\": \"tsidp\", \"name\": \"Tailscale\", \"client_id\": \"opencve\"," \
+    "    \"secret\": env.str(\"VULNFLOW_OIDC_CLIENT_SECRET\")," \
+    "    \"settings\": {\"server_url\": \"${issuer%/}\", \"token_auth_method\": \"client_secret_basic\"}}]}}" \
+    "SOCIALACCOUNT_ADAPTER = \"opencve.conf.vulnflow_sso.SocialAccountAdapter\"" \
+    "SOCIALACCOUNT_AUTO_SIGNUP = True" \
+    "SOCIALACCOUNT_EMAIL_AUTHENTICATION = False" \
+    "SOCIALACCOUNT_EMAIL_AUTHENTICATION_AUTO_CONNECT = False" \
+    "SOCIALACCOUNT_EMAIL_VERIFICATION = \"none\"" \
+    "ENABLE_REGISTER = False" \
+    "VULNFLOW_OPENCVE_ORG = \"$org\""
+}
+
 opencve_set_origins() { # tailnet name, or empty for no trusted origin
   local f="$UP/opencve/web/opencve/conf/settings.py" denv="$UP/opencve/docker/.env" before new
   local url="${OPENCVE_URL:-http://localhost}"
@@ -701,6 +746,8 @@ opencve_set_origins() { # tailnet name, or empty for no trusted origin
   if [[ -n "$1" ]]; then
     new+=$'\n'"CSRF_TRUSTED_ORIGINS = [\"https://$1:${OPENCVE_TS_PORT:-8480}\"]"
   fi
+  opencve_sso_env
+  new+="$(opencve_sso_settings)"
   new+=$'\n'"# END vulnflow"
   [[ "$new" == "$before" ]] && return 0
   printf '%s\n' "$new" >"$f"
