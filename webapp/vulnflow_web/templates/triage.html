@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}vulnflow: triage rules{% endblock %}
+{% macro rule_form(r, new) %}
+<form method="post" action="/config/triage/preview">
+<input type="hidden" name="csrf" value="{{ csrf_token() }}">
+{% if new %}<input type="hidden" name="new" value="1">{% endif %}
+<fieldset>
+  <legend>{% if new %}<strong>New rule</strong>{% else %}<strong>{{ r.name }}</strong>{% endif %}</legend>
+  {% if new %}
+  <label>name (letters, digits, . _ -)<br><input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9._\-]*" size="30"></label>
+  {% else %}<input type="hidden" name="name" value="{{ r.name }}">{% endif %}
+  <label>component (case-insensitive)<br><input name="component" value="{{ r.component }}" required size="30"></label><br>
+  <label>vulnerabilities, one per line (aliases count: a CVE covers its GHSA/PYSEC)<br>
+  <textarea name="vulnerabilities" rows="2" cols="40" required>{{ r.vulnerabilities | join("\n") }}</textarea></label>
+  <label>versions (empty = any)<br><textarea name="versions" rows="2" cols="20">{{ r.versions | join("\n") }}</textarea></label>
+  <label>projects, name patterns (empty = all)<br><textarea name="projects" rows="2" cols="30">{{ r.projects | join("\n") }}</textarea></label><br>
+  <label>teams (none = all)<br>{% for t in teams %}<input type="checkbox" name="teams" value="{{ t }}"{% if t in r.teams %} checked{% endif %}> {{ t }} {% endfor %}</label><br>
+  <label>state<br><select name="state">{% for s in states %}<option{% if s == r.state %} selected{% endif %}>{{ s }}</option>{% endfor %}</select></label>
+  <label>justification (only with NOT_AFFECTED)<br><select name="justification"><option value="">(none)</option>{% for j in justifications %}<option{% if j == r.justification %} selected{% endif %}>{{ j }}</option>{% endfor %}</select></label>
+  <label>response (needed with EXPLOITABLE, an accepted risk)<br><select name="response"><option value="">(none)</option>{% for x in responses %}<option{% if x == r.response %} selected{% endif %}>{{ x }}</option>{% endfor %}</select></label><br>
+  <label><input type="checkbox" name="allow_kev" value="1"{% if r.allow_kev %} checked{% endif %}> also KEV-listed vulnerabilities (allow_kev)</label><br>
+  <label>reason (becomes the analysis comment)<br><textarea name="reason" rows="2" cols="70" required>{{ r.reason }}</textarea></label><br>
+  <label>review by (at most a year ahead; afterwards the rule stops and its findings reopen)<br>
+  <input type="date" name="review_by" value="{{ r.review_by }}" min="{{ today }}" max="{{ max_review }}" required></label>
+  <p><button type="submit" name="action" value="save">Preview</button>
+  {% if not new %}<button type="submit" name="action" value="delete" formnovalidate>Preview deleting it</button>{% endif %}</p>
+</fieldset>
+</form>
+{% endmacro %}
+{% block content %}
+<nav><a href="/config">Back to the configuration</a></nav>
+<h2>Triage rules ([triage.*])</h2>
+<p>Reviewed decisions every dt2dojo round applies unattended to matching untriaged findings.
+Each form changes only its own rule; the next page shows the change and vulnflow's verdict.
+A rule's name stays (it is in the analysis comments): to rename, add a new rule and delete the old one.</p>
+{% for r in rules %}{{ rule_form(r, False) }}{% endfor %}
+{{ rule_form({"name": "", "component": "", "vulnerabilities": [], "versions": [], "projects": [], "teams": [], "state": "NOT_AFFECTED", "justification": "", "response": "", "allow_kev": False, "reason": "", "review_by": ""}, True) }}
+{% endblock %}
