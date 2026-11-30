@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}vulnflow: chat channels and subscriptions{% endblock %}
+{% macro channel_form(c, new) %}
+<form method="post" action="/config/chat/preview">
+<input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="form" value="channel">
+{% if new %}<input type="hidden" name="new" value="1">{% endif %}
+<fieldset><legend><strong>{% if new %}New channel{% else %}{{ c.name }}{% endif %}</strong></legend>
+  {% if new %}<label>name (lower case, digits, -; not alerts or soc)<br><input name="name" required pattern="[a-z0-9][a-z0-9\-]{0,62}"></label><br>
+  {% else %}<input type="hidden" name="name" value="{{ c.name }}">{% endif %}
+  <label>match, one per line: NVD "vendor" or "vendor:product"<br><textarea name="match" rows="3" cols="40" required>{{ c.match | join("\n") }}</textarea></label>
+  <label>lowest tier posted<br><select name="min_tier"><option value="">(the team channel's)</option>{% for t in ("1", "2", "3", "4") %}<option value="{{ t }}"{% if t == c.min_tier %} selected{% endif %}>P{{ t }}</option>{% endfor %}</select></label>
+  <p><button type="submit" name="action" value="save">Preview</button>
+  {% if not new %}<button type="submit" name="action" value="delete" formnovalidate>Preview deleting it</button>{% endif %}</p>
+</fieldset></form>
+{% endmacro %}
+{% block content %}
+<nav><a href="/config">Back to the configuration</a></nav>
+<h2>Chat channels for noisy products ([chat.*])</h2>
+<p>CVEs matching a channel go there instead of the team's channel; the SOC channel still gets every P1.</p>
+{% for c in channels %}{{ channel_form(c, False) }}{% endfor %}
+{{ channel_form({"name": "", "match": [], "min_tier": ""}, True) }}
+<h2>OpenCVE subscriptions per team ([subscriptions.*])</h2>
+<p>Added to the inventory's subscriptions. Kept here, out of git: a detailed list shows the software stack.</p>
+{% for s in subscriptions %}
+<form method="post" action="/config/chat/preview">
+<input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="form" value="subscriptions">
+<input type="hidden" name="team" value="{{ s.team }}">
+<fieldset><legend><strong>{{ s.team }}</strong></legend>
+  <label>whole vendors, one per line<br><textarea name="vendors" rows="3" cols="30">{{ s.vendors | join("\n") }}</textarea></label>
+  <label>products, one "vendor:product" per line<br><textarea name="products" rows="3" cols="40">{{ s.products | join("\n") }}</textarea></label>
+  <p><button type="submit">Preview</button></p>
+</fieldset></form>
+{% endfor %}
+{% endblock %}

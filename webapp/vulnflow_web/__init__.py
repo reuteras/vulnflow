@@ -37,7 +37,7 @@ from authlib.integrations.base_client.errors import OAuthError
 from authlib.integrations.flask_client import OAuth
 from flask import Flask, abort, redirect, render_template, request, session, url_for
 
-from vulnflow_web import forms_access, forms_machines, forms_triage, store
+from vulnflow_web import forms_access, forms_chat, forms_machines, forms_triage, store
 
 CLIENT_ID = "vulnflow-web"
 CLAIM_PREFIX = "vulnflow-"
@@ -128,6 +128,25 @@ def access_grants(text: str, inventory: Path) -> str:
         except SystemExit:
             return ""
     return policy_snippet(m.access)
+
+
+def chat_warnings(text: str, inventory: Path) -> list[str]:
+    """vulnflow's own warnings for the [chat.*] in `text` (with [subscriptions.*] merged into
+    the inventory's teams, as the receiver does)."""
+    import tempfile
+
+    from vulnflow.config import add_subscriptions, chat_channel_warnings, load_inventory, load_machines
+
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d) / "machines.toml"
+        f.write_text(text, encoding="utf-8")
+        try:
+            inv = load_inventory(inventory)
+            m = load_machines(f, inv.teams)
+        except SystemExit:
+            return []
+    add_subscriptions(inv, m)
+    return chat_channel_warnings(m.chat_channels, inv.teams)
 
 
 def create_app(env: dict[str, str] | None = None) -> Flask:
@@ -323,6 +342,35 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
         else:
             abort(400)
         return preview(new, what, {"effects": "agents"})
+
+    @app.get("/config/chat")
+    def chat_form() -> Any:
+        need_role(admin=True)
+        text = machines.read_text(encoding="utf-8")
+        return render_template(
+            "chat.html",
+            channels=forms_chat.channels(text),
+            subscriptions=forms_chat.subscriptions(text, team_names()),
+        )
+
+    @app.post("/config/chat/preview")
+    def chat_preview() -> Any:
+        need_role(admin=True)
+        text = machines.read_text(encoding="utf-8")
+        form = request.form.to_dict()
+        if form.get("form") == "channel":
+            if form.get("new") and form.get("name", "").strip() in {
+                c["name"] for c in forms_chat.channels(text)
+            }:
+                return render_template(
+                    "message.html", error="That channel exists; edit it instead."
+                ), 400
+            new, what = forms_chat.apply_channel(text, form)
+        elif form.get("form") == "subscriptions" and form.get("team") in team_names():
+            new, what = forms_chat.apply_subscriptions(text, form)
+        else:
+            abort(400)
+        return preview(new, what, {"effects": "chat", "warnings": chat_warnings(new, inventory)})
 
     @app.post("/config/save")
     def save() -> Any:
