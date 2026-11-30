@@ -1,6 +1,6 @@
 """CLI: python -m vulnflow {sync,dt2dojo,serve,enrich,patches,debian,vendor,disputed,
 ignore,unignore,upload-sbom,machines,agent-bundle,agent-revoke,dt-bootstrap,dd-bootstrap,opencve-bootstrap,
-opencve-webhook-input,env-set,glue-env,dt-acl,check-updates}"""
+opencve-webhook-input,env-set,glue-env,dt-acl,access-policy,check-updates}"""
 
 from __future__ import annotations
 
@@ -1496,6 +1496,10 @@ def build_parser() -> argparse.ArgumentParser:
     ab.add_argument("--rotate", action="store_true", help="new key even if the old one works")
 
     sub.add_parser(
+        "access-policy",
+        help="print the tailnet policy grants for [access.*] in machines.toml (tsidp groups claim)",
+    )
+    sub.add_parser(
         "dt-acl",
         help="DT portfolio access control: each agent/CI team writes only its own projects "
         "(runs with agent-bundle and ci-key, and hourly from ./vulnflow.sh schedule)",
@@ -2286,6 +2290,15 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.cmd == "dt-acl":
         return _dt_acl(a, inv, strict=True)
+
+    if a.cmd == "access-policy":
+        from .access import policy_snippet
+
+        machines = load_machines(a.machines, inv.teams)
+        if not machines.access:
+            print(f"  warn  no [access.*] in {a.machines}: nobody gets a role", file=sys.stderr)
+        sys.stdout.write(policy_snippet(machines.access))
+        return 0
 
     if a.cmd == "agent-revoke":
         return _agent_revoke(a)

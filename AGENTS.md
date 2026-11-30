@@ -93,6 +93,11 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   dockerignored like `.env`; only `machines.example.toml` with placeholders is committed. Never
   put real host names in tracked files: the repository is public.
 - `upstream/` (clones), `data/` and `.env` are gitignored and only exist at runtime.
+- People log in through tsidp (the tailnet login as OIDC), which runs outside vulnflow
+  (`reuteras/stack-tsidp` on hetzner, clients declared in its `clients.json`). Roles come
+  from `[access.*]` in `machines.toml` (`config._access`, strict) as `groups` claim values;
+  `access-policy` (`vulnflow/access.py`) prints the tailnet grants and never edits the
+  policy. Service accounts, upload keys and one break-glass admin per service stay local.
 - Glue containers never get the whole `.env`: `web` has an `environment:` list, the receiver
   and dt2dojo `data/glue/<service>.env`, written by `vulnflow glue-env`
   (`vulnflow/envscope.py`) before every `glue_compose` call. A new setting goes into
