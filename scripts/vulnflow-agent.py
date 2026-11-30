@@ -11,6 +11,14 @@ with the host's own Dependency-Track API key, in a file next to it called `key` 
 Default config path: /etc/vulnflow-agent/config.json on Linux,
 ~/.config/vulnflow-agent/config.json on macOS, or $VULNFLOW_AGENT_CONFIG.
 
+Who runs it: the user who installed it (on Linux deploy/agent/install-linux.sh sets User=
+in vulnflow-agent.service to $SUDO_USER; on macOS a LaunchAgent). The config's "role" is
+"user" there, and the agent refuses to run it as root. A host whose containers scan has
+to see root's podman or other users' rootless podman (containers_as = "root" in
+machines.toml) also gets config-root.json, role "root", for vulnflow-agent-root.service:
+that instance must run as root and scans only containers, with tools only from ROOT_PATH
+owned by root.
+
 Self-contained on purpose: standard library only, one file, and it must keep running on the
 Python 3 that ships with macOS (3.9). syft (https://github.com/anchore/syft) does the
 package cataloguing; Homebrew and macOS apps are read directly.
@@ -75,6 +83,9 @@ EXTRA_PATH = (
     "/usr/bin",
     "/bin",
 )
+# as root, tools are looked up and run only from these (the OS's own directories), and
+# only when root owns them all the way up; anything else runs as its owner or not at all
+ROOT_PATH = ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin")
 SYSTEM_EXCLUDES = (
     "./proc/**",
     "./sys/**",
@@ -158,23 +169,34 @@ def _all_path() -> str:
     return os.pathsep.join(parts)
 
 
+def _chain(path: str) -> list[str]:
+    """path and every directory above it, both as written (where a symlink lives: whoever
+    can write there can re-point it) and resolved (what actually runs)."""
+    out: list[str] = []
+    for p in (os.path.abspath(path), os.path.realpath(path)):
+        while True:
+            if p not in out:
+                out.append(p)
+            parent = os.path.dirname(p)
+            if parent == p:
+                break
+            p = parent
+    return out
+
+
 def _untrusted_by(path: str) -> int | None:
-    """None when root can trust path: it and every directory above it (symlinks
-    resolved) are owned by root and not writable by group or others. Otherwise the uid
-    of the first non-root owner on that chain (who could replace the file), or 0 when
-    root owns all of it but something is group/world-writable."""
-    p = os.path.realpath(path)
+    """None when root can trust path: everything on _chain(path) is owned by root and not
+    writable by group or others. Otherwise the uid of the first non-root owner on it (who
+    could replace the file), or 0 when root owns all of it but something is
+    group/world-writable."""
     bad: int | None = None
-    while True:
-        st = os.stat(p)
+    for p in _chain(path):
+        st = os.lstat(p) if os.path.islink(p) else os.stat(p)
         if st.st_uid != 0:
             return st.st_uid
-        if st.st_mode & 0o022:
+        if not os.path.islink(p) and st.st_mode & 0o022:  # a symlink's own mode is 777
             bad = 0
-        parent = os.path.dirname(p)
-        if parent == p:
-            return bad
-        p = parent
+    return bad
 
 
 def _root_safe(path: str) -> bool:
@@ -187,26 +209,31 @@ def _root_safe(path: str) -> bool:
 
 
 def search_path() -> str:
-    """PATH for finding and running tools; as root only the directories root can trust
-    (the agent runs as root on Linux; a tool in e.g. linuxbrew's bin is another user's)."""
-    parts = _all_path().split(os.pathsep)
-    return os.pathsep.join(p for p in parts if _root_safe(p))
+    """PATH for finding and running tools. As root (the agent on Linux) only ROOT_PATH,
+    and of that only the directories root owns all the way up: PATH from the environment,
+    ~/.local/bin or linuxbrew's bin are never searched as root."""
+    if os.geteuid() != 0:
+        return _all_path()
+    return os.pathsep.join(p for p in ROOT_PATH if os.path.isdir(p) and _root_safe(p))
 
 
 def which(tool: str) -> str | None:
-    """A tool that may run as us: as root, only one root can trust."""
+    """A tool that may run as us: as root, only from ROOT_PATH and owned by root (the
+    file, a symlink to it, and every directory above both)."""
     exe = shutil.which(tool, path=search_path())
     return exe if exe and _root_safe(exe) else None
 
 
 def user_tool(tool: str) -> tuple[str, dict[str, Any]] | None:
     """(exe, run() keywords) for a tool that can do its job as another user (brew, npm):
-    as root, one that root can't trust runs as the user who could replace it."""
+    as root, one outside ROOT_PATH or that root can't trust runs as the user who could
+    replace it."""
+    exe = which(tool)
+    if exe:
+        return exe, {}
     exe = shutil.which(tool, path=_all_path())
     if not exe:
         return None
-    if _root_safe(exe):
-        return exe, {}
     try:
         uid = _untrusted_by(exe)
     except OSError as e:
@@ -953,7 +980,23 @@ def load_config(path: Path) -> Doc:
     for scan in (cfg.get("host_project") or {}).get("scans", []):
         if scan not in HOST_SCANS:
             raise SystemExit(f"{path}: unknown scan {scan!r}")
+    if cfg.get("role", "user") not in ("user", "root"):
+        raise SystemExit(f"{path}: role must be user or root")
     return cfg
+
+
+def check_role(cfg: Doc, path: Path, euid: int) -> None:
+    """Only the containers-only root config runs as root; everything else as a user."""
+    if cfg.get("role", "user") == "root":
+        if euid != 0:
+            raise SystemExit(f"{path} is for the root instance (vulnflow-agent-root.service)")
+        if cfg.get("host_project") or cfg.get("code") or not cfg.get("containers"):
+            raise SystemExit(f"{path}: the root instance scans only containers")
+    elif euid == 0:
+        raise SystemExit(
+            f"{path}: not as root; run it as the user who installed the agent "
+            "(User= in vulnflow-agent.service). Only config-root.json runs as root."
+        )
 
 
 def read_key(path: Path) -> str:
@@ -978,6 +1021,7 @@ def main(argv: list[str] | None = None) -> int:
 
     cfg_path = a.config or default_config_path()
     cfg = load_config(cfg_path)
+    check_role(cfg, cfg_path, os.geteuid())
     key = "" if (a.dry_run or a.out) else read_key(cfg_path.parent / "key")
     failed = 0
 

@@ -794,7 +794,7 @@ def _agent_dt_url() -> str:
 
 def _agent_bundle(a: argparse.Namespace, inv: Inventory) -> int:
     from .bootstrap import BootstrapError, agent_key, dt_admin_http
-    from .machines import agent_config, read_bundle_key, write_bundle
+    from .machines import agent_config, agent_root_config, read_bundle_key, write_bundle
 
     machines = load_machines(a.machines, inv.teams)
     names = sorted(machines.hosts) if a.all else a.hosts
@@ -810,8 +810,13 @@ def _agent_bundle(a: argparse.Namespace, inv: Inventory) -> int:
         )
         for h in names:
             key, new = agent_key(admin, h, read_bundle_key(out, h), rotate=a.rotate)
-            d = write_bundle(out, h, agent_config(machines.hosts[h], machines, inv, url), key)
-            print(f"  {'new ' if new else 'ok  '}  {d}/ (config.json, key{' (new)' if new else ''})")
+            m = machines.hosts[h]
+            root_cfg = agent_root_config(m, machines, inv, url)
+            d = write_bundle(out, h, agent_config(m, machines, inv, url), key, root_cfg)
+            extra = ", config-root.json" if root_cfg else ""
+            print(
+                f"  {'new ' if new else 'ok  '}  {d}/ (config.json{extra}, key{' (new)' if new else ''})"
+            )
     except BootstrapError as e:
         print(f"  error {e}", file=sys.stderr)
         return 1

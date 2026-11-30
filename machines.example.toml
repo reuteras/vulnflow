@@ -19,6 +19,10 @@
 #                    containers: each running image becomes container:<image>, owned by
 #                    containers_team (default dev); needs docker access for the agent
 #   containers_team  owner of the container projects (default dev)
+#   containers_as    "user" (default): the agent's user scans containers (docker through
+#                    the docker group, its own podman); "root": a second agent instance
+#                    runs as root and scans only containers (root's podman, every user's
+#                    rootless podman); Linux only
 #   language_paths   directories under $HOME for the languages scan (default: uv tools,
 #                    pipx venvs, ~/.cargo/bin, plus `npm root -g`)
 [groups.servers]
