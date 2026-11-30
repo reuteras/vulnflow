@@ -74,11 +74,44 @@ jobs:
             "host_project": null, "containers": null, "code": []}' > "$RUNNER_TEMP/agent.json"
           "$py" -I scripts/vulnflow-agent.py --config "$RUNNER_TEMP/agent.json" --dry-run
 
+  webapp:
+    # webapp/ (start page, #140): its own lockfile; the image installs webapp/requirements.txt,
+    # which has to match uv.lock (a Dependabot bump changes only the lock: re-export it)
+    name: "Start page (webapp)"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: false
+
+      - name: requirements.txt matches uv.lock
+        run: |
+          uv export --project webapp --frozen --no-dev --no-emit-project \
+            --format requirements-txt -o "$RUNNER_TEMP/requirements.txt" -q
+          diff <(grep -v '^#' webapp/requirements.txt) <(grep -v '^#' "$RUNNER_TEMP/requirements.txt") || {
+            echo "webapp/requirements.txt is stale: run the uv export line in webapp/pyproject.toml"
+            exit 1
+          }
+
+      - name: Run tests
+        run: |
+          cd webapp
+          uv sync --locked
+          uv run --locked pytest
+
   # The required check (ruleset required-checks); see dev-docs docs/github.md.
   tests-passed:
     name: Checks passed
     if: always()
-    needs: [test, agent-py39]
+    needs: [test, agent-py39, webapp]
     runs-on: ubuntu-latest
     permissions: {}
     steps:

@@ -303,7 +303,10 @@ Local sign-up is closed; the admin from `.env` stays as a break-glass login.
 4. `./vulnflow.sh tailscale`: writes OpenCVE's settings (the secret goes to OpenCVE's own
    `conf/.env`, mode 600) and recreates its web container.
 
-OpenCVE's login page then has a "Tailscale" button. Dependency-Track follows once tsidp
+OpenCVE's login page then has a "Tailscale" button, and the start page (`https://<host>`)
+a "Log in with Tailscale" link: logged in with a vulnflow role, it shows `machines.toml` and
+whether vulnflow accepts it. Step 3 also prints the start page's client (`vulnflow-web`)
+and creates its secrets; `./vulnflow.sh up` rebuilds the start page with them. Dependency-Track follows once tsidp
 supports public clients (its login runs in the browser without a client secret);
 DefectDojo 3.x open source has no single sign-on.
 

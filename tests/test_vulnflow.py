@@ -8763,22 +8763,33 @@ def test_oidc_clients_creates_the_secret_and_prints_the_entry(tmp_path, monkeypa
     env_file.write_text("OPENCVE_OIDC_SECRET=\n")
     env_file.chmod(0o600)
     monkeypatch.setenv("OPENCVE_URL", "https://vf.example.ts.net:8480/")
+    monkeypatch.setenv("VULNFLOW_WEB_URL", "https://vf.example.ts.net")
+    for k in ("VULNFLOW_WEB_OIDC_SECRET", "VULNFLOW_WEB_SESSION_KEY"):
+        monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("VULNFLOW_OIDC_ISSUER", "https://idp.example.ts.net")
     monkeypatch.delenv("OPENCVE_OIDC_SECRET", raising=False)
     assert main(["--env-file", str(env_file), "oidc-clients"]) == 0
     out = capsys.readouterr()
-    secret = env_file.read_text().split("OPENCVE_OIDC_SECRET=", 1)[1].strip()
-    assert re.fullmatch(r"[0-9a-f]{64}", secret)
-    assert secret not in out.out and secret not in out.err  # never printed
+    written = dict(line.split("=", 1) for line in env_file.read_text().splitlines())
+    for k in ("OPENCVE_OIDC_SECRET", "VULNFLOW_WEB_OIDC_SECRET", "VULNFLOW_WEB_SESSION_KEY"):
+        assert re.fullmatch(r"[0-9a-f]{64}", written[k])
+        assert written[k] not in out.out and written[k] not in out.err  # never printed
     assert json.loads(out.out) == [
         {
             "client_id": "opencve",
             "client_name": "OpenCVE (vulnflow)",
             "redirect_uris": ["https://vf.example.ts.net:8480/settings/oidc/tsidp/login/callback/"],
             "token_endpoint_auth_method": "client_secret_basic",
-        }
+        },
+        {
+            "client_id": "vulnflow-web",
+            "client_name": "vulnflow start page",
+            "redirect_uris": ["https://vf.example.ts.net/auth/callback"],
+            "token_endpoint_auth_method": "client_secret_basic",
+        },
     ]
-    monkeypatch.setenv("OPENCVE_OIDC_SECRET", secret)
+    for k, v in written.items():
+        monkeypatch.setenv(k, v)
     assert main(["--env-file", str(env_file), "oidc-clients"]) == 0
     assert env_file.read_text().count("OPENCVE_OIDC_SECRET=") == 1  # kept, not replaced
     monkeypatch.setenv("OPENCVE_URL", "http://localhost")

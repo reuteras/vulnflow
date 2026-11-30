@@ -42,6 +42,31 @@ updates:
         patterns:
           - "*"
 
+  # The start page's runtime dependencies (webapp/uv.lock: Flask, Authlib, ...): reviewed by
+  # hand, never auto-merged. After a bump, re-export webapp/requirements.txt (CI checks it).
+  - package-ecosystem: "uv"
+    directory: "/webapp"
+    schedule:
+      interval: "daily"
+    cooldown:
+      default-days: 7
+    groups:
+      webapp-deps:
+        patterns:
+          - "*"
+
+  # deploy/web/Dockerfile base image (the start page; same python:*-slim as deploy/)
+  - package-ecosystem: "docker"
+    directory: "/deploy/web"
+    schedule:
+      interval: "daily"
+    cooldown:
+      default-days: 7
+    groups:
+      docker-deps:
+        patterns:
+          - "*"
+
   # deploy/Dockerfile base image (python:*-slim)
   - package-ecosystem: "docker"
     directory: "/deploy"

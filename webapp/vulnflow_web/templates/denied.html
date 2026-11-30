@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block title %}vulnflow: no access{% endblock %}
+{% block content %}
+<p class="err">Login refused: {{ reason }}.</p>
+<p>Access comes from a vulnflow role ([access.*] in machines.toml, granted in the tailnet policy).</p>
+<nav><a href="/">Back to the services</a></nav>
+{% endblock %}

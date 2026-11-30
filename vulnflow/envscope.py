@@ -79,6 +79,10 @@ WEB_KEYS = (
     "MM_ADMIN_USER",
     "VULNFLOW_WEB_PORT",
     "VULNFLOW_WEB_MATTERMOST",
+    "VULNFLOW_WEB_URL",
+    "VULNFLOW_OIDC_ISSUER",
+    "VULNFLOW_WEB_OIDC_SECRET",
+    "VULNFLOW_WEB_SESSION_KEY",
 )
 # read only by commands on the server host (bootstraps, reports, TUI, agent bundles), or
 # set by vulnflow.sh / a compose overlay and never taken from .env

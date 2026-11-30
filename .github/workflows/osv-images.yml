@@ -24,6 +24,7 @@ name: osv-images
   pull_request:
     paths:
       - "**/Dockerfile"
+      - "webapp/requirements.txt"
       - ".github/workflows/osv-images.yml"
       - ".github/osv-scanner/Dockerfile"
       - ".github/osv-scanner/osv-scanner.toml"
@@ -44,6 +45,8 @@ jobs:
         include:
           - context: "."
             dockerfile: "deploy/Dockerfile"
+          - context: "."
+            dockerfile: "deploy/web/Dockerfile"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

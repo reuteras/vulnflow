@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}vulnflow: configuration{% endblock %}
+{% block content %}
+<nav><a href="/">Back to the services</a></nav>
+<h2>machines.toml</h2>
+{% if config.error %}
+<p class="err">Not accepted by vulnflow: {{ config.error }}</p>
+{% else %}
+<p class="ok">Valid: vulnflow's loader accepts it.</p>
+<dl>{% for k, v in config.summary.items() %}<dt>{{ k }}</dt><dd>{{ v }}</dd>{% endfor %}</dl>
+{% endif %}
+<p>Read-only for now{% if user.config_admin %}; editing comes with the next phase{% endif %}.</p>
+<pre>{{ config.text }}</pre>
+{% endblock %}

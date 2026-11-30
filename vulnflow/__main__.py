@@ -886,41 +886,60 @@ OIDC_CALLBACKS = {
     # allauth 65.13.0 (openid_connect/urls.py, OPENID_CONNECT_URL_PREFIX "oidc") under
     # OpenCVE v3.1.0's `settings/` (opencve/urls.py); provider id tsidp (vulnflow.sh)
     "opencve": "/settings/oidc/tsidp/login/callback/",
+    # webapp/vulnflow_web (CALLBACK)
+    "vulnflow-web": "/auth/callback",
 }
 
 
 def _oidc_clients(env_file: str) -> int:
-    """`oidc-clients`: the clients.json entries for stack-tsidp, and OPENCVE_OIDC_SECRET in
-    .env (created when missing; the same value goes to stack-tsidp as CLIENT_SECRET_OPENCVE).
-    Dependency-Track is left out: its browser login needs a public client, which tsidp
-    v0.0.21 doesn't have (tailscale/tsidp#174); DefectDojo 3.x open source has no SSO."""
+    """`oidc-clients`: the clients.json entries for stack-tsidp, and in .env the secrets they
+    need, created when missing: OPENCVE_OIDC_SECRET (tsidp: CLIENT_SECRET_OPENCVE),
+    VULNFLOW_WEB_OIDC_SECRET (tsidp: CLIENT_SECRET_VULNFLOW_WEB) and the start page's
+    VULNFLOW_WEB_SESSION_KEY. Secrets are never printed. Dependency-Track is left out: its
+    browser login needs a public client, which tsidp v0.0.21 doesn't have
+    (tailscale/tsidp#174); DefectDojo 3.x open source has no SSO."""
     import secrets as _secrets
 
     from .bootstrap import set_env_values
 
-    base = env("OPENCVE_URL").rstrip("/")
-    if not base.startswith("https://"):
-        print(f"  error OPENCVE_URL must be the https:// tailnet URL, got {base!r}", file=sys.stderr)
+    urls = {
+        "opencve": env("OPENCVE_URL").rstrip("/"),
+        "vulnflow-web": env("VULNFLOW_WEB_URL").rstrip("/"),
+    }
+    bad = {k: u for k, u in urls.items() if not u.startswith("https://")}
+    if bad:
+        print(
+            f"  error the https:// tailnet URLs are needed (./vulnflow.sh tailscale writes them): {bad}",
+            file=sys.stderr,
+        )
         return 2
     if not env("VULNFLOW_OIDC_ISSUER"):
         print(
             "  warn  VULNFLOW_OIDC_ISSUER is empty: set it, then ./vulnflow.sh tailscale",
             file=sys.stderr,
         )
-    if not env("OPENCVE_OIDC_SECRET"):
-        set_env_values(env_file, {"OPENCVE_OIDC_SECRET": _secrets.token_hex(32)})
-        print(f"  new   OPENCVE_OIDC_SECRET written to {env_file}", file=sys.stderr)
+    for key in ("OPENCVE_OIDC_SECRET", "VULNFLOW_WEB_OIDC_SECRET", "VULNFLOW_WEB_SESSION_KEY"):
+        if not env(key):
+            set_env_values(env_file, {key: _secrets.token_hex(32)})
+            print(f"  new   {key} written to {env_file}", file=sys.stderr)
     clients = [
         {
             "client_id": "opencve",
             "client_name": "OpenCVE (vulnflow)",
-            "redirect_uris": [base + OIDC_CALLBACKS["opencve"]],
+            "redirect_uris": [urls["opencve"] + OIDC_CALLBACKS["opencve"]],
             "token_endpoint_auth_method": "client_secret_basic",
-        }
+        },
+        {
+            "client_id": "vulnflow-web",
+            "client_name": "vulnflow start page",
+            "redirect_uris": [urls["vulnflow-web"] + OIDC_CALLBACKS["vulnflow-web"]],
+            "token_endpoint_auth_method": "client_secret_basic",
+        },
     ]
     print(
-        "  In stack-tsidp: add these to clients.json, and in its .env on the tsidp host\n"
-        "  CLIENT_SECRET_OPENCVE=<the value of OPENCVE_OIDC_SECRET in this .env>",
+        "  In stack-tsidp: these entries in clients.json, and in its .env on the tsidp host\n"
+        "  CLIENT_SECRET_OPENCVE=<OPENCVE_OIDC_SECRET from this .env>\n"
+        "  CLIENT_SECRET_VULNFLOW_WEB=<VULNFLOW_WEB_OIDC_SECRET from this .env>",
         file=sys.stderr,
     )
     print(json.dumps(clients, indent=2))

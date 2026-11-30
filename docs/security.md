@@ -33,6 +33,12 @@
   chars, the body ≤ 5 MB, and processing runs on a bounded queue.
 - The glue containers run read-only, with no capabilities, `no-new-privileges`, and a non-root
   UID.
+- The start page (`https://<host>`, #140) logs people in through tsidp too (client
+  `vulnflow-web`; Authlib checks state, nonce and the ID token, PKCE S256). Any vulnflow role
+  may view `machines.toml` (mounted read-only); the session is a signed cookie (Secure,
+  HttpOnly, SameSite=Lax, 8 hours) holding the roles from the login, so a removed role
+  ends at the next login at the latest. POSTs need the session's CSRF token; no scripts, a
+  strict CSP. Its dependencies (Flask, Authlib) are pinned with hashes in their own image.
 - People's logins (optional, OpenCVE today): tsidp, the tailnet login as OpenID Connect,
   run outside vulnflow. Only tsidp sign-ups with a `vulnflow-*` role claim from the tailnet
   policy get an account; without the claim the login is refused, so removing someone from
