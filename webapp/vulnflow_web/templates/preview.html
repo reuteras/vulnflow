@@ -16,6 +16,16 @@
 (tailnet-policy repository; vulnflow never edits the policy):</p>
 <pre>{{ grants }}</pre>
 {% endif %}
+{% if warnings is defined and warnings %}
+<p class="err">vulnflow's warnings (saving is still allowed):</p>
+<ul>{% for w in warnings %}<li>{{ w }}</li>{% endfor %}</ul>
+{% endif %}
+{% if effects is defined and effects == "chat" %}
+<p>A new channel needs <code>./vulnflow.sh chat-up</code> on the server (creates it and its
+webhook); the receiver reads [chat.*] and [subscriptions.*] at start, so recreate it
+(<code>./vulnflow.sh glue-up</code>); OpenCVE gets subscription changes from
+<code>python3 -m vulnflow sync</code>.</p>
+{% endif %}
 {% if effects is defined and effects == "agents" %}
 <p>Agent settings (team, kind, scans, containers, language paths, version) reach the hosts only
 after <code>python3 -m vulnflow agent-bundle --all</code> on the server and an agent deploy
