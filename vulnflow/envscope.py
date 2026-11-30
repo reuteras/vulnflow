@@ -83,6 +83,7 @@ WEB_KEYS = (
     "VULNFLOW_OIDC_ISSUER",
     "VULNFLOW_WEB_OIDC_SECRET",
     "VULNFLOW_WEB_SESSION_KEY",
+    "DT_WEB_API_KEY",
 )
 # read only by commands on the server host (bootstraps, reports, TUI, agent bundles), or
 # set by vulnflow.sh / a compose overlay and never taken from .env

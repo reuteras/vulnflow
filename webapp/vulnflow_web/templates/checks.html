@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}vulnflow: checks{% endblock %}
+{% block content %}
+<nav><a href="/config">Back to the configuration</a></nav>
+<h2>Checks (dry runs)</h2>
+{% if not available %}
+<p>Not available: the start page has no Dependency-Track key (DT_WEB_API_KEY, from
+<code>./vulnflow.sh dt-bootstrap</code>) or isn't on DT's network.</p>
+{% else %}
+<p>Read-only: these change nothing. Each can take a while on a large portfolio.</p>
+<nav><a href="/config/checks?run=hosts">Hosts that stopped pushing</a> ·
+<a href="/config/checks?run=triage">What the triage rules would do</a> ·
+<a href="/config/checks?run=subscriptions">Subscription suggestions</a></nav>
+{% if result %}
+<h3>{{ result.title }} <span class="url">{{ result.seconds }} s</span></h3>
+{% if result.error %}<p class="err">{{ result.error }}</p>
+{% elif result.text %}<p>To add to [subscriptions.*] (edit them under chat channels and subscriptions):</p><pre>{{ result.text }}</pre>
+{% else %}<pre>{{ result.lines | join("\n") or "nothing to report" }}</pre>{% endif %}
+{% endif %}
+{% endif %}
+{% endblock %}

@@ -26,6 +26,10 @@ webhook); the receiver reads [chat.*] and [subscriptions.*] at start, so recreat
 (<code>./vulnflow.sh glue-up</code>); OpenCVE gets subscription changes from
 <code>python3 -m vulnflow sync</code>.</p>
 {% endif %}
+{% if dryrun is defined and dryrun %}
+<h3>What this rule would do now (dry run, {{ dryrun.seconds }} s)</h3>
+{% if dryrun.error %}<p class="err">{{ dryrun.error }}</p>{% else %}<pre>{{ dryrun.lines | join("\n") }}</pre>{% endif %}
+{% endif %}
 {% if effects is defined and effects == "agents" %}
 <p>Agent settings (team, kind, scans, containers, language paths, version) reach the hosts only
 after <code>python3 -m vulnflow agent-bundle --all</code> on the server and an agent deploy

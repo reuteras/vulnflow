@@ -583,6 +583,20 @@ def agent_key(
     )
 
 
+# The start page's dry runs (#140 phase 3: triage rules, hosts that stopped pushing,
+# subscription suggestions) only read: projects by tag and components (VIEW_PORTFOLIO,
+# ProjectResource/ComponentResource in the 5.2.2 tag) and findings per project
+# (VIEW_VULNERABILITY, FindingResource). No write permission; dt-acl gives it the
+# see-everything bypass because it can't upload.
+DT_WEB_TEAM = "vulnflow-web"
+DT_WEB_PERMISSIONS = ("VIEW_PORTFOLIO", "VIEW_VULNERABILITY")
+
+
+def web_key(admin: Http, existing_key: str = "") -> tuple[str, bool]:
+    """(API key, new?) of the read-only team the start page uses."""
+    return team_key(admin, DT_WEB_TEAM, DT_WEB_PERMISSIONS, existing_key)
+
+
 def maintenance_key(admin: Http, existing_key: str = "") -> tuple[str, bool]:
     """(API key, new?) of team vulnflow-maintenance, for `prune`."""
     return team_key(admin, DT_MAINTENANCE_TEAM, DT_MAINTENANCE_PERMISSIONS, existing_key)

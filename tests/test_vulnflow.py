@@ -5792,6 +5792,21 @@ def test_maintenance_key_has_its_own_team_with_only_prune_permissions():
     assert maintenance_key(admin, k1) == (k1, False)  # rerun of dt-bootstrap keeps it
 
 
+def test_web_key_is_read_only():
+    from vulnflow.bootstrap import DT_WEB_TEAM, dt_admin_http, web_key
+
+    dt = FakeDT(password=TEST_PW, force_change=False)
+    admin = dt_admin_http("http://dt:8180", TEST_PW, transport=dt)
+    k, new = web_key(admin)
+    assert new and dt.keys[k] == DT_WEB_TEAM == "vulnflow-web"
+    # the start page's dry runs only read; nothing that writes or uploads
+    assert {p["name"] for p in dt.teams[DT_WEB_TEAM]["permissions"]} == {
+        "VIEW_PORTFOLIO",
+        "VIEW_VULNERABILITY",
+    }
+    assert web_key(admin, k) == (k, False)
+
+
 def test_write_bundle_is_private(tmp_path):
     from vulnflow.machines import read_bundle_key, write_bundle
 

@@ -20,4 +20,4 @@ USER web
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
   CMD ["python", "-c", "import os,urllib.request;urllib.request.urlopen('http://127.0.0.1:'+os.environ.get('VULNFLOW_WEB_PORT','8381')+'/healthz')"]
 # settings come from the compose file's environment list (never the whole .env)
-ENTRYPOINT ["sh", "-c", "exec gunicorn --bind 0.0.0.0:${VULNFLOW_WEB_PORT:-8381} --workers 2 --worker-tmp-dir /tmp --no-control-socket --access-logfile - 'vulnflow_web:create_app()'"]
+ENTRYPOINT ["sh", "-c", "exec gunicorn --bind 0.0.0.0:${VULNFLOW_WEB_PORT:-8381} --workers 2 --worker-tmp-dir /tmp --no-control-socket --timeout 300 --access-logfile - 'vulnflow_web:create_app()'"]
