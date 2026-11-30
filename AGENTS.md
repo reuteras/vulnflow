@@ -205,6 +205,13 @@ Things that keep CI and the hooks in agreement. Don't undo them without a reason
   (`opencve_pin_celery` in `vulnflow.sh`; Celery 5.7 breaks Airflow 2.10.4, opencve/opencve#810).
   It restores the file before each checkout and skips itself once upstream's
   `requirements.txt` pins celery. Remove it when an `OPENCVE_REF` with the fix is adopted.
+- OpenCVE single sign-on (#143): `opencve_sso_env`/`opencve_sso_settings` in `vulnflow.sh`
+  add allauth's OpenID Connect provider `tsidp` to the marked `settings.py` block, with the
+  adapter `stacks/opencve/vulnflow_sso.py` (mounted by the overlay; sign-up only with a
+  `vulnflow-*` claim, organisation role from the claims, no linking by email). The client
+  secret goes to OpenCVE's `conf/.env`, never to `settings.py`. Invalid values fail closed
+  (no SSO settings). When bumping `OPENCVE_REF`, check the allauth version, the adapter
+  hooks it overrides, `Membership` roles, and the callback path (`settings/oidc/<id>/...`).
 - `opencve-prepare` also patches upstream's `web/Dockerfile` to upgrade Django to the latest
   5.2 LTS patch release after the requirements install (`opencve_pin_django`; v3.1.0 pins
   5.2.11). It skips itself once upstream pins that version or newer. Bump

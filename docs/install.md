@@ -286,4 +286,25 @@ link; open signup is off. Mattermost's phone-home features are switched off
 ([Security](security.md#external-servers)). It needs about 1 GB of RAM more; `up`, `down`,
 `status` and `destroy` include it once it is installed.
 
+### 7. Single sign-on to OpenCVE (optional)
+
+People log in to OpenCVE with their tailnet login through
+[tsidp](https://github.com/tailscale/tsidp) (an OpenID Connect provider that runs outside
+vulnflow, as its own tailnet node), instead of a password. Roles come from `[access.*]` in
+`machines.toml` (see `machines.example.toml`): `vulnflow-admin` makes a person owner of the
+OpenCVE organisation, any other vulnflow role a member; without one the login is refused.
+Local sign-up is closed; the admin from `.env` stays as a break-glass login.
+
+1. Put the grants from `python3 -m vulnflow access-policy` in the tailnet policy.
+2. `VULNFLOW_OIDC_ISSUER=https://idp.<tailnet>.ts.net` in `.env`
+   (`printf 'VULNFLOW_OIDC_ISSUER=...\n' | python3 -m vulnflow env-set`).
+3. `python3 -m vulnflow oidc-clients`: writes `OPENCVE_OIDC_SECRET` to `.env` (once) and
+   prints the client entry for tsidp's clients list; at tsidp, its secret is that same value.
+4. `./vulnflow.sh tailscale`: writes OpenCVE's settings (the secret goes to OpenCVE's own
+   `conf/.env`, mode 600) and recreates its web container.
+
+OpenCVE's login page then has a "Tailscale" button. Dependency-Track follows once tsidp
+supports public clients (its login runs in the browser without a client secret);
+DefectDojo 3.x open source has no single sign-on.
+
 Next: get SBOMs into Dependency-Track, see [SBOMs](sboms.md).

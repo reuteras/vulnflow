@@ -25,6 +25,10 @@ x-no-bytecode: &no-bytecode
 services:
   webserver:
     restart: unless-stopped
+    # tsidp single sign-on (#143): vulnflow's allauth adapter, used once vulnflow.sh's block
+    # in settings.py enables it. Relative to upstream/opencve/docker, where this file is copied.
+    volumes:
+      - ../../../stacks/opencve/vulnflow_sso.py:/app/opencve/web/opencve/conf/vulnflow_sso.py:ro
   nginx:
     restart: unless-stopped
   redis:
