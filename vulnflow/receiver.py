@@ -39,6 +39,7 @@ from .config import ChatChannel, Inventory
 from .intel import Enricher
 from .net import Http
 from .priority import assess
+from .textsafe import plain
 
 log = logging.getLogger(__name__)
 MAX_BODY = 5 * 1024 * 1024
@@ -231,7 +232,7 @@ def alert_line(
     epss = f"{a.epss:.3f}" if a.epss is not None else "n/a"
     cvss = a.cvss31 if a.cvss31 is not None else "n/a"
     link = f" {opencve_url.rstrip('/')}/cve/{a.cve}" if opencve_url else ""
-    what = a.title + (f" ({', '.join(a.products)})" if a.products else "")
+    what = plain(a.title) + (f" ({plain(', '.join(a.products))})" if a.products else "")
     why = NOTIFY_LABELS.get(a.notify, a.notify)
     changed = ", ".join(a.event_types) or "change"
     who = teams or ([a.team] if team else [])

@@ -48,6 +48,7 @@ from urllib.parse import quote
 from .config import ChatChannel, Inventory, cpe_vendor_product
 from .net import Http
 from .ranking import Ranked
+from .textsafe import plain
 
 STATE_FILE = "findings-notified.json"
 EXPIRE_SECONDS = 30 * 86400
@@ -140,8 +141,8 @@ def _line(n: Notice, links: ChatLinks, team: bool, also: list[Notice] | None = N
     crit = f", {r.criticality} asset" if r.criticality else ""
     named = f", team{'s' if len(teams) > 1 else ''} {', '.join(teams)}" if team else ""
     return (
-        f"- [{r.tier_name}] {r.vuln_id}: {r.title or r.severity}\n"
-        f"  {n.why}: {r.component} {r.version} in {where}{crit}{named}, CVSS {cvss}, "
+        f"- [{r.tier_name}] {r.vuln_id}: {plain(r.title or r.severity)}\n"
+        f"  {n.why}: {plain(f'{r.component} {r.version}')} in {where}{crit}{named}, CVSS {cvss}, "
         f"EPSS {epss}: {'; '.join(r.reasons)}{link}"
     )
 

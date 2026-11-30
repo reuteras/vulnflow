@@ -51,6 +51,7 @@ from .intel import kev_label
 from .net import Http, Transport
 from .receiver import NOTIFY_LABELS
 from .report import Para, Section, Table, code
+from .textsafe import plain
 
 CVE_RE = re.compile(r"\bCVE-\d{4}-\d{4,}\b", re.IGNORECASE)
 GHSA_RE = re.compile(r"\bGHSA(?:-[23456789cfghjmpqrvwx]{4}){3}\b", re.IGNORECASE)
@@ -452,7 +453,7 @@ def vulnflow_section(
             [
                 str(a.get("tier_name", "")),
                 code(str(a.get("cve", ""))),
-                str(a.get("title") or "")[:120],
+                plain(str(a.get("title") or "")[:120]),
                 NOTIFY_LABELS.get(str(a.get("notify", "")), str(a.get("notify") or "")),
             ]
             for a in sorted(al, key=lambda a: (a.get("tier", 9), str(a.get("cve", ""))))
@@ -469,7 +470,7 @@ def vulnflow_section(
         rows = [
             [
                 code(str(e.get("cve", ""))) + f" ({e.get('source') or 'CISA'} KEV)",
-                f"{e.get('vendor', '')} {e.get('product', '')}: {e.get('name', '')}",
+                plain(f"{e.get('vendor', '')} {e.get('product', '')}: {e.get('name', '')}"),
                 "open findings" if team in (e.get("findings") or {}) else "vendor you follow",
             ]
             for e in kev
@@ -495,7 +496,9 @@ def items_section(title: str, matches: list[Match]) -> Section:
     for m in matches:
         flags = ("**your systems** " if m.own else "") + ("**exploited** " if m.exploited else "")
         links = "; ".join(f"{src}: {link}" for src, link in m.links if link)
-        rows.append([flags.strip() or "-", m.item.title, "; ".join(m.why), links, m.item.published[:10]])
+        rows.append(
+            [flags.strip() or "-", plain(m.item.title), "; ".join(m.why), links, m.item.published[:10]]
+        )
     s.blocks.append(Table(["", "Item", "Why", "Links", "Date"], rows))
     s.notable = any(m.urgent for m in matches)
     return s
