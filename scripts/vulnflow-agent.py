@@ -149,7 +149,7 @@ class NothingToScan(Exception):
 
 
 # ------------------------------------------------------------------------ running tools
-def search_path() -> str:
+def _all_path() -> str:
     parts = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
     home_bin = str(Path.home() / ".local" / "bin")
     for p in (home_bin, *EXTRA_PATH):
@@ -158,8 +158,62 @@ def search_path() -> str:
     return os.pathsep.join(parts)
 
 
+def _untrusted_by(path: str) -> int | None:
+    """None when root can trust path: it and every directory above it (symlinks
+    resolved) are owned by root and not writable by group or others. Otherwise the uid
+    of the first non-root owner on that chain (who could replace the file), or 0 when
+    root owns all of it but something is group/world-writable."""
+    p = os.path.realpath(path)
+    bad: int | None = None
+    while True:
+        st = os.stat(p)
+        if st.st_uid != 0:
+            return st.st_uid
+        if st.st_mode & 0o022:
+            bad = 0
+        parent = os.path.dirname(p)
+        if parent == p:
+            return bad
+        p = parent
+
+
+def _root_safe(path: str) -> bool:
+    if os.geteuid() != 0:
+        return True
+    try:
+        return _untrusted_by(path) is None
+    except OSError:
+        return False
+
+
+def search_path() -> str:
+    """PATH for finding and running tools; as root only the directories root can trust
+    (the agent runs as root on Linux; a tool in e.g. linuxbrew's bin is another user's)."""
+    parts = _all_path().split(os.pathsep)
+    return os.pathsep.join(p for p in parts if _root_safe(p))
+
+
 def which(tool: str) -> str | None:
-    return shutil.which(tool, path=search_path())
+    """A tool that may run as us: as root, only one root can trust."""
+    exe = shutil.which(tool, path=search_path())
+    return exe if exe and _root_safe(exe) else None
+
+
+def user_tool(tool: str) -> tuple[str, dict[str, Any]] | None:
+    """(exe, run() keywords) for a tool that can do its job as another user (brew, npm):
+    as root, one that root can't trust runs as the user who could replace it."""
+    exe = shutil.which(tool, path=_all_path())
+    if not exe:
+        return None
+    if _root_safe(exe):
+        return exe, {}
+    try:
+        uid = _untrusted_by(exe)
+    except OSError as e:
+        raise ScanError(f"cannot check {exe}: {e}") from e
+    if not uid:
+        raise ScanError(f"{exe} or a directory above it is writable by others; not running it")
+    return exe, as_user(pwd.getpwuid(uid))
 
 
 def run(
@@ -528,9 +582,9 @@ def scan_system(cfg: Doc) -> list[Doc]:
 def scan_languages(cfg: Doc) -> list[Doc]:
     rel = cfg.get("language_paths") or list(DEFAULT_LANGUAGE_PATHS)
     dirs = [Path.home() / p for p in rel]
-    npm = which("npm")
+    npm = user_tool("npm")
     if npm:
-        code, out, _ = run([npm, "root", "-g"], timeout=60)
+        code, out, _ = run([npm[0], "root", "-g"], timeout=60, **npm[1])
         if code == 0 and out.strip():
             dirs.append(Path(out.strip()))
     docs: list[Doc] = []
@@ -540,23 +594,13 @@ def scan_languages(cfg: Doc) -> list[Doc]:
     return docs
 
 
-def _brew_owner(brew: str) -> dict[str, Any]:
-    """Homebrew refuses to run as root: when we are root, run it as the owner of brew."""
-    if os.geteuid() != 0:
-        return {}
-    st = os.stat(brew)
-    if st.st_uid == 0:
-        raise ScanError(f"{brew} is owned by root; Homebrew can't run as root")
-    pw = pwd.getpwuid(st.st_uid)
-    env = {**os.environ, "PATH": search_path(), "HOME": pw.pw_dir, "USER": pw.pw_name}
-    return {"user": pw.pw_uid, "group": pw.pw_gid, "extra_groups": [], "env": env}
-
-
 def scan_brew(cfg: Doc) -> list[Doc]:
-    brew = which("brew")
-    if not brew:
+    found = user_tool("brew")
+    if not found:
         raise NothingToScan("Homebrew not found")
-    kw = _brew_owner(brew)
+    brew, kw = found
+    if os.geteuid() == 0 and not kw:
+        raise ScanError(f"{brew} is owned by root; Homebrew can't run as root")
     env = kw.pop("env", None) or {**os.environ, "PATH": search_path()}
     env.update(HOMEBREW_NO_AUTO_UPDATE="1", HOMEBREW_NO_ANALYTICS="1", HOMEBREW_NO_ENV_HINTS="1")
     code, out, err = run([brew, "info", "--json=v2", "--installed"], timeout=600, env=env, **kw)
@@ -710,7 +754,7 @@ def as_user(pw: pwd.struct_passwd) -> dict[str, Any]:
     """run() keywords for running a tool as pw (rootless podman needs its runtime dir)."""
     env = {
         **os.environ,
-        "PATH": search_path(),
+        "PATH": _all_path(),
         "HOME": pw.pw_dir,
         "USER": pw.pw_name,
         "XDG_RUNTIME_DIR": f"/run/user/{pw.pw_uid}",
@@ -791,10 +835,17 @@ def git_version(path: str) -> str:
     git = which("git")
     if not git:
         return "unknown"
-    # safe.directory: as root, git refuses a repository owned by another user
-    code, out, _ = run(
-        [git, "-c", f"safe.directory={path}", "-C", path, "describe", "--tags", "--always"]
-    )
+    # as root, run git as the repository's owner: git refuses another user's repository
+    # (CVE-2022-24765) and must not be told otherwise, its config can run programs
+    kw: dict[str, Any] = {}
+    if os.geteuid() == 0:
+        try:
+            uid = os.stat(path).st_uid
+            if uid != 0:
+                kw = as_user(pwd.getpwuid(uid))
+        except (OSError, KeyError):
+            return "unknown"
+    code, out, _ = run([git, "-C", path, "describe", "--tags", "--always"], timeout=60, **kw)
     return clean_version(out) if code == 0 else "unknown"
 
 
