@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}vulnflow: hosts and groups{% endblock %}
+{% macro select(name, options, value, blank) %}<select name="{{ name }}"><option value="">{{ blank }}</option>{% for o in options %}<option{% if o == value %} selected{% endif %}>{{ o }}</option>{% endfor %}</select>{% endmacro %}
+{% macro agent_fields(x, blank) %}
+  <label>team<br>{{ select("team", teams, x.team, blank) }}</label>
+  <label>kind<br>{{ select("kind", kinds, x.kind, blank) }}</label>
+  <label>containers team<br>{{ select("containers_team", teams, x.containers_team, blank) }}</label>
+  <label>containers as<br>{{ select("containers_as", containers_as, x.containers_as, blank) }}</label><br>
+  <label>scans<br>{% for s in scans %}<input type="checkbox" name="scans" value="{{ s }}"{% if s in x.scans %} checked{% endif %}> {{ s }} {% endfor %}</label><br>
+  <label>language paths under $HOME, one per line<br><textarea name="language_paths" rows="2" cols="40">{{ x.language_paths | join("\n") }}</textarea></label>
+{% endmacro %}
+{% macro group_form(g, new) %}
+<form method="post" action="/config/machines/preview">
+<input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="form" value="group">
+{% if new %}<input type="hidden" name="new" value="1">{% endif %}
+<fieldset><legend><strong>{% if new %}New group{% else %}{{ g.name }}{% endif %}</strong></legend>
+  {% if new %}<label>name<br><input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9._\-]*"></label><br>
+  {% else %}<input type="hidden" name="name" value="{{ g.name }}">{% endif %}
+  {{ agent_fields(g, "(default)") }}
+  <label>hosts, one per line (a host is in at most one group)<br><textarea name="hosts" rows="3" cols="30">{{ g.hosts | join("\n") }}</textarea></label>
+  <p><button type="submit" name="action" value="save">Preview</button>
+  {% if not new %}<button type="submit" name="action" value="delete" formnovalidate>Preview deleting the group</button>{% endif %}</p>
+</fieldset></form>
+{% endmacro %}
+{% macro host_form(h, new) %}
+<form method="post" action="/config/machines/preview">
+<input type="hidden" name="csrf" value="{{ csrf_token() }}"><input type="hidden" name="form" value="host">
+{% if new %}<input type="hidden" name="new" value="1">{% endif %}
+<fieldset><legend><strong>{% if new %}New host{% else %}{{ h.name }}{% endif %}</strong>{% if h.group %} <span class="url">group {{ h.group }}</span>{% endif %}</legend>
+  {% if new %}<label>name<br><input name="name" required pattern="[A-Za-z0-9][A-Za-z0-9._\-]*"></label>
+  <label>in group<br>{{ select("join_group", group_names, "", "(none)") }}</label><br>
+  {% else %}<input type="hidden" name="name" value="{{ h.name }}">{% endif %}
+  <p class="url">Blank = the group's setting (or the default). Scans: tick "override" to set them here.</p>
+  {{ agent_fields(h, "(inherit)") }}
+  <label><input type="checkbox" name="scans_set" value="1"{% if h.scans_set %} checked{% endif %}> override the group's scans</label><br>
+  <label>version (empty = probed from the OS)<br><input name="version" value="{{ h.version }}"></label><br>
+  <label>exposure<br>{{ select("exposure", exposures, h.exposure, "(unknown)") }}</label>
+  <label>input<br>{{ select("input", inputs, h.input, "(unknown)") }}</label>
+  <label>criticality<br>{{ select("criticality", criticalities, h.criticality, "(unknown)") }}</label><br>
+  {% for f in ("eol", "certified", "vendor") %}<label><input type="checkbox" name="{{ f }}" value="1"{% if h[f] %} checked{% endif %}> {{ f }}</label> {% endfor %}
+  <label>review (only with eol or certified)<br><input type="date" name="review" value="{{ h.review }}"></label>
+  {% if h.kept %}<p class="url">Kept as they are (edit in the file for now): {{ h.kept | join(", ") }}.</p>{% endif %}
+  <p><button type="submit" name="action" value="save">Preview</button>
+  {% if not new %}<button type="submit" name="action" value="delete" formnovalidate>Preview deleting the host</button>{% endif %}</p>
+</fieldset></form>
+{% endmacro %}
+{% block content %}
+<nav><a href="/config">Back to the configuration</a></nav>
+<h2>Groups</h2>
+<p>Shared agent settings and the hosts in the group. Asset context belongs on each host.</p>
+{% for g in groups %}{{ group_form(g, False) }}{% endfor %}
+{{ group_form({"name": "", "team": "", "kind": "", "containers_team": "", "containers_as": "", "scans": [], "language_paths": [], "hosts": []}, True) }}
+<h2>Hosts</h2>
+{% for h in hosts %}{{ host_form(h, False) }}{% endfor %}
+{{ host_form({"name": "", "group": "", "team": "", "kind": "", "containers_team": "", "containers_as": "", "scans_set": False, "scans": [], "language_paths": [], "version": "", "exposure": "", "input": "", "criticality": "", "eol": False, "certified": False, "vendor": False, "review": "", "kept": []}, True) }}
+{% endblock %}

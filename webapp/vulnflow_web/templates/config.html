@@ -9,6 +9,6 @@
 <p class="ok">Valid: vulnflow's loader accepts it.</p>
 <dl>{% for k, v in config.summary.items() %}<dt>{{ k }}</dt><dd>{{ v }}</dd>{% endfor %}</dl>
 {% endif %}
-<nav>{% if user.config_admin %}<a href="/config/access">Edit roles ([access.*])</a> · <a href="/config/triage">Edit triage rules ([triage.*])</a> · {% endif %}<a href="/config/history">History and audit log</a></nav>
+<nav>{% if user.config_admin %}<a href="/config/access">Edit roles ([access.*])</a> · <a href="/config/triage">Edit triage rules ([triage.*])</a> · <a href="/config/machines">Edit hosts and groups</a> · {% endif %}<a href="/config/history">History and audit log</a></nav>
 <pre>{{ config.text }}</pre>
 {% endblock %}
