@@ -1,0 +1,15 @@
+# Added by vulnflow.sh (glue_compose) when Dependency-Track's network exists: the start page
+# reaches DT's API server directly on that network for its read-only dry runs (#140 phase 3),
+# with its own key (DT_WEB_API_KEY, team vulnflow-web: VIEW_PORTFOLIO, VIEW_VULNERABILITY).
+services:
+  web:
+    networks:
+      default: {}
+      dtrack: {}
+    environment:
+      DT_WEB_URL: "http://apiserver:8080"
+
+networks:
+  dtrack:
+    name: vulnflow-dtrack_default
+    external: true

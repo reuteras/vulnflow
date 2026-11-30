@@ -43,6 +43,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 UP="$ROOT/upstream"
 OPENCVE_NET=opencve_default # upstream compose project "opencve", default network
 CHAT_NET=vulnflow-chat_default # stacks/mattermost (optional local chat)
+DTRACK_NET=vulnflow-dtrack_default # stacks/dependency-track (the start page's dry runs)
 cd "$ROOT"
 
 log() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
@@ -547,6 +548,9 @@ glue_compose() {
   fi
   if docker network inspect "$CHAT_NET" >/dev/null 2>&1; then
     files+=(-f deploy/docker-compose.glue-chat.yml)
+  fi
+  if docker network inspect "$DTRACK_NET" >/dev/null 2>&1; then
+    files+=(-f deploy/docker-compose.glue-dtrack.yml)
   fi
   # machines.toml ([github.*], [subscriptions.*], [chat.*]) into dt2dojo and the receiver,
   # read-only, only if it exists

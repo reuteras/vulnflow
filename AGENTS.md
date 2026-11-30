@@ -270,8 +270,10 @@ Things that keep CI and the hooks in agreement. Don't undo them without a reason
   hashes to `webapp/requirements.txt`; CI checks they match). Cards from the browser-facing
   URLs in `.env` (`_start_page_services`, `vulnflow/web.py`'s helpers); login through tsidp,
   roles from the `groups` claim, never tailscale serve's identity headers; every POST needs
-  the session's CSRF token; no scripts, strict CSP. It gets only the settings it shows plus
-  its own two secrets. A new browser-facing service gets a card there. It is the only
+  the session's CSRF token; no scripts, strict CSP. It gets only the settings it shows, its
+  own two secrets and a read-only DT key (`DT_WEB_API_KEY`, team `vulnflow-web`:
+  VIEW_PORTFOLIO + VIEW_VULNERABILITY) for its dry runs (`webapp/vulnflow_web/checks.py`),
+  on DT's network through `docker-compose.glue-dtrack.yml`. Never give it a key that writes. A new browser-facing service gets a card there. It is the only
   writer of `machines.toml` (config-admins, forms per section, `webapp/vulnflow_web/store.py`):
   preview with diff, saved only if `config.load_machines` accepts it, tomlkit so untouched
   sections and comments stay, **in place** (dt2dojo and the receiver bind-mount the single

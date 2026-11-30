@@ -64,6 +64,8 @@ services:
       VULNFLOW_WEB_OIDC_SECRET: ${VULNFLOW_WEB_OIDC_SECRET:-}
       VULNFLOW_WEB_SESSION_KEY: ${VULNFLOW_WEB_SESSION_KEY:-}
       VULNFLOW_INVENTORY: /app/inventory/inventory.toml
+      # read-only DT key for the dry runs; DT_WEB_URL comes with docker-compose.glue-dtrack.yml
+      DT_WEB_API_KEY: ${DT_WEB_API_KEY:-}
     ports:
       - "127.0.0.1:${VULNFLOW_WEB_PORT:-8381}:${VULNFLOW_WEB_PORT:-8381}"
     healthcheck:

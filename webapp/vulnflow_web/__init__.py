@@ -37,7 +37,7 @@ from authlib.integrations.base_client.errors import OAuthError
 from authlib.integrations.flask_client import OAuth
 from flask import Flask, abort, redirect, render_template, request, session, url_for
 
-from vulnflow_web import forms_access, forms_chat, forms_machines, forms_triage, store
+from vulnflow_web import checks, forms_access, forms_chat, forms_machines, forms_triage, store
 
 CLIENT_ID = "vulnflow-web"
 CLAIM_PREFIX = "vulnflow-"
@@ -169,6 +169,7 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
     machines = Path(env.get("VULNFLOW_MACHINES", "/app/machines.toml"))
     inventory = Path(env.get("VULNFLOW_INVENTORY", "/app/inventory/inventory.toml"))
     history_dir = Path(env.get("VULNFLOW_CONFIG_HISTORY", "/app/history"))
+    dt = checks.client(env)  # read-only DT key for the dry runs (phase 3), or None
     oauth = OAuth(app)
     if sso:
         oauth.register(
@@ -307,7 +308,16 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
                 "message.html", error="A rule with that name exists; edit it instead."
             ), 400
         new, what = forms_triage.apply(text, form, team_names())
-        return preview(new, what)
+        extra: dict[str, Any] = {}
+        name = str(form.get("name", "")).strip()
+        if dt is not None and form.get("action") != "delete" and not store.check(new, inventory):
+            import tempfile
+
+            with tempfile.TemporaryDirectory() as d:
+                f = Path(d) / "machines.toml"
+                f.write_text(new, encoding="utf-8")
+                extra["dryrun"] = checks.triage(dt, f, inventory, only=name)
+        return preview(new, what, extra)
 
     @app.get("/config/machines")
     def machines_form() -> Any:
@@ -371,6 +381,19 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
         else:
             abort(400)
         return preview(new, what, {"effects": "chat", "warnings": chat_warnings(new, inventory)})
+
+    @app.get("/config/checks")
+    def config_checks() -> Any:
+        need_role()
+        run = request.args.get("run", "")
+        result = None
+        if dt is not None and run == "hosts":
+            result = checks.stale_hosts(dt, machines, inventory)
+        elif dt is not None and run == "triage":
+            result = checks.triage(dt, machines, inventory)
+        elif dt is not None and run == "subscriptions":
+            result = checks.suggestions(dt, machines, inventory)
+        return render_template("checks.html", result=result, available=dt is not None)
 
     @app.post("/config/save")
     def save() -> Any:

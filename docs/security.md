@@ -44,7 +44,10 @@
   version kept in `data/config-history/` (700/600) with an audit line (who, when, what),
   and can be restored from there. `[access.*]` changes show the tailnet policy grants they
   need; vulnflow never edits the tailnet policy. The page runs as the operator's uid to
-  write the file, still with a read-only filesystem otherwise.
+  write the file, still with a read-only filesystem otherwise. Its dry runs (triage rules,
+  hosts that stopped pushing, subscription suggestions) use a Dependency-Track key that
+  can only read (team `vulnflow-web`: VIEW_PORTFOLIO, VIEW_VULNERABILITY): a compromised
+  page could read the portfolio, never change it.
 - People's logins (optional, OpenCVE today): tsidp, the tailnet login as OpenID Connect,
   run outside vulnflow. Only tsidp sign-ups with a `vulnflow-*` role claim from the tailnet
   policy get an account; without the claim the login is refused, so removing someone from

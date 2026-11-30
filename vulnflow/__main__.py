@@ -147,6 +147,20 @@ def _dt_bootstrap(env_file: str, team_name: str, wait: float) -> int:
         print(f"  new   {DT_MAINTENANCE_TEAM} key written to {env_file} as DT_MAINTENANCE_API_KEY")
     else:
         print(f"  ok    existing DT_MAINTENANCE_API_KEY still valid ({DT_MAINTENANCE_TEAM})")
+    from .bootstrap import DT_WEB_TEAM, web_key
+
+    try:
+        key, new = web_key(admin, env("DT_WEB_API_KEY"))
+    except BootstrapError as e:
+        print(f"  error {DT_WEB_TEAM}: {e}", file=sys.stderr)
+        return 1
+    if new:
+        set_env_values(env_file, {"DT_WEB_API_KEY": key})
+        print(
+            f"  new   {DT_WEB_TEAM} key (read-only, start page) written to {env_file} as DT_WEB_API_KEY"
+        )
+    else:
+        print(f"  ok    existing DT_WEB_API_KEY still valid ({DT_WEB_TEAM})")
     return 0
 
 
