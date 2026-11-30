@@ -90,6 +90,10 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   dockerignored like `.env`; only `machines.example.toml` with placeholders is committed. Never
   put real host names in tracked files: the repository is public.
 - `upstream/` (clones), `data/` and `.env` are gitignored and only exist at runtime.
+- Glue containers never get the whole `.env`: `web` has an `environment:` list, the receiver
+  and dt2dojo `data/glue/<service>.env`, written by `vulnflow glue-env`
+  (`vulnflow/envscope.py`) before every `glue_compose` call. A new setting goes into
+  `SERVICE_KEYS` (or `HOST_ONLY`); a test fails until it is listed.
 - `stacks/opencve/bootstrap_org.py` runs *inside* OpenCVE's webserver container via
   `manage.py shell`; it is not importable from `vulnflow` and is excluded from mypy.
 

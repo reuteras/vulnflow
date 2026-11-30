@@ -8,6 +8,9 @@
 #    VULNFLOW_TS_HOST, vulnflow.sh publishes it on https://<host> with tailscale serve.
 #    No volumes, and not the whole .env (which holds every API key): only the URLs and
 #    user names on the page, interpolated by compose from .env (--env-file).
+#  - receiver and dt2dojo don't get the whole .env either: each its own slice in
+#    data/glue/<service>.env, written by `vulnflow glue-env` (vulnflow/envscope.py) from
+#    vulnflow.sh before every glue compose command.
 name: vulnflow-glue
 
 x-common: &common
@@ -15,7 +18,6 @@ x-common: &common
     context: ..
     dockerfile: deploy/Dockerfile
   image: vulnflow:local
-  env_file: ../.env
   volumes:
     - ../inventory:/app/inventory:ro
     - vulnflow-data:/app/data
@@ -29,6 +31,7 @@ services:
   receiver:
     <<: *common
     command: ["serve", "--host", "0.0.0.0"]
+    env_file: ../data/glue/receiver.env
     ports:
       - "127.0.0.1:${VULNFLOW_PORT:-8380}:${VULNFLOW_PORT:-8380}"
     # healthcheck: GET /healthz, defined in deploy/Dockerfile
@@ -37,7 +40,6 @@ services:
     <<: *common
     command: ["web", "--host", "0.0.0.0"]
     volumes: []
-    env_file: []
     environment:
       OPENCVE_URL: ${OPENCVE_URL:-http://localhost}
       OPENCVE_ADMIN_USER: ${OPENCVE_ADMIN_USER:-admin}
@@ -62,6 +64,7 @@ services:
     network_mode: host
     # every 30 minutes; DT re-analyses continuously, Dojo re-import is idempotent
     command: ["dt2dojo", "--loop", "1800"]
+    env_file: ../data/glue/dt2dojo.env
     healthcheck:
       disable: true  # no HTTP server; the image's /healthz check doesn't apply
 

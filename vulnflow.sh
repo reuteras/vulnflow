@@ -517,6 +517,9 @@ cmd_dojo_up() {
 }
 
 glue_compose() {
+  # each container's own slice of .env (vulnflow/envscope.py); env_file must exist for
+  # every compose command, and an edited .env reaches the containers on the next up
+  vulnflow glue-env >/dev/null
   local files=(-f deploy/docker-compose.glue.yml)
   if docker network inspect "$OPENCVE_NET" >/dev/null 2>&1; then
     files+=(-f deploy/docker-compose.glue-opencve.yml)
