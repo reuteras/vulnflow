@@ -63,7 +63,7 @@ Sender = Callable[[str], None]
 def page_sender(url: str, fmt: str = "json") -> Sender:
     """POST to the paging webhook: {"text": ...} (Mattermost/Slack style, or a paging tool's
     generic webhook), or the message as a plain body ("text": ntfy)."""
-    http = Http(url, timeout=15)
+    http = Http(url, timeout=15, secret_url=True)
 
     def send(text: str) -> None:
         if fmt == "text":

@@ -5296,7 +5296,7 @@ def test_finding_watch_page_formats():
 
     t = FakeTransport({"POST ntfy.example/": {}, "POST hooks.example/": {}})
     with patch("vulnflow.findwatch.Http") as http:
-        http.side_effect = lambda url, timeout: Http(url, transport=t, timeout=timeout)
+        http.side_effect = lambda url, timeout, **kw: Http(url, transport=t, timeout=timeout, **kw)
         page_sender("https://ntfy.example/vulnflow", "text")("PAGE: x")
         page_sender("https://hooks.example/p")("PAGE: y")
     (m1, u1, h1, b1), (m2, u2, _, b2) = t.calls
@@ -8290,3 +8290,68 @@ def test_completion_host_names_tolerate_missing_or_bad_toml(tmp_path):
     odd = tmp_path / "odd.toml"
     odd.write_text('[hosts."a b"]\n[hosts.ok-1]\n')
     assert host_names(odd) == ["ok-1"]  # nothing a shell would split or interpret
+
+
+# --------------------------------------------------------------- HTTP hardening (net.py)
+def test_http_sends_its_credentials_only_to_its_own_origin():
+    from vulnflow.net import Http
+
+    key = secrets.token_hex(8)
+    t = FakeTransport({"GET ": {"results": []}})
+    h = Http("https://dd.example:443/api/v2", headers={"Authorization": f"Token {key}"}, transport=t)
+    h.get("findings/")
+    h.get("https://dd.example/api/v2/findings/?offset=500")  # default port: same origin
+    h.get("https://evil.example/api/v2/findings/?offset=500")
+    h.get("http://dd.example/api/v2/findings/")  # another scheme is another origin
+    auth = [c[2].get("Authorization") for c in t.calls]
+    assert auth == [f"Token {key}", f"Token {key}", None, None]
+    assert all(c[2]["User-Agent"] for c in t.calls)
+
+
+def test_http_secret_url_is_not_in_errors():
+    from vulnflow.net import Http, HttpError
+
+    hook = "hooks/" + secrets.token_hex(13)
+    t = FakeTransport({})  # 404 for everything
+    with pytest.raises(HttpError) as e:
+        Http(f"http://mm:8065/{hook}", transport=t, secret_url=True).post("", json_body={})
+    assert hook not in str(e.value) and "http://mm:8065/" in str(e.value)
+
+
+def test_redirects_drop_credentials_across_origins_and_refuse_downgrade():
+    import urllib.error
+    import urllib.request
+
+    from vulnflow.net import _SameOriginRedirects
+
+    key = secrets.token_hex(8)
+    handler = _SameOriginRedirects()
+
+    def follow(old: str, new: str) -> urllib.request.Request:
+        req = urllib.request.Request(old, headers={"X-Api-Key": key, "Accept": "a/b"})
+        out = handler.redirect_request(req, None, 302, "Found", {}, new)
+        assert out is not None
+        return out
+
+    same = follow("https://dt.example/api/x", "https://dt.example/api/y")
+    assert same.get_header("X-api-key") == key
+    other = follow("https://api.example/x", "https://cdn.example/y")
+    assert other.get_header("X-api-key") is None and other.get_header("Accept") == "a/b"
+    with pytest.raises(urllib.error.HTTPError):
+        follow("https://api.example/x", "http://api.example/x")
+
+
+def test_transport_read_limit():
+    import io
+
+    from vulnflow.net import _read
+
+    assert _read(io.BytesIO(b"x" * 10), 10) == b"x" * 10
+    with pytest.raises(OSError, match="larger than 10"):
+        _read(io.BytesIO(b"x" * 11), 10)
+
+
+def test_receiver_handler_has_a_socket_timeout():
+    from vulnflow.receiver import make_handler
+
+    assert make_handler(object(), secrets.token_hex(16)).timeout == 30  # type: ignore[arg-type]
