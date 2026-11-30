@@ -5940,7 +5940,67 @@ def test_agent_pushes_host_containers_and_code(tmp_path, monkeypatch, capsys):
     for x in ("./var/lib/containers/**", "./var/cache/**", "./root/.cache/**", "./usr/lib/modules/**"):
         assert x in system
     git = next(c for c in tools.calls if c[0].endswith("git"))
-    assert git[1:3] == ["-c", "safe.directory=/srv/myapp"]
+    assert git[1:] == ["-C", "/srv/myapp", "describe", "--tags", "--always"]  # no safe.directory
+
+
+def _as_root(a, monkeypatch, tmp_path):
+    """The agent as root, with PATH = a bin directory of ours (not root's) + /usr/bin."""
+    own = tmp_path / "bin"
+    own.mkdir()
+    for tool in ("npm", "git", "syft"):
+        (own / tool).write_text("#!/bin/sh\n")
+        (own / tool).chmod(0o755)
+    monkeypatch.setattr(a.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(a, "_all_path", lambda: f"{own}{os.pathsep}/usr/bin")
+    return own
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="needs files not owned by root")
+def test_agent_as_root_ignores_tools_root_cannot_trust(tmp_path, monkeypatch):
+    a = load_agent()
+    own = _as_root(a, monkeypatch, tmp_path)
+    assert a.search_path() == "/usr/bin"  # another user's bin is left out of PATH
+    assert not (a.which("syft") or "").startswith(str(own))  # nor run as root
+    # npm only needs to say where global modules are: it runs as the user who owns it
+    exe, kw = a.user_tool("npm")
+    assert exe == str(own / "npm")
+    assert kw["user"] == os.getuid() and kw["env"]["HOME"] == pwd.getpwuid(os.getuid()).pw_dir
+    # a root-owned tool under a directory others may write to is not run at all
+    monkeypatch.setattr(a, "_untrusted_by", lambda path: 0)
+    monkeypatch.setattr(a, "_root_safe", lambda path: False)
+    with pytest.raises(a.ScanError):
+        a.user_tool("npm")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="needs files not owned by root")
+def test_agent_as_root_runs_git_as_the_repository_owner(tmp_path, monkeypatch):
+    a = load_agent()
+    _as_root(a, monkeypatch, tmp_path)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(a, "which", lambda tool: "/usr/bin/git")
+    seen = []
+
+    def run(argv, timeout=1800, **kw):
+        seen.append((argv, kw))
+        return 0, "v2.0.1\n", ""
+
+    monkeypatch.setattr(a, "run", run)
+    assert a.git_version(str(repo)) == "v2.0.1"
+    argv, kw = seen[0]
+    assert argv == ["/usr/bin/git", "-C", str(repo), "describe", "--tags", "--always"]
+    assert kw["user"] == os.getuid()
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="needs files not owned by root")
+def test_agent_untrusted_by_names_who_could_replace_the_tool(tmp_path):
+    a = load_agent()
+    d = tmp_path / "d"
+    d.mkdir()
+    (d / "tool").symlink_to("/bin/sh")  # resolved: root's own shell
+    assert a._untrusted_by(str(d / "tool")) is None
+    (d / "tool2").write_text("")
+    assert a._untrusted_by(str(d / "tool2")) == os.getuid()
 
 
 def test_agent_reports_syft_errors(monkeypatch):
@@ -6297,7 +6357,8 @@ def test_agent_host_project_is_all_or_nothing(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(a.urllib.request, "urlopen", opener)
     monkeypatch.setattr(a, "os_version", lambda: "macos-27.2")
     which = {"syft": "/opt/homebrew/bin/syft"}
-    monkeypatch.setattr(a, "which", which.get)  # no brew, no npm
+    monkeypatch.setattr(a, "which", which.get)
+    monkeypatch.setattr(a, "user_tool", lambda tool: None)  # no brew, no npm
 
     # no Homebrew is "nothing to scan" for brew; languages still worked -> upload
     monkeypatch.setattr(
