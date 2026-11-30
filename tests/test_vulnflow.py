@@ -8695,6 +8695,9 @@ members = ["group:soc"]
 
 [access.config-admin]
 members = ["bob@github"]
+
+[access.admin]
+members = ["group:vulnflow-admins"]
 """
 
 
@@ -8705,6 +8708,7 @@ def test_access_parses_roles_into_claims(tmp_path):
         "vulnflow-dev-viewer": ["autogroup:member"],
         "vulnflow-soc": ["group:soc"],
         "vulnflow-config-admin": ["bob@github"],
+        "vulnflow-admin": ["group:vulnflow-admins"],
     }  # an empty role grants nothing
 
 
@@ -8714,6 +8718,7 @@ def test_access_parses_roles_into_claims(tmp_path):
         '[access.nope]\nviewer = ["group:x"]\n',  # not a team
         '[access.dev]\nowner = ["group:x"]\n',  # not a role
         '[access.soc]\nviewer = ["group:x"]\n',  # cross-team entries take members
+        '[access.admin]\nadmin = ["group:x"]\n',
         '[access.dev]\nviewer = ["tag:server"]\n',  # tagged nodes can't log in
         '[access.dev]\nviewer = "group:x"\n',  # not a list
         '[access.dev]\nviewer = ["*"]\n',
@@ -8731,6 +8736,7 @@ def test_access_policy_grants_one_per_claim(tmp_path, capsys):
     _inv, m = load_estate(tmp_path, MACHINES_TOML + ACCESS_TOML)
     grants = policy_grants(m.access)
     assert [g["app"]["tailscale.com/cap/tsidp"][0]["extraClaims"]["groups"] for g in grants] == [
+        ["vulnflow-admin"],
         ["vulnflow-config-admin"],
         ["vulnflow-dev-triager"],
         ["vulnflow-dev-viewer"],

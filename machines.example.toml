@@ -186,11 +186,16 @@ path = "/srv/myapp"
 # vulnflow-soc, vulnflow-config-admin). `python3 -m vulnflow access-policy` prints the
 # grants to add to the tailnet policy; vulnflow never edits the policy itself.
 #   [access.<team>]       an inventory team: viewer, triager, admin
+#   [access.admin]        members: administer every service (the local admin accounts
+#                         stay as break-glass logins)
 #   [access.soc]          members: read everything, every team
 #   [access.config-admin] members: edit the configuration (start page, #140)
 [access.dev]
 triager = ["group:vulnflow-dev"]
 viewer = ["autogroup:member"]
+
+[access.admin]
+members = ["group:vulnflow-admins"]
 
 [access.soc]
 members = ["group:soc"]

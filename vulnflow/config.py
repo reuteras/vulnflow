@@ -352,8 +352,10 @@ class Machines:
 # ---- access (people's roles, through tsidp; #143) -----------------------------------------
 
 ACCESS_TEAM_ROLES = ("viewer", "triager", "admin")
-# cross-team entries: soc reads everything, config-admin edits the config (#140)
-ACCESS_GLOBAL = ("soc", "config-admin")
+# cross-team entries: admin administers every service (DT Administrators, DefectDojo
+# superuser, OpenCVE organisation owner), soc reads everything, config-admin edits the
+# config (#140)
+ACCESS_GLOBAL = ("admin", "soc", "config-admin")
 # who may get a role: a tailnet group, an autogroup of people, or a user login. No tags:
 # tsidp refuses logins from tagged nodes, so a tag would grant nothing (or hide a mistake)
 _ACCESS_SOURCE_RE = re.compile(
@@ -368,7 +370,7 @@ def access_claim(name: str, role: str = "") -> str:
 
 
 def _access(data: dict[str, Any], teams: dict[str, Team], path: str | Path) -> dict[str, list[str]]:
-    """Parse [access.<team>] (viewer/triager/admin) and [access.soc] /
+    """Parse [access.<team>] (viewer/triager/admin) and [access.admin] / [access.soc] /
     [access.config-admin] (members). Strict: this decides who may log in to what."""
     out: dict[str, list[str]] = {}
     for name, entry in data.items():
