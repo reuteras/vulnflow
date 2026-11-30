@@ -1,6 +1,6 @@
 """CLI: python -m vulnflow {sync,dt2dojo,serve,enrich,patches,debian,vendor,disputed,
 ignore,unignore,upload-sbom,machines,agent-bundle,agent-revoke,dt-bootstrap,dd-bootstrap,opencve-bootstrap,
-opencve-webhook-input,env-set,glue-env,check-updates}"""
+opencve-webhook-input,env-set,glue-env,dt-acl,check-updates}"""
 
 from __future__ import annotations
 
@@ -33,6 +33,7 @@ from .priority import assess
 from .ranking import Ranked, Ranker
 
 if TYPE_CHECKING:
+    from .net import Http
     from .web import Service
 
 
@@ -843,6 +844,44 @@ def _agent_revoke(a: argparse.Namespace) -> int:
     return 0
 
 
+def _dt_acl(
+    a: argparse.Namespace, inv: Inventory, admin: Http | None = None, *, strict: bool = False
+) -> int:
+    """`dt-acl`: portfolio access control (bootstrap.dt_acl_sync, machines.acl_wanted). Also
+    run by agent-bundle, ci-key and dt-bootstrap: a recreated team loses its mappings. Errors
+    fail; access control left off fails only `dt-acl` itself (strict), else it's a warning."""
+    from .bootstrap import (
+        DT_CI_TEAM_PREFIX,
+        BootstrapError,
+        dt_acl_sync,
+        dt_admin_http,
+        teams_with_prefix,
+    )
+    from .machines import acl_wanted
+
+    try:
+        if admin is None:
+            admin = dt_admin_http(
+                env("DT_URL", "http://localhost:8180"), env("DT_ADMIN_PASSWORD", required=True)
+            )
+        machines = load_machines(a.machines, inv.teams)
+        res = dt_acl_sync(admin, acl_wanted(machines, teams_with_prefix(admin, DT_CI_TEAM_PREFIX)))
+    except (BootstrapError, OSError) as e:
+        print(f"  error access control: {e}", file=sys.stderr)
+        return 1
+    for team in res.bypass:
+        print(f"  set   team {team}: PORTFOLIO_ACCESS_CONTROL_BYPASS")
+    for line in res.mapped:
+        print(f"  map   {line}")
+    for team in res.missing_teams:
+        print(f"  warn  no DT team {team} yet (agent-bundle / ci-key creates it)", file=sys.stderr)
+    for err in res.errors:
+        print(f"  error {err}", file=sys.stderr)
+    ok = res.enabled in ("on", "turned on")
+    print(f"  {'ok  ' if ok else 'warn'}  portfolio access control: {res.enabled}")
+    return 1 if res.errors or (strict and not ok) else 0
+
+
 def _ci_key(a: argparse.Namespace) -> int:
     """`ci-key`: a DT team ci-<name> per CI pipeline; the key goes to <out>/<name>/key."""
     from .bootstrap import BootstrapError, ci_key, dt_admin_http
@@ -867,7 +906,7 @@ def _ci_key(a: argparse.Namespace) -> int:
         print(f"  error {e}", file=sys.stderr)
         return 1
     print(f"  CI settings: secret DT_API_KEY = the key file's content, variable DT_URL = {url}")
-    return 0
+    return _dt_acl(a, a.inv, admin)
 
 
 def _ci_revoke(a: argparse.Namespace) -> int:
@@ -1455,6 +1494,12 @@ def build_parser() -> argparse.ArgumentParser:
     ab.add_argument("--all", action="store_true", help="every host in machines.toml")
     ab.add_argument("--out", default="data/agents", help="directory for <host>/config.json + key")
     ab.add_argument("--rotate", action="store_true", help="new key even if the old one works")
+
+    sub.add_parser(
+        "dt-acl",
+        help="DT portfolio access control: each agent/CI team writes only its own projects "
+        "(runs with agent-bundle and ci-key, and hourly from ./vulnflow.sh schedule)",
+    )
 
     ss = sub.add_parser(
         "suggest-subscriptions",
@@ -2206,7 +2251,11 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if a.cmd == "dt-bootstrap":
-        return _dt_bootstrap(a.env_file, a.team_name, a.wait)
+        rc = _dt_bootstrap(a.env_file, a.team_name, a.wait)
+        if rc == 0:
+            load_dotenv(a.env_file)  # the maintenance key the bootstrap may have written
+            rc = _dt_acl(a, inv)
+        return rc
 
     if a.cmd == "opencve-bootstrap":
         return _opencve_bootstrap(inv)
@@ -2232,12 +2281,17 @@ def main(argv: list[str] | None = None) -> int:
         return _tui(a, inv)
 
     if a.cmd == "agent-bundle":
-        return _agent_bundle(a, inv)
+        rc = _agent_bundle(a, inv)
+        return rc or _dt_acl(a, inv)
+
+    if a.cmd == "dt-acl":
+        return _dt_acl(a, inv, strict=True)
 
     if a.cmd == "agent-revoke":
         return _agent_revoke(a)
 
     if a.cmd == "ci-key":
+        a.inv = inv
         return _ci_key(a)
 
     if a.cmd == "ci-revoke":

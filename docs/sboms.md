@@ -297,6 +297,17 @@ a key taken from a laptop can upload SBOMs but can't read the portfolio. Rerunni
 key that still works (`--rotate` forces a new one). `agent-revoke <host>` deletes that team
 and every key of that host, for example when a laptop is lost.
 
+With Dependency-Track's portfolio access control on (`vulnflow dt-acl`, run by
+`dt-bootstrap`, `agent-bundle`, `ci-key` and hourly by `./vulnflow.sh schedule`), such a key
+can also only **write its own projects**: `host:<host>`, its `code:*` projects and, with the
+`containers` scan, the `container:*` projects (one image's project is shared by the hosts
+that run it). Without it, any upload key could replace any project's SBOM, e.g. empty
+`host:vulnflow`'s. DT maps a project an upload creates to that key's team; `dt-acl` maps the
+rest, so a container project the first host creates reaches the others within the hour.
+vulnflow's own teams (`vulnflow`, `vulnflow-maintenance`) get
+`PORTFOLIO_ACCESS_CONTROL_BYPASS` and keep seeing everything; so do Administrators. A
+non-admin DT UI user sees only the projects their team is mapped to.
+
 Then, per host, as the user the agent should run as (both installers fetch script, units
 and bundle from the server in one ssh; `--uninstall` removes the agent):
 

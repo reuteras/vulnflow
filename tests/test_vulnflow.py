@@ -1197,7 +1197,12 @@ class FakeDT:
             "ecosystems": ["Go", "Maven", "npm", "NuGet", "PyPI"],
         }
         # DT 5.2.2 seeds telemetry/submission.enabled from default-enabled (true)
-        self.props: dict[tuple[str, str], str] = {("telemetry", "submission.enabled"): "true"}
+        self.props: dict[tuple[str, str], str] = {
+            ("telemetry", "submission.enabled"): "true",
+            ("access-management", "acl.enabled"): "false",
+        }
+        self.projects: list[dict] = []  # {"uuid", "name", "version"}
+        self.acl: set[tuple[str, str]] = set()  # (team uuid, project uuid)
         self.prop_posts: list[dict] = []
         self.mirror_runs: list[dict] = []  # OSV config each triggered mirror run started with
         self.run_status: list[str] = []  # what GET .../mirror-runs/latest answers, in turn
@@ -1240,6 +1245,19 @@ class FakeDT:
         assert headers.get("Authorization") == "Bearer jwt-token", path
         if path == "api/v1/team" and method == "GET":
             return ok(list(self.teams.values()))
+        if path == "api/v1/project" and method == "GET":
+            return ok(self.projects)
+        if path.startswith("api/v1/acl/team/") and method == "GET":
+            uuid = path.rsplit("/", 1)[1]
+            return ok([p for p in self.projects if (uuid, p["uuid"]) in self.acl])
+        if path == "api/v1/acl/mapping" and method == "PUT":
+            req = json.loads(body)
+            if not any(t["uuid"] == req["team"] for t in self.teams.values()):
+                return Response(404, b"", {})
+            if (req["team"], req["project"]) in self.acl:
+                return Response(409, b"", {})
+            self.acl.add((req["team"], req["project"]))
+            return ok({})
         if path == "api/v1/team" and method == "DELETE":
             uuid = json.loads(body)["uuid"]
             name = next((n for n, t in self.teams.items() if t["uuid"] == uuid), None)
@@ -8551,3 +8569,93 @@ def test_env_writes_are_atomic(tmp_path, monkeypatch):
     monkeypatch.undo()
     bootstrap.set_env_values(p, {"B": "2"})
     assert p.read_text() == "A=1\nB=2\n" and p.stat().st_mode & 0o777 == 0o600
+
+
+# ------------------------------------------------------------ DT portfolio access control
+def _acl_dt() -> FakeDT:
+    dt = FakeDT(password=TEST_PW, force_change=False)
+    for name in ("vulnflow", "vulnflow-maintenance", "agent-web1", "agent-db1", "agent-mbp", "ci-myapp"):
+        dt.teams[name] = {"uuid": f"uuid-{name}", "name": name, "permissions": []}
+    for i, (name, version) in enumerate(
+        [
+            ("host:web1", "debian-12"),
+            ("host:web1", "debian-13"),
+            ("host:db1", "pinned-1"),
+            ("host:mbp", "macos-27"),
+            ("container:nginx", "1.27"),
+            ("code:myapp", "v1"),
+            ("myapp", "v2.0"),
+            ("net:router", "7.2"),
+            ("miniflux-tui-py", "v0.8"),
+        ]
+    ):
+        dt.projects.append({"uuid": f"p{i}", "name": name, "version": version})
+    return dt
+
+
+def test_dt_acl_maps_each_upload_team_to_its_own_projects(tmp_path):
+    from vulnflow.bootstrap import dt_acl_sync, dt_admin_http
+    from vulnflow.machines import acl_wanted
+
+    _inv, m = load_estate(tmp_path)
+    dt = _acl_dt()
+    admin = dt_admin_http("http://dt", TEST_PW, transport=dt)
+    res = dt_acl_sync(admin, acl_wanted(m, ["myapp"]))
+    assert res.errors == [] and res.enabled == "turned on"
+    assert res.bypass == ["vulnflow", "vulnflow-maintenance"]
+    owned: dict[str, set[str]] = {}
+    names = {p["uuid"]: p["name"] for p in dt.projects}
+    for team, project in dt.acl:
+        owned.setdefault(team.removeprefix("uuid-"), set()).add(names[project])
+    assert owned == {
+        # web1: its host (every version), its code and, with the containers scan, containers
+        "agent-web1": {"host:web1", "code:myapp", "container:nginx"},
+        "agent-db1": {"host:db1"},  # no containers scan
+        "agent-mbp": {"host:mbp"},
+        "ci-myapp": {"myapp"},
+    }
+    assert sum(1 for t, p in dt.acl if t == "uuid-agent-web1" and names[p] == "host:web1") == 2
+    assert "agent-lone" in res.missing_teams  # in machines.toml, no team yet
+    # bypass and mappings first, access control last: nothing loses its view meanwhile
+    last_map = max(i for i, c in enumerate(dt.calls) if c == ("PUT", "api/v1/acl/mapping"))
+    enable = dt.calls.index(("POST", "api/v1/configProperty"))
+    assert enable > last_map
+    assert dt.props[("access-management", "acl.enabled")] == "true"
+    again = dt_acl_sync(admin, acl_wanted(m, ["myapp"]))
+    assert again.mapped == [] and again.bypass == [] and again.enabled == "on"
+
+
+def test_dt_acl_stays_off_without_the_glue_bypass(tmp_path):
+    from vulnflow.bootstrap import dt_acl_sync, dt_admin_http
+    from vulnflow.machines import acl_wanted
+
+    _inv, m = load_estate(tmp_path)
+    dt = _acl_dt()
+    del dt.teams["vulnflow"]
+    admin = dt_admin_http("http://dt", TEST_PW, transport=dt)
+    res = dt_acl_sync(admin, acl_wanted(m, []))
+    assert res.enabled.startswith("left off") and res.mapped
+    assert dt.props[("access-management", "acl.enabled")] == "false"
+
+
+def test_dt_acl_cli(tmp_path, monkeypatch, capsys):
+    from vulnflow.__main__ import main
+
+    inv_file = tmp_path / "inv.toml"
+    inv_file.write_text(TEAMS_TOML, encoding="utf-8")
+    mf = tmp_path / "machines.toml"
+    mf.write_text(MACHINES_TOML, encoding="utf-8")
+    dt = _acl_dt()
+    monkeypatch.setattr("vulnflow.net.urllib_transport", dt)
+    monkeypatch.setenv("DT_URL", "http://dt:8180")
+    monkeypatch.setenv("DT_ADMIN_PASSWORD", TEST_PW)
+    env_file = tmp_path / ".env"
+    env_file.write_text("")
+    args = ["--env-file", str(env_file), "--inventory", str(inv_file), "--machines", str(mf), "dt-acl"]
+    assert main(args) == 0
+    out = capsys.readouterr().out
+    assert "map   agent-web1 -> host:web1@debian-13" in out
+    assert "portfolio access control: turned on" in out
+    del dt.teams["vulnflow"]
+    dt.props[("access-management", "acl.enabled")] = "false"
+    assert main(args) == 1  # dt-acl itself fails when access control stays off

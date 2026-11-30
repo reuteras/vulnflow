@@ -13,7 +13,9 @@
   doesn't get it.
   Agent bundles in `data/agents/` hold one upload-only DT key per host (files 600); revoke a
   host with `python3 -m vulnflow agent-revoke <host>`. CI pipelines get the same kind of key
-  per repository in `data/ci/` (`ci-key`; `ci-revoke <name>`).
+  per repository in `data/ci/` (`ci-key`; `ci-revoke <name>`). DT's portfolio access control
+  (`dt-acl`) limits each such key to its own projects; the mappings are made with the admin
+  login on the host, never with a container's key (the permission to map can also mint keys).
 - **Enrichment leaks interest, not exposure.** The receiver sends only CVE IDs to FIRST
   (EPSS) and CIRCL (sightings); the KEV catalogs (CISA, and VulnCheck with a token) are
   downloaded whole. You can turn each one off with

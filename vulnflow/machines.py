@@ -30,9 +30,11 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from .bootstrap import DT_AGENT_TEAM_PREFIX, DT_CI_TEAM_PREFIX
 from .clients import DependencyTrack
 from .config import Inventory, Machine, Machines
 
@@ -110,6 +112,31 @@ def agent_root_config(
         "language_paths": [],
         "cpe_map": machines.cpe_map,
     }
+
+
+def acl_wanted(machines: Machines, ci_names: list[str]) -> dict[str, Callable[[str], bool]]:
+    """The projects each upload-only DT team may write once portfolio access control is on
+    (bootstrap.dt_acl_sync): an agent's host project, its code projects and, with the
+    containers scan, every container project, since one image's project is shared by the
+    hosts that run it (DT maps an auto-created project only to the team that created it);
+    a CI pipeline's team ci-<name> the project <name> (deploy/forgejo/sbom.yml names it
+    after the repository). Every version of a project name."""
+    want: dict[str, Callable[[str], bool]] = {}
+    for m in machines.hosts.values():
+        own = {project_name(m)} | {f"code:{c.name}" for c in machines.code.values() if c.host == m.name}
+        containers = "containers" in m.scans
+
+        def match(name: str, own: set[str] = own, containers: bool = containers) -> bool:
+            return name in own or (containers and name.startswith("container:"))
+
+        want[f"{DT_AGENT_TEAM_PREFIX}{m.name}"] = match
+    for name in ci_names:
+
+        def same(project: str, name: str = name) -> bool:
+            return project == name
+
+        want[f"{DT_CI_TEAM_PREFIX}{name}"] = same
+    return want
 
 
 def bundle_dir(out: Path, host: str) -> Path:

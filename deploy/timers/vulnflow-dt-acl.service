@@ -1,0 +1,16 @@
+# Dependency-Track portfolio access control: maps each agent's and CI pipeline's new projects
+# to its team (vulnflow dt-acl), so a key can only write its own projects; new container
+# projects reach every agent with the containers scan within the hour. Installed by
+# `./vulnflow.sh schedule install` (fills in @ROOT@ and @USER@); started by
+# vulnflow-dt-acl.timer. Uses DT_ADMIN_PASSWORD from .env, on the host only.
+[Unit]
+Description=vulnflow Dependency-Track access control
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+User=@USER@
+WorkingDirectory=@ROOT@
+ExecStart=@ROOT@/vulnflow.sh dt-acl
+NoNewPrivileges=yes
