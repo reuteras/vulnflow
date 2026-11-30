@@ -653,11 +653,13 @@ ts_env_values() {
       "DD_CSRF_TRUSTED_ORIGINS=https://$1:${DD_PORT:-8280},$dd" \
       "OPENCVE_URL=https://$1:${OPENCVE_TS_PORT:-8480}" \
       "OPENCVE_API_URL=${OPENCVE_API_URL:-http://localhost}" \
-      "MM_SITE_URL=https://$1:${MM_PORT:-8065}"
+      "MM_SITE_URL=https://$1:${MM_PORT:-8065}" \
+      "VULNFLOW_WEB_URL=https://$1"
   else
     printf '%s\n' "DT_PUBLIC_API_URL=http://localhost:${DT_API_PORT:-8180}" "DD_SITE_URL=$dd" \
       "DD_CSRF_TRUSTED_ORIGINS=$dd" "OPENCVE_URL=http://localhost" \
-      "MM_SITE_URL=http://localhost:${MM_PORT:-8065}"
+      "MM_SITE_URL=http://localhost:${MM_PORT:-8065}" \
+      "VULNFLOW_WEB_URL=http://localhost:${VULNFLOW_WEB_PORT:-8381}"
   fi
 }
 

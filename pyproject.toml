@@ -38,6 +38,11 @@ select = [
 [tool.ruff.lint.per-file-ignores]
 # asserts, dummy secrets and urlopen() against the local test server
 "tests/**" = ["S101", "S105", "S106", "S107", "S310"]
+"webapp/tests/**" = ["S101", "S105", "S106", "S107", "S310"]
+
+[tool.ruff.lint.isort]
+# webapp/vulnflow_web is its own package next to vulnflow
+known-first-party = ["vulnflow", "vulnflow_web"]
 
 [tool.mypy]
 files = ["vulnflow", "tests"]

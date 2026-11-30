@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}vulnflow{% endblock %}</title>
+<style>{{ css }}</style>
+</head>
+<body>
+<main>
+<header>
+  <h1>vulnflow</h1>
+  {% if user %}
+  <form method="post" action="/logout">
+    <span class="who">{{ user.name }}</span>
+    <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+    <button type="submit">Log out</button>
+  </form>
+  {% elif sso %}
+  <a class="btn" href="/login">Log in with Tailscale</a>
+  {% endif %}
+</header>
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

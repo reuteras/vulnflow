@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block content %}
+<p>Vulnerability management stack on this host.</p>
+{% if user %}<nav><a href="/config">Configuration (machines.toml)</a></nav>{% endif %}
+<ul>
+{% for c in cards %}
+<li><a href="{{ c.url }}"><strong>{{ c.name }}</strong><span class="url">{{ c.url }}</span><span>{{ c.description }}</span><span class="login">break-glass login: {{ c.login }} (password in .env)</span></a></li>
+{% else %}
+<li>No service URLs in .env.</li>
+{% endfor %}
+</ul>
+{% endblock %}

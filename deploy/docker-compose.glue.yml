@@ -36,10 +36,18 @@ services:
       - "127.0.0.1:${VULNFLOW_PORT:-8380}:${VULNFLOW_PORT:-8380}"
     # healthcheck: GET /healthz, defined in deploy/Dockerfile
 
+  # The start page with tsidp login and the config view (#140): its own image
+  # (deploy/web/Dockerfile, Flask + Authlib from webapp/uv.lock). Gets the URLs and user
+  # names it shows, its own two secrets (client secret at tsidp, session signing key) and
+  # the inventory; machines.toml read-only through docker-compose.glue-machines.yml.
   web:
     <<: *common
-    command: ["web", "--host", "0.0.0.0"]
-    volumes: []
+    build:
+      context: ..
+      dockerfile: deploy/web/Dockerfile
+    image: vulnflow-web:local
+    volumes:
+      - ../inventory:/app/inventory:ro
     environment:
       OPENCVE_URL: ${OPENCVE_URL:-http://localhost}
       OPENCVE_ADMIN_USER: ${OPENCVE_ADMIN_USER:-admin}
@@ -51,6 +59,11 @@ services:
       MM_SITE_URL: ${MM_SITE_URL:-}
       MM_ADMIN_USER: ${MM_ADMIN_USER:-admin}
       VULNFLOW_WEB_PORT: ${VULNFLOW_WEB_PORT:-8381}
+      VULNFLOW_WEB_URL: ${VULNFLOW_WEB_URL:-}
+      VULNFLOW_OIDC_ISSUER: ${VULNFLOW_OIDC_ISSUER:-}
+      VULNFLOW_WEB_OIDC_SECRET: ${VULNFLOW_WEB_OIDC_SECRET:-}
+      VULNFLOW_WEB_SESSION_KEY: ${VULNFLOW_WEB_SESSION_KEY:-}
+      VULNFLOW_INVENTORY: /app/inventory/inventory.toml
     ports:
       - "127.0.0.1:${VULNFLOW_WEB_PORT:-8381}:${VULNFLOW_WEB_PORT:-8381}"
     healthcheck:
