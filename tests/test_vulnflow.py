@@ -8681,3 +8681,67 @@ def test_dt_acl_cli(tmp_path, monkeypatch, capsys):
     del dt.teams["vulnflow"]
     dt.props[("access-management", "acl.enabled")] = "false"
     assert main(args) == 1  # dt-acl itself fails when access control stays off
+
+
+# ------------------------------------------------------------- people's roles (#143)
+ACCESS_TOML = """
+[access.dev]
+triager = ["group:vulnflow-dev", "alice@example.com"]
+viewer = ["autogroup:member"]
+admin = []
+
+[access.soc]
+members = ["group:soc"]
+
+[access.config-admin]
+members = ["bob@github"]
+"""
+
+
+def test_access_parses_roles_into_claims(tmp_path):
+    _inv, m = load_estate(tmp_path, MACHINES_TOML + ACCESS_TOML)
+    assert m.access == {
+        "vulnflow-dev-triager": ["alice@example.com", "group:vulnflow-dev"],
+        "vulnflow-dev-viewer": ["autogroup:member"],
+        "vulnflow-soc": ["group:soc"],
+        "vulnflow-config-admin": ["bob@github"],
+    }  # an empty role grants nothing
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        '[access.nope]\nviewer = ["group:x"]\n',  # not a team
+        '[access.dev]\nowner = ["group:x"]\n',  # not a role
+        '[access.soc]\nviewer = ["group:x"]\n',  # cross-team entries take members
+        '[access.dev]\nviewer = ["tag:server"]\n',  # tagged nodes can't log in
+        '[access.dev]\nviewer = "group:x"\n',  # not a list
+        '[access.dev]\nviewer = ["*"]\n',
+    ],
+)
+def test_access_is_strict(tmp_path, bad):
+    with pytest.raises(SystemExit):
+        load_estate(tmp_path, MACHINES_TOML + bad)
+
+
+def test_access_policy_grants_one_per_claim(tmp_path, capsys):
+    from vulnflow.__main__ import main
+    from vulnflow.access import policy_grants
+
+    _inv, m = load_estate(tmp_path, MACHINES_TOML + ACCESS_TOML)
+    grants = policy_grants(m.access)
+    assert [g["app"]["tailscale.com/cap/tsidp"][0]["extraClaims"]["groups"] for g in grants] == [
+        ["vulnflow-config-admin"],
+        ["vulnflow-dev-triager"],
+        ["vulnflow-dev-viewer"],
+        ["vulnflow-soc"],
+    ]
+    assert all(g["dst"] == ["tag:tsidp"] for g in grants)
+    assert all(g["app"]["tailscale.com/cap/tsidp"][0]["includeInUserInfo"] for g in grants)
+    inv_file = tmp_path / "inv.toml"
+    mf = tmp_path / "m.toml"
+    mf.write_text(MACHINES_TOML + ACCESS_TOML, encoding="utf-8")
+    assert main(["--inventory", str(inv_file), "--machines", str(mf), "access-policy"]) == 0
+    out = capsys.readouterr().out
+    body = json.loads("\n".join(line for line in out.splitlines() if not line.startswith("//")))
+    assert body == grants

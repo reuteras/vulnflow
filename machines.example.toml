@@ -178,3 +178,19 @@ path = "/srv/myapp"
 # justification = "CODE_NOT_PRESENT"
 # reason = "apache-airflow-providers-sqoop is not installed"
 # review_by = 2027-05-27
+
+# ---- People's roles (tsidp, the tailnet login as OIDC; #143) ------------------------
+# Who gets which role, by tailnet policy source: group:<name>, autogroup:member (or admin,
+# owner, it-admin, network-admin) or a user login. No tags: tagged nodes can't log in.
+# Each role becomes a value of tsidp's `groups` claim (vulnflow-<team>-<role>,
+# vulnflow-soc, vulnflow-config-admin). `python3 -m vulnflow access-policy` prints the
+# grants to add to the tailnet policy; vulnflow never edits the policy itself.
+#   [access.<team>]       an inventory team: viewer, triager, admin
+#   [access.soc]          members: read everything, every team
+#   [access.config-admin] members: edit the configuration (start page, #140)
+[access.dev]
+triager = ["group:vulnflow-dev"]
+viewer = ["autogroup:member"]
+
+[access.soc]
+members = ["group:soc"]

@@ -344,6 +344,58 @@ class Machines:
     # uploaded as one-component SBOMs `net:<name>` (vulnflow/devices.py)
     devices: dict[str, Device] = field(default_factory=dict)
     triage_rules: dict[str, TriageRule] = field(default_factory=dict)
+    # [access.*]: groups claim value (vulnflow-<team>-<role>, vulnflow-soc, ...) -> who
+    # gets it (tailnet policy sources); vulnflow/access.py turns it into grants for tsidp
+    access: dict[str, list[str]] = field(default_factory=dict)
+
+
+# ---- access (people's roles, through tsidp; #143) -----------------------------------------
+
+ACCESS_TEAM_ROLES = ("viewer", "triager", "admin")
+# cross-team entries: soc reads everything, config-admin edits the config (#140)
+ACCESS_GLOBAL = ("soc", "config-admin")
+# who may get a role: a tailnet group, an autogroup of people, or a user login. No tags:
+# tsidp refuses logins from tagged nodes, so a tag would grant nothing (or hide a mistake)
+_ACCESS_SOURCE_RE = re.compile(
+    r"^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)"
+    r"|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+)
+
+
+def access_claim(name: str, role: str = "") -> str:
+    """The groups claim value tsidp adds for an [access.*] entry."""
+    return f"vulnflow-{name}-{role}" if role else f"vulnflow-{name}"
+
+
+def _access(data: dict[str, Any], teams: dict[str, Team], path: str | Path) -> dict[str, list[str]]:
+    """Parse [access.<team>] (viewer/triager/admin) and [access.soc] /
+    [access.config-admin] (members). Strict: this decides who may log in to what."""
+    out: dict[str, list[str]] = {}
+    for name, entry in data.items():
+        where = f"[access.{name}] in {path}"
+        if name in ACCESS_GLOBAL:
+            keys: tuple[str, ...] = ("members",)
+        elif name in teams:
+            keys = ACCESS_TEAM_ROLES
+        else:
+            raise SystemExit(
+                f"{where}: not a team in the inventory ({sorted(teams)}) nor one of {ACCESS_GLOBAL}"
+            )
+        if not isinstance(entry, dict) or set(entry) - set(keys):
+            raise SystemExit(f"{where}: takes only {list(keys)}")
+        for key, sources in entry.items():
+            if not isinstance(sources, list) or not all(isinstance(x, str) for x in sources):
+                raise SystemExit(f"{where}: {key} must be a list of strings")
+            bad = [x for x in sources if not _ACCESS_SOURCE_RE.match(x)]
+            if bad:
+                raise SystemExit(
+                    f"{where}: {key}: {bad} are not group:<name>, autogroup:member (or admin, "
+                    "owner, it-admin, network-admin) or a user login (no tags)"
+                )
+            if sources:
+                claim = access_claim(name, "" if key == "members" else key)
+                out[claim] = sorted(set(sources))
+    return out
 
 
 # ---- devices (docs/sboms.md "From a device list") -----------------------------------------
@@ -569,6 +621,7 @@ def _load_machines(path: str | Path, teams: dict[str, Team]) -> Machines:
         "news",
         "chat",
         "triage",
+        "access",
     }
     unknown = sorted(set(data) - sections)
     if unknown:
@@ -690,6 +743,7 @@ def _load_machines(path: str | Path, teams: dict[str, Team]) -> Machines:
     news_feeds, news_teams = _news(data.get("news") or {}, teams, path)
     chat_channels = _chat_channels(data.get("chat") or {}, path)
     triage_rules = _triage_rules(data.get("triage") or {}, teams, path)
+    access = _access(data.get("access") or {}, teams, path)
     return Machines(
         hosts=hosts,
         groups=groups,
@@ -702,6 +756,7 @@ def _load_machines(path: str | Path, teams: dict[str, Team]) -> Machines:
         news_teams=news_teams,
         chat_channels=chat_channels,
         triage_rules=triage_rules,
+        access=access,
     )
 
 
