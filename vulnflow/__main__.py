@@ -655,7 +655,11 @@ def _env_set(env_file: str) -> int:
                 print(f"  error expected KEY=VALUE, got {k!r}", file=sys.stderr)
                 return 2
             values[k.strip()] = v
-    set_env_values(env_file, values)
+    try:
+        set_env_values(env_file, values)
+    except ValueError as e:
+        print(f"  error {e}", file=sys.stderr)
+        return 2
     return 0
 
 

@@ -1427,6 +1427,52 @@ def test_set_env_values_keeps_layout(tmp_path):
         set_env_values(p, {"X": "a\nEVIL=1"})
 
 
+@pytest.mark.parametrize(
+    "val",
+    ["a\rb", "x$(id)", "x`id`", "a;id", "a b", "a'b", 'a"b', "a|b", "a&b", "a\\b", "~x", "a:~x"],
+)
+def test_set_env_values_refuses_shell_syntax(tmp_path, val):
+    from vulnflow.bootstrap import set_env_values
+
+    p = tmp_path / ".env"
+    p.write_text("A=1\n")
+    with pytest.raises(ValueError) as e:
+        set_env_values(p, {"DT_API_KEY": val})
+    assert val not in str(e.value)  # a refused value may be a secret: never echoed
+    assert p.read_text() == "A=1\n"
+
+
+def test_set_env_values_takes_real_values(tmp_path):
+    import secrets as _secrets
+
+    from vulnflow.bootstrap import set_env_values
+
+    vals = {
+        "DT_API_KEY": "odt_" + _secrets.token_urlsafe(24),
+        "DD_API_KEY": _secrets.token_hex(20),
+        "VULNFLOW_CHAT_WEBHOOK": "http://mattermost:8065/hooks/" + _secrets.token_hex(13),
+        "DD_CSRF_TRUSTED_ORIGINS": "https://h.ts.net,https://h.ts.net:8443",
+        "AIRFLOW_KEY": "aB-_" + _secrets.token_hex(4) + "=",
+        "EMPTY": "",
+    }
+    p = tmp_path / ".env"
+    set_env_values(p, vals)
+    assert p.read_text().splitlines() == [f"{k}={v}" for k, v in vals.items()]
+
+
+def test_env_set_cli_refuses_without_echo(tmp_path, monkeypatch, capsys):
+    import io
+
+    from vulnflow.__main__ import main
+
+    p = tmp_path / ".env"
+    p.write_text("A=1\n")
+    monkeypatch.setattr("sys.stdin", io.StringIO("DT_API_KEY=k$(id)\n"))
+    assert main(["--env-file", str(p), "env-set"]) == 2
+    assert "$(id)" not in capsys.readouterr().err
+    assert p.read_text() == "A=1\n"
+
+
 def test_sync_env_adds_new_keys_in_place_and_keeps_values(tmp_path, capsys):
     from vulnflow.__main__ import main
     from vulnflow.bootstrap import sync_env

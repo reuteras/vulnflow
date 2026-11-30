@@ -675,15 +675,27 @@ def _mm_channel_hook(http: Http, team_id: str, channel: str, hook_base: str) -> 
 
 
 _KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+# vulnflow.sh `source`s .env, so a value is shell code: only characters that bash takes
+# literally in an unquoted assignment (no quotes, $, backticks, ;, &, |, <>, (), spaces,
+# backslash, CR/LF, and no ~, which expands after = or :). Keys, tokens (hex,
+# token_urlsafe, Fernet), URLs and comma lists fit it.
+_VALUE_RE = re.compile(r"^[A-Za-z0-9._:/?#@!%+=,-]*$")
 
 
 def set_env_values(path: str | Path, values: dict[str, str]) -> None:
     """Replace KEY=... lines in a .env file (appending missing keys), keeping
-    comments and order. The file is (re)written with mode 600."""
+    comments and order. The file is (re)written with mode 600. Values must match
+    _VALUE_RE (they come from service APIs too, and bash executes .env); a refused value
+    is not echoed, it may be a secret."""
     p = Path(path)
     for key, val in values.items():
-        if not _KEY_RE.match(key) or "\n" in val:
-            raise ValueError(f"refusing to write {key!r} to {p}")
+        if not _KEY_RE.match(key):
+            raise ValueError(f"refusing to write {key!r} to {p}: not a KEY name")
+        if not _VALUE_RE.fullmatch(val):
+            raise ValueError(
+                f"refusing to write {key} to {p}: the value has characters outside"
+                " A-Z a-z 0-9 . _ : / ? # @ ! % + = , -"
+            )
     lines = p.read_text(encoding="utf-8").splitlines() if p.exists() else []
     todo = dict(values)
     out: list[str] = []
