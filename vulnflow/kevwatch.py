@@ -43,6 +43,7 @@ from typing import Any
 
 from .config import Inventory
 from .intel import CISA, VULNCHECK
+from .textsafe import plain
 
 log = logging.getLogger(__name__)
 STATE_FILE = "kev-seen.json"
@@ -167,7 +168,8 @@ def match(inv: Inventory, entries: list[dict[str, Any]], findings: Iterable[Find
 
 def _head(h: KevHit) -> str:
     extra = ", ransomware use" if h.ransomware else ""
-    return f"{h.cve} {h.vendor} {h.product}: {h.name} ({h.source} KEV, added {h.date_added}{extra})"
+    what = plain(f"{h.vendor} {h.product}: {h.name}")
+    return f"{h.cve} {what} ({h.source} KEV, added {h.date_added}{extra})"
 
 
 def format_team(hits: list[KevHit], inv: Inventory, opencve_url: str = "") -> str | None:

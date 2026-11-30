@@ -8355,3 +8355,37 @@ def test_receiver_handler_has_a_socket_timeout():
     from vulnflow.receiver import make_handler
 
     assert make_handler(object(), secrets.token_hex(16)).timeout == 30  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------- outside text in chat and mail
+EVIL_TITLE = (
+    "Bug @channel @all <!here> see [docs](https://evil.example/x) ![i](https://e.example/p)\nfake line"
+)
+
+
+def test_plain_breaks_mentions_links_and_lines():
+    from vulnflow.textsafe import ZWSP, plain
+
+    t = plain(EVIL_TITLE)
+    assert "@channel" not in t and "@all" not in t and "<!here>" not in t
+    assert "](" not in t and "\n" not in t
+    assert t.replace(ZWSP, "") == " ".join(EVIL_TITLE.split())  # still reads the same
+
+
+def test_outside_titles_cannot_ping_or_link_in_chat_and_mail():
+    from vulnflow import kevwatch
+    from vulnflow.receiver import Alert, alert_line
+    from vulnflow.report import Section, Table, _alert_what, render_html
+
+    a = Alert(
+        "2026-11-30T00:00:00Z", "org", "proj", "dev", "CVE-2026-1", 9.8, ["created"], 1, "P1",
+        ["kev"], True, 0.5, 0.9, {}, "", [], title=EVIL_TITLE, products=["acme:@all"],
+    )  # fmt: skip
+    line = alert_line(a, "https://opencve.example")
+    assert "@channel" not in line and "@all" not in line and "](" not in line
+    assert line.endswith("https://opencve.example/cve/CVE-2026-1")  # our own link is kept
+    h = kevwatch.KevHit("CVE-2026-1", "Acme", "@here", EVIL_TITLE, "2026-11-01", False, "CISA")
+    assert "@here" not in kevwatch._head(h) and "](" not in kevwatch._head(h)
+    what = _alert_what({"title": EVIL_TITLE})
+    page = render_html("daily", [Section("Alerts", [Table(["What"], [[what]])])])
+    assert "evil.example" in page and 'href="https://evil.example' not in page

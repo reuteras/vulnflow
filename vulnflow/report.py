@@ -62,6 +62,7 @@ from .patches import open_findings
 from .ranking import VectorCache, rank_finding
 from .receiver import NOTIFY_LABELS
 from .rules import RULE_TAG
+from .textsafe import plain
 from .upstreams import Status
 
 RULE_RE = re.compile(re.escape(RULE_TAG) + r"([A-Za-z0-9][A-Za-z0-9._-]*)")
@@ -202,7 +203,7 @@ def _alert_what(a: dict[str, Any]) -> str:
         first = " ".join(str(a.get("description") or "").split()).split(". ")[0]
         title = first if len(first) <= 100 else first[:97].rstrip() + "..."
     products = [str(p) for p in a.get("products") or []]
-    return title + (f" ({', '.join(products)})" if products else "")
+    return plain(title + (f" ({', '.join(products)})" if products else ""))
 
 
 def kev_section(lines: Iterable[str], since: str) -> tuple[Section, str]:
@@ -228,7 +229,7 @@ def kev_section(lines: Iterable[str], since: str) -> tuple[Section, str]:
         follows = [str(t) for t in e.get("follows") or []]
         where = [f"findings in {t}" for t in sorted(findings)] + [f"{t} follows" for t in follows]
         matched = matched or bool(where)
-        name = f"{e.get('vendor', '')} {e.get('product', '')}: {e.get('name', '')}"
+        name = plain(f"{e.get('vendor', '')} {e.get('product', '')}: {e.get('name', '')}")
         rows.append(
             [
                 str(e.get("date_added", ""))[:10],
@@ -723,7 +724,8 @@ def render_html(
     kind: str, sections: list[Section], now: datetime | None = None, heading: str = ""
 ) -> str:
     """The same report as HTML for mail clients: inline styles only (many clients drop
-    <style>), no images, and links only to your own DefectDojo and Dependency-Track."""
+    <style>), no images, and links only where vulnflow wrote them: outside text (CVE
+    titles, KEV names, feed items) goes through textsafe.plain, which breaks link syntax."""
     now = now or datetime.now(UTC)
     title = heading or _title(kind, now)
     out = [
