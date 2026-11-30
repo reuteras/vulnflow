@@ -37,7 +37,7 @@ from authlib.integrations.base_client.errors import OAuthError
 from authlib.integrations.flask_client import OAuth
 from flask import Flask, abort, redirect, render_template, request, session, url_for
 
-from vulnflow_web import forms_access, forms_triage, store
+from vulnflow_web import forms_access, forms_machines, forms_triage, store
 
 CLIENT_ID = "vulnflow-web"
 CLAIM_PREFIX = "vulnflow-"
@@ -289,6 +289,40 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
             ), 400
         new, what = forms_triage.apply(text, form, team_names())
         return preview(new, what)
+
+    @app.get("/config/machines")
+    def machines_form() -> Any:
+        need_role(admin=True)
+        text = machines.read_text(encoding="utf-8")
+        return render_template(
+            "machines.html",
+            groups=forms_machines.groups(text),
+            group_names=[g["name"] for g in forms_machines.groups(text)],
+            hosts=forms_machines.hosts(text),
+            **forms_machines.choices(team_names()),
+        )
+
+    @app.post("/config/machines/preview")
+    def machines_preview() -> Any:
+        need_role(admin=True)
+        text = machines.read_text(encoding="utf-8")
+        form: dict[str, Any] = request.form.to_dict()
+        form["scans"] = request.form.getlist("scans")
+        kind = form.get("form")
+        names = {g["name"] for g in forms_machines.groups(text)} | {
+            h["name"] for h in forms_machines.hosts(text)
+        }
+        if form.get("new") and str(form.get("name", "")).strip() in names:
+            return render_template(
+                "message.html", error="That name exists already; edit it instead."
+            ), 400
+        if kind == "group":
+            new, what = forms_machines.apply_group(text, form)
+        elif kind == "host":
+            new, what = forms_machines.apply_host(text, form)
+        else:
+            abort(400)
+        return preview(new, what, {"effects": "agents"})
 
     @app.post("/config/save")
     def save() -> Any:

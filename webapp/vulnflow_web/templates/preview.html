@@ -16,6 +16,12 @@
 (tailnet-policy repository; vulnflow never edits the policy):</p>
 <pre>{{ grants }}</pre>
 {% endif %}
+{% if effects is defined and effects == "agents" %}
+<p>Agent settings (team, kind, scans, containers, language paths, version) reach the hosts only
+after <code>python3 -m vulnflow agent-bundle --all</code> on the server and an agent deploy
+(Ansible, or install-linux.sh / install-macos.sh); asset context (exposure, criticality, ...)
+counts from the next dt2dojo round.</p>
+{% endif %}
 <form method="post" action="/config/save">
   <input type="hidden" name="csrf" value="{{ csrf_token() }}">
   <input type="hidden" name="new" value="{{ new }}">
