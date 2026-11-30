@@ -8485,3 +8485,69 @@ def test_glue_compose_uses_the_slices_not_the_whole_env():
     assert "env_file: ../data/glue/receiver.env" in text
     assert "env_file: ../data/glue/dt2dojo.env" in text
     assert "vulnflow glue-env" in (ROOT / "vulnflow.sh").read_text(encoding="utf-8")
+
+
+# ------------------------------------------------------------- second review: small fixes
+def test_opencve_paths_keep_payload_values_in_one_segment():
+    from vulnflow.clients import OpenCVE
+
+    t = FakeTransport({"GET ": {"tracker": None}, "PATCH ": {}})
+    oc = OpenCVE("http://o", secrets.token_hex(8), "org", transport=t)
+    oc.get_tracker("dev/../../admin", "CVE-2026-1/../x")
+    oc.set_status("dev", "CVE-2026-1?x=1", "to_evaluate")
+    urls = [c[1] for c in t.calls]
+    assert urls[0].endswith("/projects/dev%2F..%2F..%2Fadmin/cves/CVE-2026-1%2F..%2Fx")
+    assert urls[1].endswith("/projects/dev/cves/CVE-2026-1%3Fx%3D1")
+
+
+def test_receiver_rejects_a_bad_content_length():
+    import http.client
+    import queue
+    from http.server import ThreadingHTTPServer
+    from types import SimpleNamespace
+
+    from vulnflow.receiver import make_handler
+
+    token = secrets.token_hex(16)
+    pipe = SimpleNamespace(q=queue.Queue())
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(pipe, token))  # type: ignore[arg-type]
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", srv.server_address[1], timeout=5)
+        c.putrequest("POST", "/opencve")
+        c.putheader("X-Vulnflow-Token", token)
+        c.putheader("Content-Length", "abc")
+        c.endheaders()
+        assert c.getresponse().status == 400
+        assert pipe.q.empty()
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_plain_drops_terminal_and_bidi_controls():
+    from vulnflow.textsafe import plain
+
+    t = plain("evil\x1b]0;owned\x07 \x1b[2J title‮gnp.exe\x9b31m\tok")
+    assert "\x1b" not in t and "\x07" not in t and "\x9b" not in t and "‮" not in t
+    assert t == "evil]0;owned [2J titlegnp.exe31m ok"
+
+
+def test_env_writes_are_atomic(tmp_path, monkeypatch):
+    from vulnflow import bootstrap
+
+    p = tmp_path / ".env"
+    p.write_text("A=1\n")
+    p.chmod(0o600)
+
+    def boom(*a, **kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(bootstrap.os, "fsync", boom)
+    with pytest.raises(OSError):
+        bootstrap.set_env_values(p, {"B": "2"})
+    assert p.read_text() == "A=1\n"  # untouched, not truncated
+    assert [f.name for f in tmp_path.iterdir()] == [".env"]  # no temp file left
+    monkeypatch.undo()
+    bootstrap.set_env_values(p, {"B": "2"})
+    assert p.read_text() == "A=1\nB=2\n" and p.stat().st_mode & 0o777 == 0o600

@@ -537,7 +537,10 @@ def make_handler(pipeline: Pipeline, token: str) -> type[BaseHTTPRequestHandler]
             given = self.headers.get("X-Vulnflow-Token", "")
             if not hmac.compare_digest(given.encode(), token.encode()):
                 return self._reply(401, {"error": "bad token"})
-            length = int(self.headers.get("Content-Length") or 0)
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
             if length <= 0 or length > MAX_BODY:
                 return self._reply(413 if length > MAX_BODY else 400, {"error": "bad length"})
             try:

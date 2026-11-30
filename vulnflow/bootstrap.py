@@ -74,6 +74,7 @@ An incoming webhook takes the Slack-style {"text": ...} the receiver posts, at
 from __future__ import annotations
 
 import logging
+import os
 import re
 import secrets
 import time
@@ -707,9 +708,24 @@ def set_env_values(path: str | Path, values: dict[str, str]) -> None:
             out.append(line)
     for key, val in todo.items():
         out.append(f"{key}={val}")
-    p.touch(mode=0o600, exist_ok=True)
-    p.chmod(0o600)
-    p.write_text("\n".join(out) + "\n", encoding="utf-8")
+    write_private(p, "\n".join(out) + "\n")
+
+
+def write_private(p: Path, text: str) -> None:
+    """Replace p with text, mode 600, atomically: a crash or a full disk leaves the old file
+    (.env holds every secret), never a truncated one."""
+    tmp = p.with_name(f".{p.name}.tmp-{os.getpid()}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, p)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 # keys vulnflow writes itself, one per [chat.<name>] channel (mm-bootstrap): not "unknown"
@@ -760,7 +776,5 @@ def sync_env(
         prev = key
     unknown = sorted(k for k in have - set(ex_keys) if not k.startswith(GENERATED_ENV_PREFIXES))
     if added and not dry_run:
-        p.touch(mode=0o600, exist_ok=True)
-        p.chmod(0o600)
-        p.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        write_private(p, "\n".join(lines) + "\n")
     return added, unknown
