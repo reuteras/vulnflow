@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}vulnflow: {{ name }}{% endblock %}
+{% block content %}
+<nav><a href="/config/history">Back to the history</a></nav>
+<h2>{{ name }}</h2>
+{% if diff %}
+<p>Restoring this version would change the current file like this:</p>
+<pre>{{ diff }}</pre>
+{% if user.config_admin %}
+<form method="post" action="/config/save">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="new" value="{{ old }}">
+  <input type="hidden" name="base" value="{{ base }}">
+  <input type="hidden" name="what" value="restore {{ name }}">
+  <button type="submit">Restore this version</button>
+</form>
+{% endif %}
+{% else %}<p>Same as the current file.</p>{% endif %}
+{% endblock %}

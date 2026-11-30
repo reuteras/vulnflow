@@ -18,8 +18,9 @@ Settings (environment, from the compose file; never the whole .env):
   VULNFLOW_OIDC_ISSUER       tsidp, https://idp.<tailnet>.ts.net
   VULNFLOW_WEB_OIDC_SECRET   this app's client secret at tsidp (client id vulnflow-web)
   VULNFLOW_WEB_SESSION_KEY   the session cookie's signing key
-  VULNFLOW_MACHINES          machines.toml (mounted read-only)
+  VULNFLOW_MACHINES          machines.toml (writable: config-admins edit it, phase 2)
   VULNFLOW_INVENTORY         inventory.toml (mounted read-only)
+  VULNFLOW_CONFIG_HISTORY    earlier versions and the audit log (store.py)
 Without the OIDC settings the page shows only the service links, as before.
 """
 
@@ -36,6 +37,8 @@ from authlib.integrations.base_client.errors import OAuthError
 from authlib.integrations.flask_client import OAuth
 from flask import Flask, abort, redirect, render_template, request, session, url_for
 
+from vulnflow_web import forms_access, store
+
 CLIENT_ID = "vulnflow-web"
 CLAIM_PREFIX = "vulnflow-"
 CONFIG_ADMIN = "vulnflow-config-admin"
@@ -51,6 +54,10 @@ pre { background: var(--card); border: 1px solid var(--line); border-radius: 8px
   padding: 1rem; overflow-x: auto; font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; }
 .ok { color: #1f8a4c; } .err { color: #c53030; white-space: pre-wrap; }
 dl { display: grid; grid-template-columns: max-content auto; gap: .2rem 1rem; }
+fieldset { border: 1px solid var(--line); border-radius: 8px; margin: 0 0 1rem; padding: .5rem 1rem; }
+label { display: inline-block; margin: .3rem 1rem .3rem 0; font-size: 13px; color: var(--muted); }
+textarea { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
+form button { font: inherit; padding: .3rem .8rem; }
 """
 
 
@@ -106,6 +113,23 @@ def read_config(machines: Path, inventory: Path) -> dict[str, Any]:
     return out
 
 
+def access_grants(text: str, inventory: Path) -> str:
+    """The tailnet policy grants the [access.*] in `text` needs (vulnflow access-policy)."""
+    import tempfile
+
+    from vulnflow.access import policy_snippet
+    from vulnflow.config import load_inventory, load_machines
+
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d) / "machines.toml"
+        f.write_text(text, encoding="utf-8")
+        try:
+            m = load_machines(f, load_inventory(inventory).teams)
+        except SystemExit:
+            return ""
+    return policy_snippet(m.access)
+
+
 def create_app(env: dict[str, str] | None = None) -> Flask:
     env = dict(os.environ if env is None else env)
     app = Flask(__name__)
@@ -125,6 +149,7 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
     )
     machines = Path(env.get("VULNFLOW_MACHINES", "/app/machines.toml"))
     inventory = Path(env.get("VULNFLOW_INVENTORY", "/app/inventory/inventory.toml"))
+    history_dir = Path(env.get("VULNFLOW_CONFIG_HISTORY", "/app/history"))
     oauth = OAuth(app)
     if sso:
         oauth.register(
@@ -204,6 +229,76 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
             "config_admin": CONFIG_ADMIN in groups,
         }
         return redirect(url_for("index"))
+
+    def need_role(admin: bool = False) -> dict[str, Any]:
+        u = user()
+        if u is None:
+            abort(redirect(url_for("login")) if sso else 404)
+        if admin and not u.get("config_admin"):
+            abort(403, "editing needs the vulnflow-config-admin role")
+        return u
+
+    def team_names() -> list[str]:
+        from vulnflow.config import load_inventory
+
+        return sorted(load_inventory(inventory).teams)
+
+    def preview(new: str, what: str, extra: dict[str, Any] | None = None) -> Any:
+        current = machines.read_text(encoding="utf-8")
+        return render_template(
+            "preview.html",
+            what=what,
+            diff=store.diff(current, new),
+            error=store.check(new, inventory),
+            new=new,
+            base=store.sha(current),
+            **(extra or {}),
+        )
+
+    @app.get("/config/access")
+    def access_form() -> Any:
+        need_role(admin=True)
+        text = machines.read_text(encoding="utf-8")
+        return render_template("access.html", entries=forms_access.entries(text, team_names()))
+
+    @app.post("/config/access/preview")
+    def access_preview() -> Any:
+        need_role(admin=True)
+        text = machines.read_text(encoding="utf-8")
+        new = forms_access.apply(text, team_names(), request.form.to_dict())
+        return preview(new, "[access.*]", {"grants": access_grants(new, inventory)})
+
+    @app.post("/config/save")
+    def save() -> Any:
+        u = need_role(admin=True)
+        new, base, what = (request.form.get(k, "") for k in ("new", "base", "what"))
+        error = store.check(new, inventory)
+        if error:
+            return render_template("message.html", error=f"Not saved: {error}"), 400
+        try:
+            kept = store.save(machines, history_dir, new, base, u["name"], what[:80])
+        except store.Conflict as e:
+            return render_template("message.html", error=str(e)), 409
+        return render_template("message.html", saved=what, kept=kept)
+
+    @app.get("/config/history")
+    def history() -> Any:
+        need_role()
+        return render_template(
+            "history.html", versions=store.history(history_dir), audit=store.audit(history_dir)
+        )
+
+    @app.get("/config/history/<name>")
+    def history_version(name: str) -> Any:
+        need_role()
+        try:
+            old = store.load_version(history_dir, name)
+        except (FileNotFoundError, OSError):
+            abort(404)
+        current = machines.read_text(encoding="utf-8")
+        return render_template(
+            "version.html", name=name, diff=store.diff(current, old), base=store.sha(current), old=old
+        )
 
     @app.post("/logout")
     def logout() -> Any:

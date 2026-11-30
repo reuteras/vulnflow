@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}vulnflow: configuration{% endblock %}
+{% block content %}
+{% if error %}<p class="err">{{ error }}</p>{% endif %}
+{% if saved %}<p class="ok">Saved {{ saved }}. The previous version is kept as {{ kept }}.</p>
+<p>dt2dojo reads the file at its next round; the receiver reads [chat.*] and [subscriptions.*] at start.</p>{% endif %}
+<nav><a href="/config">Back to the configuration</a></nav>
+{% endblock %}

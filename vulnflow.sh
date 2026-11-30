@@ -553,7 +553,10 @@ glue_compose() {
   local machines="${VULNFLOW_MACHINES:-machines.toml}"
   if [[ -f "$machines" ]]; then
     VULNFLOW_MACHINES_HOST="$(cd "$(dirname "$machines")" && pwd)/$(basename "$machines")"
-    export VULNFLOW_MACHINES_HOST
+    # the start page edits it as this user and keeps earlier versions here (#140)
+    VULNFLOW_UID="$(id -u)" VULNFLOW_GID="$(id -g)"
+    mkdir -p data/config-history && chmod 700 data/config-history
+    export VULNFLOW_MACHINES_HOST VULNFLOW_UID VULNFLOW_GID
     files+=(-f deploy/docker-compose.glue-machines.yml)
   fi
   # the device list (device-sboms, net:<name> projects) into dt2dojo, read-only, if it exists
