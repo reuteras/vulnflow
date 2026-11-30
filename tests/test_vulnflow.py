@@ -8907,17 +8907,28 @@ def test_opencve_sso_settings_block(tmp_path):
     conf.mkdir(parents=True)
     (conf / ".env").write_text("OPENCVE_X=1\nVULNFLOW_OIDC_CLIENT_SECRET=old-wrong-name\n")
     (conf / "settings.py").write_text("from opencve.conf.base import *\n")
+    # upstream's nginx template (v3.1.0 docker/conf/opencve.conf.template.example)
+    nginx = tmp_path / "upstream" / "opencve" / "docker" / "conf" / "opencve.conf.template"
+    nginx.parent.mkdir(parents=True)
+    nginx.write_text(
+        "server {\n    location / {\n        proxy_pass         http://webserver:8000;\n"
+        "        proxy_set_header   Host $host;\n"
+        "        proxy_set_header   X-Forwarded-Host $server_name;\n    }\n}\n"
+    )
     secret = secrets.token_hex(32)
     script = f"""
 set -euo pipefail
 UP={tmp_path}/upstream OPENCVE_SETTINGS_CHANGED=0
 warn() {{ echo "warn: $*" >&2; }}; log() {{ :; }}
 eval "$(sed -n '/^set_kv() {{/,/^}}/p' {ROOT}/vulnflow.sh)"
+eval "$(sed -n '/^OPENCVE_NGINX_CHANGED=0/,/^}}/p' {ROOT}/vulnflow.sh)"
 eval "$(sed -n '/^OPENCVE_SSO=0/,/^# Resolve the tailnet name/p' {ROOT}/vulnflow.sh)"
 export VULNFLOW_OIDC_ISSUER=https://idp.example.ts.net OPENCVE_OIDC_SECRET={secret} OPENCVE_ORG=vulnflow
 export OPENCVE_URL=https://h.example.ts.net:8480
-opencve_set_origins h.example.ts.net; echo "changed=$OPENCVE_SETTINGS_CHANGED"
-OPENCVE_SETTINGS_CHANGED=0; opencve_set_origins h.example.ts.net; echo "again=$OPENCVE_SETTINGS_CHANGED"
+opencve_set_origins h.example.ts.net
+echo "changed=$OPENCVE_SETTINGS_CHANGED nginx=$OPENCVE_NGINX_CHANGED"
+OPENCVE_SETTINGS_CHANGED=0 OPENCVE_NGINX_CHANGED=0; opencve_set_origins h.example.ts.net
+echo "again=$OPENCVE_SETTINGS_CHANGED nginx=$OPENCVE_NGINX_CHANGED"
 cp "$UP/opencve/web/opencve/conf/settings.py" "$UP/settings.with-sso"
 OPENCVE_OIDC_SECRET=bad opencve_set_origins h.example.ts.net 2>&1 | grep -c "not set"
 """
@@ -8925,7 +8936,10 @@ OPENCVE_OIDC_SECRET=bad opencve_set_origins h.example.ts.net 2>&1 | grep -c "not
         [bash, "-c", script], capture_output=True, text=True, check=True
     )
     out = r.stdout.split()
-    assert out == ["changed=1", "again=0", "1"]
+    assert out == ["changed=1", "nginx=1", "again=0", "nginx=0", "1"]
+    # the Host header keeps its port, so allauth's callback is https://h...:8480/... (#143)
+    assert "proxy_set_header   Host $http_host;" in nginx.read_text()
+    assert "X-Forwarded-Host $server_name" in nginx.read_text()  # the rest unchanged
     # a bad value fails closed: the SSO settings go, the rest of the block stays
     assert "SOCIALACCOUNT" not in (conf / "settings.py").read_text()
     assert "WEB_BASE_URL" in (conf / "settings.py").read_text()
@@ -8938,6 +8952,7 @@ OPENCVE_OIDC_SECRET=bad opencve_set_origins h.example.ts.net 2>&1 | grep -c "not
     assert "VULNFLOW_OIDC_CLIENT_SECRET" not in cenv  # the old name is removed
     assert (conf / ".env").stat().st_mode & 0o777 == 0o600
     assert 'env.str("OIDC_CLIENT_SECRET", default="")' in settings_py
+    assert 'ACCOUNT_DEFAULT_HTTP_PROTOCOL = "https"' in settings_py
     assert (
         "ENABLE_REGISTER = False" in settings_py
         and "SOCIALACCOUNT_EMAIL_AUTHENTICATION = False" in settings_py

@@ -212,6 +212,9 @@ Things that keep CI and the hooks in agreement. Don't undo them without a reason
   secret goes to OpenCVE's `conf/.env`, never to `settings.py`. Invalid values fail closed
   (no SSO settings). When bumping `OPENCVE_REF`, check the allauth version, the adapter
   hooks it overrides, `Membership` roles, and the callback path (`settings/oidc/<id>/...`).
+  allauth builds the callback from the request: `ACCOUNT_DEFAULT_HTTP_PROTOCOL = "https"` in
+  the block, and `opencve_nginx_host` patches upstream's nginx template to `Host $http_host`
+  (its `$host` drops the port); check both still hold after a bump.
 - `opencve-prepare` also patches upstream's `web/Dockerfile` to upgrade Django to the latest
   5.2 LTS patch release after the requirements install (`opencve_pin_django`; v3.1.0 pins
   5.2.11). It skips itself once upstream pins that version or newer. Bump

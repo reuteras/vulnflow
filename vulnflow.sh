@@ -238,6 +238,24 @@ opencve_compose() { (cd "$UP/opencve/docker" && docker compose "$@"); }
 # resolver), so after a compose up that recreated the webserver (new address) it answers 502
 # until it restarts. Take the webserver's container id before the up, call this after.
 opencve_webserver_id() { opencve_compose ps -q webserver 2>/dev/null || true; }
+# Upstream's nginx template forwards `Host $host`, which drops the port, so behind tailscale
+# serve Django saw vulnflow.<tailnet>.ts.net instead of ...:8480 and allauth's OIDC callback
+# URL didn't match the one registered at tsidp ("redirect_uri mismatch", 2026-11-30).
+# `$http_host` is the browser's Host header as tailscale serve passes it on, port included.
+# The template is rendered only when nginx starts: OPENCVE_NGINX_CHANGED restarts it.
+OPENCVE_NGINX_CHANGED=0
+opencve_nginx_host() {
+  local t="$UP/opencve/docker/conf/opencve.conf.template"
+  [[ -f "$t" ]] || return 0
+  # shellcheck disable=SC2016 # nginx variables, meant literally
+  grep -qE '^[[:space:]]*proxy_set_header[[:space:]]+Host \$host;' "$t" || return 0
+  # shellcheck disable=SC2016
+  sed -i.bak -E 's/^([[:space:]]*proxy_set_header[[:space:]]+Host )\$host;/\1$http_host;/' "$t" \
+    && rm -f "$t.bak"
+  OPENCVE_NGINX_CHANGED=1
+  log "OpenCVE: nginx forwards the Host header with its port (\$http_host)"
+}
+
 opencve_fix_nginx() { # webserver container id from before the compose up
   [[ -n "$(opencve_compose ps -q nginx 2>/dev/null)" ]] || return 0
   [[ "$(opencve_webserver_id)" != "$1" ]] || return 0
@@ -710,8 +728,11 @@ opencve_sso_env() {
 }
 
 opencve_sso_settings() {
-  local issuer="${VULNFLOW_OIDC_ISSUER:-}" org="${OPENCVE_ORG:-}"
+  local issuer="${VULNFLOW_OIDC_ISSUER:-}" org="${OPENCVE_ORG:-}" url="${1:-}"
   ((OPENCVE_SSO)) || return 0
+  # allauth builds the callback URL with this scheme (base.py says http; Django itself sees
+  # plain HTTP behind tailscale serve and nginx)
+  if [[ "$url" == https://* ]]; then printf '\n%s' 'ACCOUNT_DEFAULT_HTTP_PROTOCOL = "https"'; fi
   printf '\n%s' \
     "# single sign-on through tsidp (#143); stacks/opencve/vulnflow_sso.py" \
     "INSTALLED_APPS = [*INSTALLED_APPS, \"allauth.socialaccount.providers.openid_connect\"]" \
@@ -754,8 +775,9 @@ opencve_set_origins() { # tailnet name, or empty for no trusted origin
   if [[ -n "$1" ]]; then
     new+=$'\n'"CSRF_TRUSTED_ORIGINS = [\"https://$1:${OPENCVE_TS_PORT:-8480}\"]"
   fi
+  opencve_nginx_host
   opencve_sso_env
-  new+="$(opencve_sso_settings)"
+  new+="$(opencve_sso_settings "$url")"
   new+=$'\n'"# END vulnflow"
   [[ "$new" == "$before" ]] && return 0
   printf '%s\n' "$new" >"$f"
@@ -889,6 +911,7 @@ cmd_up() {
   # settings.py is a bind mount: a running webserver only sees a change after a restart
   if ((OPENCVE_SETTINGS_CHANGED)); then opencve_compose restart webserver; fi
   opencve_fix_nginx "$web0"
+  if ((OPENCVE_NGINX_CHANGED)); then opencve_compose restart nginx; fi
   if chat_installed; then
     log "Mattermost"
     chat_compose up -d
