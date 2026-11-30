@@ -63,7 +63,8 @@ class OpenCVE:
         )
 
     def _proj(self, project: str) -> str:
-        return f"organizations/{quote(self.org)}/projects/{quote(project)}"
+        # safe="": a project name (from a webhook payload, too) stays one path segment
+        return f"organizations/{quote(self.org, safe='')}/projects/{quote(project, safe='')}"
 
     TRIAGE_STATUSES = (
         "to_evaluate",
@@ -97,13 +98,13 @@ class OpenCVE:
 
     def create_project(self, project: str, description: str) -> None:
         self.http.post(
-            f"organizations/{quote(self.org)}/projects",
+            f"organizations/{quote(self.org, safe='')}/projects",
             json_body={"name": project, "description": description, "active": True},
         )
 
     def get_tracker(self, project: str, cve_id: str) -> dict[str, Any] | None:
         """Triage state of a CVE in a project, or None if untouched."""
-        r = self.http.get(f"{self._proj(project)}/cves/{quote(cve_id)}")
+        r = self.http.get(f"{self._proj(project)}/cves/{quote(cve_id, safe='')}")
         return (r.json() or {}).get("tracker")
 
     def set_status(self, project: str, cve_id: str, status: str, assignee: str | None = None) -> None:
@@ -112,7 +113,9 @@ class OpenCVE:
         body: dict[str, Any] = {"status": status}
         if assignee:
             body["assignee"] = assignee
-        self.http.request("PATCH", f"{self._proj(project)}/cves/{quote(cve_id)}", json_body=body)
+        self.http.request(
+            "PATCH", f"{self._proj(project)}/cves/{quote(cve_id, safe='')}", json_body=body
+        )
 
     def put_subscriptions(
         self, project: str, vendors: list[str], products: dict[str, list[str]]
