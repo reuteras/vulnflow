@@ -9,6 +9,6 @@
 <p class="ok">Valid: vulnflow's loader accepts it.</p>
 <dl>{% for k, v in config.summary.items() %}<dt>{{ k }}</dt><dd>{{ v }}</dd>{% endfor %}</dl>
 {% endif %}
-<p>Read-only for now{% if user.config_admin %}; editing comes with the next phase{% endif %}.</p>
+<nav>{% if user.config_admin %}<a href="/config/access">Edit roles ([access.*])</a> · {% endif %}<a href="/config/history">History and audit log</a></nav>
 <pre>{{ config.text }}</pre>
 {% endblock %}

@@ -12,6 +12,10 @@ dependencies = [
     "flask==3.1.3",
     "gunicorn==27.0.1",
     "requests==2.34.2",
+    # round-trip TOML for the edit forms (#140 phase 2): keeps comments, order and the
+    # sections a form doesn't touch. 0.15.3 (2026-11-24) is inside the cooldown; its notes
+    # have speed-ups and correctness fixes, no security fix.
+    "tomlkit==0.15.2",
 ]
 
 [dependency-groups]

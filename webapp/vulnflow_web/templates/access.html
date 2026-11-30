@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}vulnflow: roles{% endblock %}
+{% block content %}
+<nav><a href="/config">Back to the configuration</a></nav>
+<h2>Roles ([access.*])</h2>
+<p>Who gets which role, as tailnet policy sources, one per line: <code>group:&lt;name&gt;</code>,
+<code>autogroup:member</code>, or a user login. No tags (tagged devices can't log in).
+The next page shows the change and the tailnet policy grants it needs before anything is saved.</p>
+<form method="post" action="/config/access/preview">
+<input type="hidden" name="csrf" value="{{ csrf_token() }}">
+{% for e in entries %}
+<fieldset>
+  <legend><strong>{{ e.name }}</strong> <span class="url">{{ e.kind }}</span></legend>
+  {% for role, values in e.roles.items() %}
+  <label>{{ role }}<br>
+  <textarea name="access.{{ e.name }}.{{ role }}" rows="2" cols="48">{{ values | join("\n") }}</textarea></label>
+  {% endfor %}
+</fieldset>
+{% endfor %}
+<p><button type="submit">Preview the change</button></p>
+</form>
+{% endblock %}

@@ -15,9 +15,14 @@ services:
       - ${VULNFLOW_MACHINES_HOST:?set by vulnflow.sh}:/app/machines.toml:ro
     environment:
       VULNFLOW_MACHINES: /app/machines.toml
-  # the start page shows it (read-only, #140); `volumes` adds to the inventory mount
+  # the start page shows it, and config-admins edit it (#140): the only writer. It writes
+  # in place (the read-only mounts above pin the inode) and keeps earlier versions in
+  # data/config-history. It runs as the operator's uid (vulnflow.sh), who owns the file.
   web:
+    user: "${VULNFLOW_UID:?set by vulnflow.sh}:${VULNFLOW_GID:?set by vulnflow.sh}"
     volumes:
-      - ${VULNFLOW_MACHINES_HOST:?set by vulnflow.sh}:/app/machines.toml:ro
+      - ${VULNFLOW_MACHINES_HOST:?set by vulnflow.sh}:/app/machines.toml
+      - ../data/config-history:/app/history
     environment:
       VULNFLOW_MACHINES: /app/machines.toml
+      VULNFLOW_CONFIG_HISTORY: /app/history

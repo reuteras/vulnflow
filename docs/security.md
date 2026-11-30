@@ -38,7 +38,13 @@
   may view `machines.toml` (mounted read-only); the session is a signed cookie (Secure,
   HttpOnly, SameSite=Lax, 8 hours) holding the roles from the login, so a removed role
   ends at the next login at the latest. POSTs need the session's CSRF token; no scripts, a
-  strict CSP. Its dependencies (Flask, Authlib) are pinned with hashes in their own image.
+  strict CSP. Its dependencies (Flask, Authlib, tomlkit) are pinned with hashes in their own
+  image. Only `vulnflow-config-admin` may change `machines.toml` there: every change is
+  previewed as a diff, saved only if vulnflow's own strict loader accepts it, the previous
+  version kept in `data/config-history/` (700/600) with an audit line (who, when, what),
+  and can be restored from there. `[access.*]` changes show the tailnet policy grants they
+  need; vulnflow never edits the tailnet policy. The page runs as the operator's uid to
+  write the file, still with a read-only filesystem otherwise.
 - People's logins (optional, OpenCVE today): tsidp, the tailnet login as OpenID Connect,
   run outside vulnflow. Only tsidp sign-ups with a `vulnflow-*` role claim from the tailnet
   policy get an account; without the claim the login is refused, so removing someone from

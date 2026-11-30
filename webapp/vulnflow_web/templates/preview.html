@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}vulnflow: preview{% endblock %}
+{% block content %}
+<nav><a href="/config">Back to the configuration</a></nav>
+<h2>Change to {{ what }}</h2>
+{% if not diff %}
+<p>Nothing changed.</p>
+{% else %}
+<pre>{{ diff }}</pre>
+{% if error %}
+<p class="err">Not accepted by vulnflow, so it can't be saved: {{ error }}</p>
+{% else %}
+<p class="ok">vulnflow accepts the result.</p>
+{% if grants is defined and grants %}
+<p>Roles change who can do what in every service. The tailnet policy needs these grants
+(tailnet-policy repository; vulnflow never edits the policy):</p>
+<pre>{{ grants }}</pre>
+{% endif %}
+<form method="post" action="/config/save">
+  <input type="hidden" name="csrf" value="{{ csrf_token() }}">
+  <input type="hidden" name="new" value="{{ new }}">
+  <input type="hidden" name="base" value="{{ base }}">
+  <input type="hidden" name="what" value="{{ what }}">
+  <button type="submit">Save</button>
+</form>
+{% endif %}
+{% endif %}
+{% endblock %}

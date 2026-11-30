@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block title %}vulnflow: history{% endblock %}
+{% block content %}
+<nav><a href="/config">Back to the configuration</a></nav>
+<h2>Earlier versions</h2>
+{% if versions %}
+<ul>
+{% for v in versions %}<li><a href="/config/history/{{ v.name }}"><strong>{{ v.when }}</strong><span>before a change by {{ v.user }}</span></a></li>{% endfor %}
+</ul>
+{% else %}<p>None yet.</p>{% endif %}
+<h2>Audit log</h2>
+{% if audit %}
+<dl>{% for a in audit %}<dt>{{ a.time }}</dt><dd>{{ a.user }}: {{ a.what }}</dd>{% endfor %}</dl>
+{% else %}<p>No changes yet.</p>{% endif %}
+{% endblock %}

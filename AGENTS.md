@@ -271,7 +271,13 @@ Things that keep CI and the hooks in agreement. Don't undo them without a reason
   URLs in `.env` (`_start_page_services`, `vulnflow/web.py`'s helpers); login through tsidp,
   roles from the `groups` claim, never tailscale serve's identity headers; every POST needs
   the session's CSRF token; no scripts, strict CSP. It gets only the settings it shows plus
-  its own two secrets. A new browser-facing service gets a card there.
+  its own two secrets. A new browser-facing service gets a card there. It is the only
+  writer of `machines.toml` (config-admins, forms per section, `webapp/vulnflow_web/store.py`):
+  preview with diff, saved only if `config.load_machines` accepts it, tomlkit so untouched
+  sections and comments stay, **in place** (dt2dojo and the receiver bind-mount the single
+  file read-only, which pins the inode: never write-temp-and-rename it), the previous version
+  in `data/config-history/` and an audit line. It runs as the operator's uid for that.
+  A form changes only the fields it submitted.
   `tailscale serve` can't serve a file or directory for a non-root operator, so every serve
   target is a 127.0.0.1 port.
   The serve setup also writes the browser-facing URLs (`DT_PUBLIC_API_URL`, `DD_SITE_URL`,
