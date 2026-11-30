@@ -22,7 +22,10 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   "root"`, containers scan only) runs as root, in `vulnflow-agent-root.service`, and then
   only with tools from `ROOT_PATH` that root owns all the way up. Keep that split: don't add
   scans to the root instance. Each host has its own DT team
-  `agent-<host>` with only `BOM_UPLOAD` + `PROJECT_CREATION_UPLOAD`.
+  `agent-<host>` with only `BOM_UPLOAD` + `PROJECT_CREATION_UPLOAD`, and DT's portfolio access
+  control (`dt-acl`, `machines.acl_wanted`) limits it to its own projects. Mapping needs the
+  admin login on the host: never give a container's key `ACCESS_MANAGEMENT*` (it can mint
+  keys for any team).
 - TUI: `vulnflow tui` (`vulnflow/tui.py`, stdlib `curses`); its screen logic takes any object
   with curses' window methods so tests drive it with a fake. Marking goes through
   `triage.apply_ignores` like `ignore`; keep the two writing the same analysis and ledger.

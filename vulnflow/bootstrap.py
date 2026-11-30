@@ -15,6 +15,17 @@ Per-host agent teams (agent_key/revoke_agent) use the same calls, checked agains
 BOM_UPLOAD plus PROJECT_CREATION_UPLOAD and applies projectTags to the project it creates;
 changing tags later needs PORTFOLIO_MANAGEMENT(_UPDATE), else DT only logs a warning
 (BomResource.maybeBindTags).
+Portfolio access control (dependency-track tag 5.2.2: BomResource, AbstractApiResource.
+requireAccess, AccessControlResource, ConfigPropertyConstants; tests BomResourceTest
+*Acl*): with access-management/acl.enabled (default false) a BOM upload to an existing
+project the key's team can't access is a 403, and a project auto-created by an upload is
+mapped to the uploading key's team. PORTFOLIO_ACCESS_CONTROL_BYPASS sees every project
+(Administrators have every permission). Mappings need ACCESS_MANAGEMENT(_CREATE), which can
+also mint keys for any team (PUT /api/v1/team/{uuid}/key), so only the admin login on the
+host maps, never a container's key:
+  GET  /api/v1/project?pageSize=&pageNumber=       every project (X-Total-Count)
+  GET  /api/v1/acl/team/{uuid}?pageSize=&pageNumber=  the team's projects
+  PUT  /api/v1/acl/mapping  {"team": uuid, "project": uuid} -> 200, 409 if it exists
 Telemetry (5.2.2 tag: TelemetrySubmissionTask, ConfigPropertyConstants, ConfigPropertyResource):
 DT POSTs a cluster id, its version and the database type and version to
 metrics.dependencytrack.org once a day, first right at startup. The switch is the stored
@@ -78,6 +89,7 @@ import os
 import re
 import secrets
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -127,6 +139,116 @@ class DTBootstrapResult:
 
 
 DT_TELEMETRY_PROPERTY = ("telemetry", "submission.enabled")
+
+
+DT_ACL_PROPERTY = ("access-management", "acl.enabled")
+DT_BYPASS_PERMISSION = "PORTFOLIO_ACCESS_CONTROL_BYPASS"
+DT_GLUE_TEAM = "vulnflow"
+
+
+def _dt_property(http: Http, group: str, name: str, want: str) -> str:
+    """Set a DT config property; "same", "set", or "failed: ...". Never raises OSError."""
+    try:
+        r = http.get("api/v1/configProperty", expect_ok=False)
+        if not r.ok:
+            return f"failed: GET config properties HTTP {r.status}"
+        current = next(
+            (
+                str(p.get("propertyValue") or "").strip().lower()
+                for p in r.json() or []
+                if p.get("groupName") == group and p.get("propertyName") == name
+            ),
+            None,
+        )
+        if current is None:
+            return f"failed: no {group}/{name} property in Dependency-Track"
+        if current == want:
+            return "same"
+        r = http.post(
+            "api/v1/configProperty",
+            json_body={"groupName": group, "propertyName": name, "propertyValue": want},
+            expect_ok=False,
+        )
+        return "set" if r.ok else f"failed: POST config property HTTP {r.status}"
+    except OSError as e:
+        return f"failed: {e}"
+
+
+def _dt_pages(http: Http, path: str) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    sep = "&" if "?" in path else "?"
+    page = 1
+    while True:
+        items: list[dict[str, Any]] = http.get(f"{path}{sep}pageSize=100&pageNumber={page}").json() or []
+        out += items
+        if len(items) < 100:
+            return out
+        page += 1
+
+
+@dataclass
+class AclResult:
+    mapped: list[str]  # "team -> project@version" added this run
+    bypass: list[str]  # teams that got PORTFOLIO_ACCESS_CONTROL_BYPASS this run
+    missing_teams: list[str]  # wanted teams that don't exist (yet)
+    enabled: str  # "on", "turned on", "left off: ..." or "failed: ..."
+    errors: list[str]
+
+
+def dt_acl_sync(
+    admin: Http,
+    want: dict[str, Callable[[str], bool]],
+    bypass_teams: tuple[str, ...] = (DT_GLUE_TEAM, DT_MAINTENANCE_TEAM),
+) -> AclResult:
+    """Portfolio access control: give bypass_teams (vulnflow's own, which read and maintain
+    the whole portfolio) PORTFOLIO_ACCESS_CONTROL_BYPASS, map every project whose name
+    matches want[team] to that team, then turn access-management/acl.enabled on. In that
+    order, so nothing that runs meanwhile loses its view; it is left off while the glue team
+    lacks the bypass. Idempotent; admin is dt_admin_http's (only an admin may map)."""
+    res = AclResult([], [], [], "", [])
+    teams = {str(t.get("name")): t for t in _dt_pages(admin, "api/v1/team")}
+    for name in bypass_teams:
+        team = teams.get(name)
+        if team is None:
+            continue
+        if DT_BYPASS_PERMISSION not in {p.get("name") for p in team.get("permissions") or []}:
+            try:
+                _grant(admin, team, (DT_BYPASS_PERMISSION,))
+                res.bypass.append(name)
+            except BootstrapError as e:
+                res.errors.append(str(e))
+    projects = _dt_pages(admin, "api/v1/project")
+    for name, match in sorted(want.items()):
+        team = teams.get(name)
+        if team is None:
+            res.missing_teams.append(name)
+            continue
+        have = {str(p.get("uuid")) for p in _dt_pages(admin, f"api/v1/acl/team/{team['uuid']}")}
+        for p in projects:
+            if not match(str(p.get("name", ""))) or str(p.get("uuid")) in have:
+                continue
+            r = admin.put(
+                "api/v1/acl/mapping",
+                json_body={"team": team["uuid"], "project": p["uuid"]},
+                expect_ok=False,
+            )
+            if r.ok or r.status == 409:
+                res.mapped.append(f"{name} -> {p.get('name')}@{p.get('version') or '-'}")
+            else:
+                res.errors.append(f"mapping {p.get('name')} to {name}: HTTP {r.status}")
+    glue = teams.get(DT_GLUE_TEAM)
+    glue_ok = glue is not None and (
+        DT_GLUE_TEAM in res.bypass
+        or DT_BYPASS_PERMISSION in {p.get("name") for p in glue.get("permissions") or []}
+    )
+    if not glue_ok:
+        res.enabled = f"left off: team {DT_GLUE_TEAM} has no {DT_BYPASS_PERMISSION}"
+    elif res.errors:
+        res.enabled = "left off: fix the errors first"
+    else:
+        state = _dt_property(admin, *DT_ACL_PROPERTY, "true")
+        res.enabled = {"same": "on", "set": "turned on"}.get(state, state)
+    return res
 
 
 def dt_set_telemetry(http: Http, enabled: bool) -> str:
@@ -484,20 +606,16 @@ def revoke_ci(admin: Http, name: str) -> bool:
 
 def agent_teams(admin: Http) -> list[str]:
     """Host names that have an agent team in Dependency-Track."""
-    out: list[str] = []
-    page = 1
-    while True:
-        items: list[dict[str, Any]] = (
-            admin.get(f"api/v1/team?pageSize=100&pageNumber={page}").json() or []
-        )
-        out += [
-            str(t["name"])[len(DT_AGENT_TEAM_PREFIX) :]
-            for t in items
-            if str(t.get("name", "")).startswith(DT_AGENT_TEAM_PREFIX)
-        ]
-        if len(items) < 100:
-            return sorted(out)
-        page += 1
+    return teams_with_prefix(admin, DT_AGENT_TEAM_PREFIX)
+
+
+def teams_with_prefix(admin: Http, prefix: str) -> list[str]:
+    """Names (without the prefix) of the DT teams called <prefix><name>."""
+    return sorted(
+        str(t["name"])[len(prefix) :]
+        for t in _dt_pages(admin, "api/v1/team")
+        if str(t.get("name", "")).startswith(prefix)
+    )
 
 
 def _find_team(http: Http, name: str) -> dict[str, Any] | None:

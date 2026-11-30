@@ -1,0 +1,12 @@
+# Hourly: the agents run at night after the updates, one host after another; a container
+# project the first host creates is mapped to the others before they upload.
+[Unit]
+Description=Hourly vulnflow Dependency-Track access control
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

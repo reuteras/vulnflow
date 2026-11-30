@@ -32,7 +32,10 @@
 #   report K [--always]  K = daily|weekly digest, mailed to VULNFLOW_REPORT_TO with sendmail
 #   newsletter M      M = weekly|daily|alert <id>: per-team OSINT newsletter ([news.*] in
 #                     machines.toml), mailed with sendmail
-#   schedule A        A = install|remove|status: systemd timers for the reports and newsletters
+#   schedule A        A = install|remove|status: systemd timers for the reports, newsletters
+#                     and dt-acl (hourly)
+#   dt-acl            DT portfolio access control: each agent/CI team writes only its own
+#                     projects (container projects: every agent with the containers scan)
 #   completion        print bash/zsh tab completion: source <(./vulnflow.sh completion)
 set -euo pipefail
 
@@ -922,6 +925,13 @@ backup_pg() { # name compose-function
   fi
 }
 
+# Portfolio access control (vulnflow/bootstrap.py dt_acl_sync): with the admin login, which
+# only the host has; a container's key must never be able to map (it could mint keys too).
+cmd_dt_acl() {
+  load_env
+  vulnflow dt-acl
+}
+
 cmd_check_updates() {
   load_env
   vulnflow check-updates
@@ -986,9 +996,10 @@ cmd_report() {
 # systemd timers for the reports (deploy/timers/; @ROOT@ and @USER@ filled in on install).
 # The service runs as the user calling this, who needs docker access like for ./vulnflow.sh.
 REPORT_UNITS=(vulnflow-report@.service vulnflow-report-daily.timer vulnflow-report-weekly.timer
-  vulnflow-newsletter@.service vulnflow-newsletter-daily.timer vulnflow-newsletter-weekly.timer)
+  vulnflow-newsletter@.service vulnflow-newsletter-daily.timer vulnflow-newsletter-weekly.timer
+  vulnflow-dt-acl.service vulnflow-dt-acl.timer)
 REPORT_TIMERS=(vulnflow-report-daily.timer vulnflow-report-weekly.timer
-  vulnflow-newsletter-daily.timer vulnflow-newsletter-weekly.timer)
+  vulnflow-newsletter-daily.timer vulnflow-newsletter-weekly.timer vulnflow-dt-acl.timer)
 cmd_schedule() {
   local u
   command -v systemctl >/dev/null || die "systemctl not found: the timers need systemd"
@@ -1156,6 +1167,7 @@ case "${1:-}" in
     ;;
   status) cmd_status ;;
   check-updates) cmd_check_updates ;;
+  dt-acl) cmd_dt_acl ;;
   report) cmd_report "${2:-}" "${3:-}" ;;
   tui) cmd_tui ;;
   schedule) cmd_schedule "${2:-}" ;;
