@@ -679,9 +679,12 @@ OPENCVE_SETTINGS_CHANGED=0
 # set (`python3 -m vulnflow oidc-clients`): allauth's OpenID Connect provider `tsidp` with
 # vulnflow's adapter (stacks/opencve/vulnflow_sso.py); local sign-up closed; the local admin
 # stays as break-glass. The client secret goes to OpenCVE's conf/.env (mode 600, read by
-# base.py), never to the world-readable settings.py. opencve_sso_env checks the values and
-# writes the secret (run directly: it sets OPENCVE_SETTINGS_CHANGED), opencve_sso_settings
-# prints the settings lines.
+# base.py), never to the world-readable settings.py. base.py sets env.prefix = "OPENCVE_"
+# (v3.1.0, line 14), so the key there is OPENCVE_OIDC_CLIENT_SECRET and settings.py reads
+# env.str("OIDC_CLIENT_SECRET") with a default: a missing secret must break only the
+# Tailscale button, not OpenCVE (an exception in settings.py stops the webserver).
+# opencve_sso_env checks the values and writes the secret (run directly: it sets
+# OPENCVE_SETTINGS_CHANGED); opencve_sso_settings prints the settings lines.
 OPENCVE_SSO=0
 opencve_sso_env() {
   local issuer="${VULNFLOW_OIDC_ISSUER:-}" secret="${OPENCVE_OIDC_SECRET:-}" org="${OPENCVE_ORG:-}"
@@ -694,10 +697,15 @@ opencve_sso_env() {
       "OPENCVE_OIDC_SECRET hex (vulnflow oidc-clients), OPENCVE_ORG a plain name"
     return 0
   fi
-  if ! grep -qxF "VULNFLOW_OIDC_CLIENT_SECRET=$secret" "$cenv"; then
-    set_kv "$cenv" VULNFLOW_OIDC_CLIENT_SECRET "$secret"
+  if grep -q '^VULNFLOW_OIDC_CLIENT_SECRET=' "$cenv"; then # wrong name before the prefix fix
+    sed -i.bak '/^VULNFLOW_OIDC_CLIENT_SECRET=/d' "$cenv" && rm -f "$cenv.bak"
     OPENCVE_SETTINGS_CHANGED=1
   fi
+  if ! grep -qxF "OPENCVE_OIDC_CLIENT_SECRET=$secret" "$cenv"; then
+    set_kv "$cenv" OPENCVE_OIDC_CLIENT_SECRET "$secret"
+    OPENCVE_SETTINGS_CHANGED=1
+  fi
+  chmod 600 "$cenv"
   OPENCVE_SSO=1
 }
 
@@ -709,7 +717,7 @@ opencve_sso_settings() {
     "INSTALLED_APPS = [*INSTALLED_APPS, \"allauth.socialaccount.providers.openid_connect\"]" \
     "SOCIALACCOUNT_PROVIDERS = {\"openid_connect\": {\"OAUTH_PKCE_ENABLED\": True, \"APPS\": [{" \
     "    \"provider_id\": \"tsidp\", \"name\": \"Tailscale\", \"client_id\": \"opencve\"," \
-    "    \"secret\": env.str(\"VULNFLOW_OIDC_CLIENT_SECRET\")," \
+    "    \"secret\": env.str(\"OIDC_CLIENT_SECRET\", default=\"\")," \
     "    \"settings\": {\"server_url\": \"${issuer%/}\", \"token_auth_method\": \"client_secret_basic\"}}]}}" \
     "SOCIALACCOUNT_ADAPTER = \"opencve.conf.vulnflow_sso.SocialAccountAdapter\"" \
     "SOCIALACCOUNT_AUTO_SIGNUP = True" \
