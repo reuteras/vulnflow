@@ -127,7 +127,7 @@ def reachable_hook(url: str) -> str:
 
 def chat_sender(url: str) -> Callable[[str], None]:
     """POST {"text": ...} to a Mattermost/Slack/Teams-style incoming webhook."""
-    http = Http(reachable_hook(url), timeout=15)
+    http = Http(reachable_hook(url), timeout=15, secret_url=True)
 
     def send(text: str) -> None:
         http.post("", json_body={"text": text})
@@ -514,6 +514,7 @@ def make_handler(pipeline: Pipeline, token: str) -> type[BaseHTTPRequestHandler]
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "vulnflow"
+        timeout = 30  # socket timeout: a slow or silent client doesn't hold a thread
 
         def _reply(self, code: int, body: dict) -> None:
             data = json.dumps(body).encode()

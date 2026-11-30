@@ -199,7 +199,7 @@ def fetch_feeds(
         if not f.enabled:
             continue
         try:
-            body = Http(f.url, transport=transport, timeout=60).get("").body
+            body = Http(f.url, transport=transport, timeout=60, max_bytes=MAX_FEED_BYTES).get("").body
             if len(body) > MAX_FEED_BYTES:
                 raise ValueError(f"{len(body)} bytes, more than {MAX_FEED_BYTES}")
             items += parse_feed(f, body)

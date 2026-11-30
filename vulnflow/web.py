@@ -101,6 +101,7 @@ def make_handler(page: bytes) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         server_version = "vulnflow"
         sys_version = ""
+        timeout = 30  # socket timeout: a slow or silent client doesn't hold a thread
 
         def _send(self, code: int, ctype: str, data: bytes, body: bool = True) -> None:
             self.send_response(code)
