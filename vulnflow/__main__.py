@@ -1,6 +1,6 @@
 """CLI: python -m vulnflow {sync,dt2dojo,serve,enrich,patches,debian,vendor,disputed,
 ignore,unignore,upload-sbom,machines,agent-bundle,agent-revoke,dt-bootstrap,dd-bootstrap,opencve-bootstrap,
-opencve-webhook-input,env-set,check-updates}"""
+opencve-webhook-input,env-set,glue-env,check-updates}"""
 
 from __future__ import annotations
 
@@ -1511,6 +1511,11 @@ def build_parser() -> argparse.ArgumentParser:
     owi.add_argument("--webhook-url", default=None, help="default: $VULNFLOW_WEBHOOK_URL")
 
     sub.add_parser("env-set", help="read KEY=VALUE lines from stdin into the .env file")
+    ge = sub.add_parser(
+        "glue-env",
+        help="write data/glue/<service>.env: the .env lines the receiver and dt2dojo need",
+    )
+    ge.add_argument("--out", default="data/glue", help="directory (default: data/glue)")
     es = sub.add_parser(
         "env-sync",
         help="add keys that are new in .env.example to the .env file, with their comments "
@@ -1578,6 +1583,12 @@ def main(argv: list[str] | None = None) -> int:
     a.machines = a.machines or env("VULNFLOW_MACHINES") or "machines.toml"
     if a.cmd == "env-set":
         return _env_set(a.env_file)
+    if a.cmd == "glue-env":
+        from .envscope import write_glue_env
+
+        for f in write_glue_env(a.env_file, a.out):
+            print(f"  ok    {f}")
+        return 0
     if a.cmd == "env-sync":
         return _env_sync(a.env_file, a.example, a.dry_run)
     if a.cmd == "dd-bootstrap":

@@ -8389,3 +8389,71 @@ def test_outside_titles_cannot_ping_or_link_in_chat_and_mail():
     what = _alert_what({"title": EVIL_TITLE})
     page = render_html("daily", [Section("Alerts", [Table(["What"], [[what]])])])
     assert "evil.example" in page and 'href="https://evil.example' not in page
+
+
+# ------------------------------------------------------- each glue container's .env slice
+ENV_READ_RE = re.compile(
+    r"""\b(?:env|env_flag|environ\.get|getenv)\(\s*f?["']([A-Z][A-Z0-9_]*)(\{)?""", re.VERBOSE
+)
+
+
+def test_every_setting_the_code_reads_is_scoped():
+    from vulnflow import envscope
+
+    known = set(envscope.HOST_ONLY) | set(envscope.WEB_KEYS)
+    for keys in envscope.SERVICE_KEYS.values():
+        known |= set(keys)
+    read: set[str] = set()
+    for f in (ROOT / "vulnflow").glob("*.py"):
+        read |= {m.group(1) for m in ENV_READ_RE.finditer(f.read_text(encoding="utf-8"))}
+    # the per-catalog KEV webhooks are read through CATALOG_CHANNELS, the chat channels by prefix
+    from vulnflow.kevwatch import CATALOG_CHANNELS
+
+    read |= {key for key, _ in CATALOG_CHANNELS.values()}
+    assert read and read - known == set(), "add new settings to vulnflow/envscope.py"
+    assert "DT_API_KEY" in read and "VULNFLOW_WEBHOOK_TOKEN" in read  # the scan works
+
+
+def test_glue_env_gives_each_service_only_its_settings(tmp_path):
+    from vulnflow.__main__ import main
+
+    vals = {k: secrets.token_hex(6) for k in (
+        "DT_ADMIN_PASSWORD", "DD_ADMIN_PASSWORD", "MM_ADMIN_PASSWORD", "POSTGRES_PASSWORD",
+        "DT_API_KEY", "DT_MAINTENANCE_API_KEY", "DD_API_KEY", "VULNFLOW_WEBHOOK_TOKEN",
+        "OPENCVE_TOKEN", "VULNFLOW_CHAT_WEBHOOK", "VULNFLOW_CHAT_WEBHOOK_KERNEL",
+        "VULNFLOW_KEV_WEBHOOK_CISA", "VULNCHECK_API_TOKEN",
+    )}  # fmt: skip
+    env = tmp_path / ".env"
+    env.write_text(
+        "# comment\n\n" + "".join(f"{k}={v}\n" for k, v in vals.items()) + 'OPENCVE_URL="https://o.x"\n'
+    )
+    out = tmp_path / "glue"
+    assert main(["--env-file", str(env), "glue-env", "--out", str(out)]) == 0
+    assert out.stat().st_mode & 0o777 == 0o700
+
+    def keys(service: str) -> set[str]:
+        f = out / f"{service}.env"
+        assert f.stat().st_mode & 0o777 == 0o600
+        return {line.partition("=")[0] for line in f.read_text().splitlines()}
+
+    admin = {"DT_ADMIN_PASSWORD", "DD_ADMIN_PASSWORD", "MM_ADMIN_PASSWORD", "POSTGRES_PASSWORD"}
+    receiver, dt2dojo = keys("receiver"), keys("dt2dojo")
+    assert not (receiver | dt2dojo) & admin
+    assert receiver == {
+        "VULNFLOW_WEBHOOK_TOKEN", "OPENCVE_TOKEN", "VULNFLOW_CHAT_WEBHOOK",
+        "VULNFLOW_CHAT_WEBHOOK_KERNEL", "VULNCHECK_API_TOKEN", "OPENCVE_URL",
+    }  # fmt: skip
+    assert dt2dojo == {
+        "DT_API_KEY", "DT_MAINTENANCE_API_KEY", "DD_API_KEY", "VULNFLOW_CHAT_WEBHOOK",
+        "VULNFLOW_CHAT_WEBHOOK_KERNEL", "VULNFLOW_KEV_WEBHOOK_CISA", "VULNCHECK_API_TOKEN",
+        "OPENCVE_URL",
+    }  # fmt: skip
+    assert 'OPENCVE_URL="https://o.x"' in (out / "dt2dojo.env").read_text()  # lines verbatim
+
+
+def test_glue_compose_uses_the_slices_not_the_whole_env():
+    text = (ROOT / "deploy" / "docker-compose.glue.yml").read_text(encoding="utf-8")
+    assert "../.env" not in text
+    assert "env_file: ../data/glue/receiver.env" in text
+    assert "env_file: ../data/glue/dt2dojo.env" in text
+    assert "vulnflow glue-env" in (ROOT / "vulnflow.sh").read_text(encoding="utf-8")
