@@ -37,7 +37,7 @@ from authlib.integrations.base_client.errors import OAuthError
 from authlib.integrations.flask_client import OAuth
 from flask import Flask, abort, redirect, render_template, request, session, url_for
 
-from vulnflow_web import forms_access, store
+from vulnflow_web import forms_access, forms_triage, store
 
 CLIENT_ID = "vulnflow-web"
 CLAIM_PREFIX = "vulnflow-"
@@ -267,6 +267,28 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
         text = machines.read_text(encoding="utf-8")
         new = forms_access.apply(text, team_names(), request.form.to_dict())
         return preview(new, "[access.*]", {"grants": access_grants(new, inventory)})
+
+    @app.get("/config/triage")
+    def triage_form() -> Any:
+        need_role(admin=True)
+        text = machines.read_text(encoding="utf-8")
+        return render_template(
+            "triage.html", rules=forms_triage.rules(text), teams=team_names(), **forms_triage.choices()
+        )
+
+    @app.post("/config/triage/preview")
+    def triage_preview() -> Any:
+        need_role(admin=True)
+        text = machines.read_text(encoding="utf-8")
+        form: dict[str, Any] = request.form.to_dict()
+        form["teams"] = request.form.getlist("teams")
+        existing = {r["name"] for r in forms_triage.rules(text)}
+        if form.get("new") and str(form.get("name", "")).strip() in existing:
+            return render_template(
+                "message.html", error="A rule with that name exists; edit it instead."
+            ), 400
+        new, what = forms_triage.apply(text, form, team_names())
+        return preview(new, what)
 
     @app.post("/config/save")
     def save() -> Any:
