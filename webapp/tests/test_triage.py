@@ -10,7 +10,10 @@ from test_edit import csrf, make_client
 
 from vulnflow_web import forms_triage, store
 
-TEAMS = '[teams.dev]\nname = "Development"\nchat_mention = ""\n[teams.ops]\nname = "Ops"\nchat_mention = ""\n'
+TEAMS = (
+    '[teams.dev]\nname = "Development"\nchat_mention = ""\n'
+    '[teams.ops]\nname = "Ops"\nchat_mention = ""\n'
+)
 SOON = (dt.date.today() + dt.timedelta(days=90)).isoformat()
 MACHINES = f"""# rules reviewed by the team
 [triage.sqoop]
