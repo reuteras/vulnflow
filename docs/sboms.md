@@ -304,9 +304,11 @@ can also only **write its own projects**: `host:<host>`, its `code:*` projects a
 that run it). Without it, any upload key could replace any project's SBOM, e.g. empty
 `host:vulnflow`'s. DT maps a project an upload creates to that key's team; `dt-acl` maps the
 rest, so a container project the first host creates reaches the others within the hour.
-vulnflow's own teams (`vulnflow`, `vulnflow-maintenance`) get
-`PORTFOLIO_ACCESS_CONTROL_BYPASS` and keep seeing everything; so do Administrators. A
-non-admin DT UI user sees only the projects their team is mapped to.
+Only upload keys are confined: every team that holds neither `BOM_UPLOAD` nor
+`PROJECT_CREATION_UPLOAD` (people who view or manage, new teams included within the hour),
+vulnflow's own teams (`vulnflow`, `vulnflow-maintenance`) and Administrators get
+`PORTFOLIO_ACCESS_CONTROL_BYPASS` and see every project. Upload teams never get it: that
+includes DT's default `Automation` team, whose key could otherwise write every project.
 
 Then, per host, as the user the agent should run as (both installers fetch script, units
 and bundle from the server in one ssh; `--uninstall` removes the agent):

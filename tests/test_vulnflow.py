@@ -8574,8 +8574,24 @@ def test_env_writes_are_atomic(tmp_path, monkeypatch):
 # ------------------------------------------------------------ DT portfolio access control
 def _acl_dt() -> FakeDT:
     dt = FakeDT(password=TEST_PW, force_change=False)
-    for name in ("vulnflow", "vulnflow-maintenance", "agent-web1", "agent-db1", "agent-mbp", "ci-myapp"):
-        dt.teams[name] = {"uuid": f"uuid-{name}", "name": name, "permissions": []}
+    upload = ["BOM_UPLOAD", "PROJECT_CREATION_UPLOAD"]
+    for name, perms in (
+        ("vulnflow", [*upload, "VIEW_PORTFOLIO", "VIEW_VULNERABILITY"]),
+        ("vulnflow-maintenance", ["VIEW_PORTFOLIO", "VULNERABILITY_ANALYSIS"]),
+        ("agent-web1", upload),
+        ("agent-db1", upload),
+        ("agent-mbp", upload),
+        ("ci-myapp", upload),
+        # DT's own default teams, and a team of people who only look
+        ("Automation", ["BOM_UPLOAD", "VIEW_PORTFOLIO"]),
+        ("Portfolio Managers", ["PORTFOLIO_MANAGEMENT", "VIEW_PORTFOLIO"]),
+        ("Security", ["VIEW_PORTFOLIO", "VIEW_VULNERABILITY"]),
+    ):
+        dt.teams[name] = {
+            "uuid": f"uuid-{name}",
+            "name": name,
+            "permissions": [{"name": x} for x in perms],
+        }
     for i, (name, version) in enumerate(
         [
             ("host:web1", "debian-12"),
@@ -8602,7 +8618,13 @@ def test_dt_acl_maps_each_upload_team_to_its_own_projects(tmp_path):
     admin = dt_admin_http("http://dt", TEST_PW, transport=dt)
     res = dt_acl_sync(admin, acl_wanted(m, ["myapp"]))
     assert res.errors == [] and res.enabled == "turned on"
-    assert res.bypass == ["vulnflow", "vulnflow-maintenance"]
+    # everyone who can't upload sees everything; upload teams (agents, CI, DT's Automation)
+    # stay confined, or their keys could write every project again
+    assert res.bypass == ["Portfolio Managers", "Security", "vulnflow", "vulnflow-maintenance"]
+    bypass = {
+        n for n, t in dt.teams.items() if {"name": "PORTFOLIO_ACCESS_CONTROL_BYPASS"} in t["permissions"]
+    }
+    assert not bypass & {"agent-web1", "agent-db1", "agent-mbp", "ci-myapp", "Automation"}
     owned: dict[str, set[str]] = {}
     names = {p["uuid"]: p["name"] for p in dt.projects}
     for team, project in dt.acl:

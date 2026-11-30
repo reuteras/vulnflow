@@ -144,6 +144,9 @@ DT_TELEMETRY_PROPERTY = ("telemetry", "submission.enabled")
 DT_ACL_PROPERTY = ("access-management", "acl.enabled")
 DT_BYPASS_PERMISSION = "PORTFOLIO_ACCESS_CONTROL_BYPASS"
 DT_GLUE_TEAM = "vulnflow"
+# a team holding one of these is confined to its own projects (agents, CI pipelines, DT's
+# Automation team); bypass would let its key write every project
+DT_UPLOAD_PERMISSIONS = frozenset({"BOM_UPLOAD", "PROJECT_CREATION_UPLOAD"})
 
 
 def _dt_property(http: Http, group: str, name: str, want: str) -> str:
@@ -200,18 +203,26 @@ def dt_acl_sync(
     want: dict[str, Callable[[str], bool]],
     bypass_teams: tuple[str, ...] = (DT_GLUE_TEAM, DT_MAINTENANCE_TEAM),
 ) -> AclResult:
-    """Portfolio access control: give bypass_teams (vulnflow's own, which read and maintain
-    the whole portfolio) PORTFOLIO_ACCESS_CONTROL_BYPASS, map every project whose name
-    matches want[team] to that team, then turn access-management/acl.enabled on. In that
-    order, so nothing that runs meanwhile loses its view; it is left off while the glue team
-    lacks the bypass. Idempotent; admin is dt_admin_http's (only an admin may map)."""
+    """Portfolio access control, so that only upload keys are confined: every team that can't
+    upload (people who view or manage, whatever teams they're in) and bypass_teams
+    (vulnflow's own, which read and maintain the whole portfolio) get
+    PORTFOLIO_ACCESS_CONTROL_BYPASS and see everything; every project whose name matches
+    want[team] is mapped to that upload team; then access-management/acl.enabled goes on.
+    In that order, so nothing that runs meanwhile loses its view; it is left off while the
+    glue team lacks the bypass. Idempotent; admin is dt_admin_http's (only an admin may
+    map). New teams get their bypass on the next run (hourly timer)."""
     res = AclResult([], [], [], "", [])
     teams = {str(t.get("name")): t for t in _dt_pages(admin, "api/v1/team")}
-    for name in bypass_teams:
+
+    def perms(team: dict[str, Any]) -> set[str]:
+        return {str(p.get("name")) for p in team.get("permissions") or []}
+
+    viewers = [n for n, t in teams.items() if not perms(t) & DT_UPLOAD_PERMISSIONS]
+    for name in sorted(set(bypass_teams) | set(viewers)):
         team = teams.get(name)
         if team is None:
             continue
-        if DT_BYPASS_PERMISSION not in {p.get("name") for p in team.get("permissions") or []}:
+        if DT_BYPASS_PERMISSION not in perms(team):
             try:
                 _grant(admin, team, (DT_BYPASS_PERMISSION,))
                 res.bypass.append(name)
