@@ -264,16 +264,24 @@ def run(
     return r.returncode, stdout, r.stderr.decode("utf-8", "replace")
 
 
-def syft(target: str, extra: tuple[str, ...] = ()) -> list[Doc]:
+def syft(target: str, extra: tuple[str, ...] = (), as_pw: pwd.struct_passwd | None = None) -> list[Doc]:
+    """syft's SBOM of target. as_pw: run it as that user (as root, for what a user made: a
+    rootless image is that user's, so root doesn't parse it)."""
     exe = which("syft")
     if not exe:
         raise ScanError("syft not installed")
     work = tempfile.mkdtemp(prefix="vulnflow-syft-", dir=ARCHIVE_DIR)
     try:
+        kw: dict[str, Any] = {}
         env = {**os.environ, "PATH": search_path(), **SYFT_ENV, "TMPDIR": work}
+        if as_pw is not None:
+            os.chown(work, as_pw.pw_uid, as_pw.pw_gid)
+            kw = as_user(as_pw)
+            env = {**kw.pop("env"), "PATH": search_path(), **SYFT_ENV, "TMPDIR": work}
         # no -q: under -q syft exits 1 without a word on stderr, even for "no space left on
         # device"; without it a successful scan writes nothing there either
-        code, out, err = run([exe, "scan", target, *extra, "-o", "cyclonedx-json"], env=env)
+        argv = [exe, "scan", target, *extra, "-o", "cyclonedx-json"]
+        code, out, err = run(argv, env=env, **kw)
     finally:
         shutil.rmtree(work, ignore_errors=True)
     if code != 0:
@@ -827,9 +835,10 @@ IMAGE_ID_RE = re.compile(r"^(?:sha256:)?[0-9a-f]{12}(?:[0-9a-f]{52})?$")
 def scan_image(source: str, ref: str) -> list[Doc]:
     """syft reads docker's and root's podman's images through their sockets; a user's
     rootless image is exported by that user as an OCI archive on stdout into a file of
-    root's, which root then scans. The archive is never a path podman has to open: rootless
-    podman runs in the user's own mount namespace, which doesn't see the systemd unit's
-    private /tmp and /var/tmp."""
+    root's, which that user's syft then scans (root never parses an image a user made; syft
+    is still root's own from ROOT_PATH). The archive is never a path podman has to open:
+    rootless podman runs in the user's own mount namespace, which doesn't see the systemd
+    unit's private /tmp and /var/tmp."""
     runtime, _, user = source.partition("@")
     if IMAGE_ID_RE.match(ref):
         raise ScanError(
@@ -853,7 +862,9 @@ def scan_image(source: str, ref: str) -> list[Doc]:
             code, _, err = run(argv, timeout=1800, stdout_file=fh, **as_user(pw))
         if code != 0:
             raise ScanError(f"podman image save as {user} failed ({code}): {err.strip()[:300]}")
-        return syft(f"oci-archive:{archive}")
+        for path in (d, archive):
+            os.chown(path, pw.pw_uid, pw.pw_gid)
+        return syft(f"oci-archive:{archive}", as_pw=pw)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

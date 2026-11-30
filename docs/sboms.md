@@ -325,7 +325,8 @@ directories (`/usr/bin`, `/usr/local/bin`, … : syft from the `.deb`, not from 
 that root owns all the way up. Rootless podman containers are found through their `conmon`
 processes: the root instance lists them as their user and has that user export each image
 as an OCI archive on stdout into a file under `/var/tmp` (deleted after the scan; needs
-room for the largest image), which root then scans. syft itself unpacks every image under a private
+room for the largest image), which syft then scans as that same user: root never parses
+an image a user built. syft itself unpacks every image under a private
 directory in `/var/tmp` (its `TMPDIR`), not `/tmp`, which is often a tmpfs smaller than a
 large image (Debian 13: half the RAM). Podman never gets a path: rootless podman runs in
 the user's mount namespace, which can't see the unit's private `/var/tmp`. Forgejo runner
