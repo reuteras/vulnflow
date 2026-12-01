@@ -113,11 +113,13 @@ class WatchResult:
 @dataclass
 class ChatLinks:
     """Where a finding's line links to (browser-facing base URLs, "" = no such link):
-    OpenCVE (OPENCVE_URL), DefectDojo (DD_SITE_URL) and the Dependency-Track UI."""
+    OpenCVE (OPENCVE_URL), DefectDojo (DD_SITE_URL), the Dependency-Track UI and the start
+    page's triage view (VULNFLOW_WEB_URL, #198), filtered to the vulnerability."""
 
     opencve: str = ""
     defectdojo: str = ""
     dependency_track: str = ""
+    triage: str = ""
 
     def for_finding(self, r: Ranked) -> str:
         """Markdown links for one finding, " · "-prefixed; "" when none is configured.
@@ -133,6 +135,9 @@ class ChatLinks:
         if self.dependency_track and r.component_uuid:
             uuid = quote(r.component_uuid, safe="")
             links.append(f"[Dependency-Track]({self.dependency_track.rstrip('/')}/components/{uuid})")
+        if self.triage and r.vuln_id:
+            q = quote(r.vuln_id, safe="")
+            links.append(f"[Triage]({self.triage.rstrip('/')}/triage?q={q})")
         return f" · {' '.join(links)}" if links else ""
 
 
@@ -272,6 +277,7 @@ def watch(
     opencve_url: str = "",
     defectdojo_url: str = "",
     dependency_track_url: str = "",
+    triage_url: str = "",
     now: float | None = None,
     dry_run: bool = False,
     channels: list[ChatChannel] | None = None,
@@ -331,7 +337,7 @@ def watch(
         if dry_run:
             res.sent[channel] = notices
             continue
-        links = ChatLinks(opencve_url, defectdojo_url, dependency_track_url)
+        links = ChatLinks(opencve_url, defectdojo_url, dependency_track_url, triage_url)
         for text, carried in messages(channel, notices, inv, links):
             try:
                 send(text)

@@ -548,6 +548,11 @@ glue_compose() {
     die "data/ignored.jsonl is a directory (left by an old bind mount?); remove it if empty"
   [[ -e data/ignored.jsonl ]] || : >data/ignored.jsonl
   chmod g+w data/ignored.jsonl
+  # the start page's triage queue (#198): the page appends, dt2dojo applies; same setup
+  [[ -d data/triage-requests.jsonl ]] &&
+    die "data/triage-requests.jsonl is a directory (left by an old bind mount?); remove it if empty"
+  [[ -e data/triage-requests.jsonl ]] || : >data/triage-requests.jsonl
+  chmod 660 data/triage-requests.jsonl
   VULNFLOW_UID="$(id -u)" VULNFLOW_GID="$(id -g)"
   export VULNFLOW_UID VULNFLOW_GID
   local files=(-f deploy/docker-compose.glue.yml)

@@ -192,7 +192,8 @@ def dt_to_dojo(
     decisions carried to new versions, stale versions deactivated and closed in DefectDojo,
     then the Debian tracker's verdicts on new package versions (`debauto.auto_triage`, with
     `data_dir`) and the fixes Homebrew backported (`brewfix.backports`), then machines.toml's
-    [triage.*] rules (`apply_rules`, ledger in `data_dir`), then
+    [triage.*] rules (`apply_rules`, ledger in `data_dir`), then the decisions queued on
+    the start page (`triagequeue.apply_requests`, `data_dir`/triage-requests.jsonl), then
     `suppress_duplicates`: one finding per alias group stays open, decisions are copied to
     aliases (record in `data_dir`/duplicates.json). When any of these wrote something, DT's
     metrics are recalculated (`refresh_metrics`), or its dashboard lags until the next day.
@@ -253,6 +254,26 @@ def dt_to_dojo(
             rule_writes = rr.written
             rep.done += [f"triage rule past its review date, not applied: {r}" for r in rr.expired]
             rep.errors += [f"triage rules: {e}" for e in rr.errors]
+        # decisions people queued on the start page's triage view (#198)
+        queue_writes: list[str] = []
+        if data_dir is not None:
+            from .triagequeue import QUEUE_FILE, apply_requests
+
+            qr = apply_requests(
+                inv,
+                maintenance,
+                data_dir / QUEUE_FILE,
+                apply=not dry_run,
+                ledger=data_dir / "ignored.jsonl",
+            )
+            queue_writes = [line for line in qr.written if not line.startswith("would ")]
+            rep.done += [f"{tag}start page triage: {line}" for line in qr.written]
+            rep.done += [
+                f"start page triage, {k}: {line}" for k in ("already", "kept") for line in getattr(qr, k)
+            ]
+            rep.warnings += [f"start page triage refused: {line}" for line in qr.refused]
+            rep.warnings += [f"start page triage expired: {line}" for line in qr.expired]
+            rep.errors += [f"start page triage: {e}" for e in qr.errors]
         from .duplicates import suppress_duplicates
 
         record = data_dir / "duplicates.json" if data_dir is not None else None
@@ -270,6 +291,7 @@ def dt_to_dojo(
             *pr.reactivated,
             *deb_writes,
             *rule_writes,
+            *queue_writes,
             *dup.suppressed,
             *dup.restored,
             *dup.copied,

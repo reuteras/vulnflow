@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}vulnflow: {{ r.vuln_id }}{% endblock %}
+{% block content %}
+<nav><a href="/triage">‹ Open findings</a></nav>
+<h2>{{ r.vuln_id }}</h2>
+<p>{% if r.tier %}<span class="badge p{{ r.tier }}">P{{ r.tier }}</span>{% endif %}{% if r.kev %}<span class="badge kev">KEV{% if r.kev_source %} ({{ r.kev_source }}){% endif %}</span>{% endif %}<span class="badge">{{ r.severity }}</span>{% if r.source %}<span class="badge">{{ r.source }}</span>{% endif %}</p>
+<dl>
+  <dt>component</dt><dd>{{ r.component }} {{ r.version }}</dd>
+  <dt>where</dt><dd>{{ r.where }}</dd>
+  <dt>team</dt><dd>{{ r.team }}</dd>
+  {% if r.purl %}<dt>purl</dt><dd class="url">{{ r.purl }}</dd>{% endif %}
+</dl>
+{% if r.reasons %}<h3>Why P{{ r.tier }}</h3><ul class="plain">{% for x in r.reasons %}<li>{{ x }}</li>{% endfor %}</ul>{% endif %}
+{% if r.description %}<h3>Description</h3><p class="text">{{ r.description[:1500] }}{% if r.description|length > 1500 %}…{% endif %}</p>{% endif %}
+{% if links %}<nav>{% for name, url in links %}<a href="{{ url }}">{{ name }}</a>{% if not loop.last %} · {% endif %}{% endfor %}</nav>{% endif %}
+{% for s in queued %}<p class="ok">Queued by {{ s.request.user }}: {{ s.request.label }}, “{{ s.request.reason }}”. Waiting for the next dt2dojo round.</p>{% endfor %}
+{% if errors %}<div class="err">{% for e in errors %}<p class="err">{{ e }}</p>{% endfor %}</div>{% endif %}
+{% if not can_decide %}
+<p>{% if not queue %}Deciding is off: the start page has no triage queue (VULNFLOW_TRIAGE_QUEUE).{% else %}Deciding needs a triager or admin role for team {{ r.team }}.{% endif %}</p>
+{% else %}
+<form class="decide" method="post" action="/triage/decide">
+<input type="hidden" name="csrf" value="{{ csrf_token() }}">
+<input type="hidden" name="p" value="{{ r.project_uuid }}">
+<input type="hidden" name="c" value="{{ r.component_uuid }}">
+<input type="hidden" name="v" value="{{ r.vuln_uuid }}">
+<h3>Decision</h3>
+{% for value, label in choices %}
+<label class="choice"><input type="radio" name="decision" value="{{ value }}" required{% if value == form.decision %} checked{% endif %}> {{ label }}</label>
+{% endfor %}
+<label for="justification">Why not affected (with “Not affected”)</label>
+<select id="justification" name="justification"><option value="">(none)</option>{% for j in justifications %}<option{% if j == form.justification %} selected{% endif %}>{{ j }}</option>{% endfor %}</select>
+<label for="reason">Reason (goes into the analysis comment)</label>
+<textarea id="reason" name="reason" rows="3" maxlength="500" required>{{ form.reason }}</textarea>
+<label for="review_by">Review by (needed for an accepted risk; afterwards the finding opens again)</label>
+<input id="review_by" type="date" name="review_by" value="{{ form.review_by }}" min="{{ today }}" max="{{ max_review }}">
+{% if others|length > 1 %}
+<label class="choice"><input type="checkbox" name="scope" value="all"{% if form.scope == "all" %} checked{% endif %}> all {{ others|length }} open findings of {{ r.vuln_id }} on {{ r.component }} {{ r.version }} you may triage ({{ others|map(attribute="where")|unique|join(", ") }})</label>
+{% endif %}
+<button type="submit">Queue the decision</button>
+<p>dt2dojo writes it at its next round with your name in the comment; <code>vulnflow unignore</code> takes it back. A finding somebody triaged in the meantime is left alone.</p>
+</form>
+{% endif %}
+{% endblock %}

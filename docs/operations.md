@@ -172,6 +172,30 @@ it from the shell, and the `dt2dojo` container appends its `[triage.*]` decision
 file (a bind mount; `./vulnflow.sh` creates it group-writable). So `unignore` can take back a
 rule's decision too, and the daily report sees what the rules closed.
 
+## On a phone: the start page's triage view
+
+`https://<VULNFLOW_TS_HOST>/triage` (log in with Tailscale; the Tailscale app on the phone
+puts it on the tailnet) lists the open findings of the teams you have a role for, most
+urgent first (tier, KEV, severity), with a search box and team and tier filters. Tap a
+finding for its details, links to Dependency-Track, OpenCVE and DefectDojo, and, with a
+triager or admin role for its team (`[access.<team>]` `triager`/`admin`, or
+`[access.admin]`), a decision form: Not affected (with a justification), False positive,
+or an accepted risk (Will Not Fix / Can Not Fix, with a review date). A reason is required.
+"All N open findings of this CVE on this component version" decides it for every host at
+once.
+
+The page never writes to Dependency-Track (its key is read-only). It queues the decision in
+`data/triage-requests.jsonl`, and the next `dt2dojo` round (every 30 minutes) checks it
+again and writes it with the maintenance key, exactly as the TUI would: same ledger (so
+`unignore` takes it back), a finding somebody triaged in the meantime is left alone, and
+the comment names who decided (`…; decided by <login>; reviewed … via vulnflow
+web`). A request not applied within 7 days is dropped. "Queued decisions" shows each one
+as queued, written, already, kept, refused (with the reason) or expired.
+
+The list is cached for ten minutes ("reload" fetches it again, at most once a minute), so
+a finding decided elsewhere can show for a while. finding-watch's chat lines link to the
+view, filtered to the vulnerability, when `VULNFLOW_WEB_URL` is set.
+
 ## Tab completion
 
 `./vulnflow.sh completion` prints a completion script for bash and zsh (zsh through its

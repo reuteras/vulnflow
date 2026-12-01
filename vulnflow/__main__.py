@@ -242,6 +242,7 @@ def _finding_watch(
     from .findwatch import CHAT_PREFIX, STATE_FILE, Sender, page_sender, watch
     from .patches import cve_id
     from .receiver import chat_sender
+    from .web import browser_url
 
     # NVD data errors (every version of a product listed as vulnerable, CVE older than two
     # years, as `disputed` flags them) are held back: only the cached NVD indexes, no download
@@ -285,6 +286,7 @@ def _finding_watch(
         opencve_url=env("OPENCVE_URL"),
         defectdojo_url=env("DD_SITE_URL"),
         dependency_track_url=_dt_ui_url(),
+        triage_url=browser_url(env("VULNFLOW_WEB_URL")),
         dry_run=dry_run,
         channels=channels,
         hold=hold,
