@@ -815,8 +815,14 @@ def fix_lines(r: FindingRow, dt: DependencyTrack | None, tracker: Any = None) ->
             info = tracker.lookup(cve, parsed[0], parsed[1])
         except Exception as e:
             return [f"{FIX_LABEL}unknown (Debian tracker: {e})"]
+        age = getattr(tracker, "age_days", None)
+        stale = (
+            [f"{FIX_INDENT}(tracker data is {int(age)} days old)"]
+            if isinstance(age, (int, float)) and age >= 2
+            else []
+        )
         if info is None:
-            return [f"{FIX_LABEL}unknown (no Debian tracker entry for {cve} in {parsed[1]})"]
+            return [f"{FIX_LABEL}unknown (no Debian tracker entry for {cve} in {parsed[1]})", *stale]
         installed = installed_version(r.purl, r.version)
         action = fix_action(installed, info.status, info.fixed)
         where = f"Debian {info.release}, source package {info.package}"
@@ -833,10 +839,7 @@ def fix_lines(r: FindingRow, dt: DependencyTrack | None, tracker: Any = None) ->
             ]
         if info.note:
             out.append(f"{FIX_INDENT}Debian: {info.note}")
-        age = getattr(tracker, "age_days", None)
-        if isinstance(age, (int, float)) and age >= 2:
-            out.append(f"{FIX_INDENT}(tracker data is {int(age)} days old)")
-        return out
+        return out + stale
     if dt is None or not r.source:
         return [f"{FIX_LABEL}unknown"]
     try:
@@ -883,18 +886,27 @@ def finding_details(
 
 
 def run(app: App) -> None:  # pragma: no cover - needs a terminal
-    def main(scr: Any) -> None:
-        curses.curs_set(0)
-        scr.keypad(True)
-        app.status = "loading findings..."
-        app.draw(scr)
-        app.reload()
-        while True:
-            app.draw(scr)
-            if not app.handle(scr, scr.getch()):
-                return
+    import logging
 
-    curses.wrapper(main)
+    # A log line written to the terminal while curses draws garbles the screen (seen: the
+    # Debian tracker's "loaded" line over a finding's details); nothing logs while it runs.
+    logging.disable(logging.CRITICAL)
+    try:
+        curses.wrapper(lambda scr: _main(app, scr))
+    finally:
+        logging.disable(logging.NOTSET)
+
+
+def _main(app: App, scr: Any) -> None:  # pragma: no cover - needs a terminal
+    curses.curs_set(0)
+    scr.keypad(True)
+    app.status = "loading findings..."
+    app.draw(scr)
+    app.reload()
+    while True:
+        app.draw(scr)
+        if not app.handle(scr, scr.getch()):
+            return
 
 
 def make_writer(
