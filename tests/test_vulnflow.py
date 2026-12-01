@@ -7902,6 +7902,56 @@ def test_tui_groups_findings_by_component_version(tmp_path):
     assert not app.showing_groups and app.current().component == "openssl"
 
 
+def test_tui_marks_from_the_details_view(inv, tmp_path):
+    """`m` works in a finding's details too: after reading it, mark it there; once written
+    the next finding is shown, a cancel stays on the same one."""
+    from datetime import date
+
+    from vulnflow import tui
+    from vulnflow.net import Http
+
+    fake = _report_portfolio()
+    dt = DependencyTrack("http://dt", "k", transport=fake)
+    ledger = tmp_path / "ignored.jsonl"
+    shown: list[str] = []
+
+    def details(r):
+        shown.append(r.vuln_id)
+        return [r.vuln_id]
+
+    app = tui.App(
+        tui.Sources(
+            findings=lambda: (tui.load_findings(inv, dt, set(), []), []),
+            alerts=lambda: [],
+            hosts=lambda w: [],
+            updates=lambda: [],
+            details=details,
+            write=tui.make_writer(
+                lambda: Http("http://dt", transport=fake), ledger, lambda: date(2026, 12, 1)
+            ),
+        ),
+        today=date(2026, 12, 1),
+    )
+    app.reload()
+    first, second = (r.vuln_id for r in app.visible()[:2])
+    # Enter; m, cancel at the confirmation (same finding again); m, write; then close
+    keys = [10, "m", "2", *_typed("x"), 10, "n", "m", "2", *_typed("not linked"), 10, "y", "q"]
+    scr = FakeScreen(keys)
+    app.draw(scr)
+    assert app.handle(scr, scr.getch())
+    assert shown == [first, first, second]
+    assert "J/K next/prev, m mark, q/Enter close" in scr.text()  # the details' help line
+    assert [k[2] for k in fake.analyses] == [f"v-{first}"]
+    cur = app.current()
+    assert first not in [r.vuln_id for r in app.rows] and cur is not None and cur.vuln_id == second
+
+    # read-only: `m` isn't offered in the details and does nothing there
+    app.src.write = None
+    scr = FakeScreen([10, "m", "q"])
+    app.handle(scr, scr.getch())
+    assert "m mark" not in scr.text() and len(fake.analyses) == 1
+
+
 def test_tui_details_step_with_J_and_K(inv):
     from datetime import date
 
@@ -8066,7 +8116,7 @@ def test_tui_alerts_filter_select_and_details():
 
     shown: list[list[str]] = []
 
-    def pager(scr, title, lines, confirm=False):
+    def pager(scr, title, lines, confirm=False, extra=None):
         shown.append(lines)
         return scr.getch()
 
