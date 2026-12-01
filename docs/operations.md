@@ -156,6 +156,11 @@ Marking writes the same Dependency-Track analysis as `ignore` (and to the same l
 `unignore` takes it back), so it needs `DT_ADMIN_PASSWORD` in `.env`; without it the TUI is
 read-only. A finding somebody else already triaged is left alone and stays in the list.
 
+There is one ledger, `data/ignored.jsonl` on the host: `ignore`, the TUI and `unignore` write
+it from the shell, and the `dt2dojo` container appends its `[triage.*]` decisions to the same
+file (a bind mount; `./vulnflow.sh` creates it group-writable). So `unignore` can take back a
+rule's decision too, and the daily report sees what the rules closed.
+
 ## Tab completion
 
 `./vulnflow.sh completion` prints a completion script for bash and zsh (zsh through its

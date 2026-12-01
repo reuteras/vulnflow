@@ -542,6 +542,14 @@ glue_compose() {
   # each container's own slice of .env (vulnflow/envscope.py); env_file must exist for
   # every compose command, and an edited .env reaches the containers on the next up
   vulnflow glue-env >/dev/null
+  # the ignore ledger dt2dojo appends to (#181): the operator's file, group-writable, and
+  # the operator's uid/gid (the start page runs as them, dt2dojo gets the group)
+  [[ -d data/ignored.jsonl ]] &&
+    die "data/ignored.jsonl is a directory (left by an old bind mount?); remove it if empty"
+  [[ -e data/ignored.jsonl ]] || : >data/ignored.jsonl
+  chmod g+w data/ignored.jsonl
+  VULNFLOW_UID="$(id -u)" VULNFLOW_GID="$(id -g)"
+  export VULNFLOW_UID VULNFLOW_GID
   local files=(-f deploy/docker-compose.glue.yml)
   if docker network inspect "$OPENCVE_NET" >/dev/null 2>&1; then
     files+=(-f deploy/docker-compose.glue-opencve.yml)
@@ -558,9 +566,8 @@ glue_compose() {
   if [[ -f "$machines" ]]; then
     VULNFLOW_MACHINES_HOST="$(cd "$(dirname "$machines")" && pwd)/$(basename "$machines")"
     # the start page edits it as this user and keeps earlier versions here (#140)
-    VULNFLOW_UID="$(id -u)" VULNFLOW_GID="$(id -g)"
     mkdir -p data/config-history && chmod 700 data/config-history
-    export VULNFLOW_MACHINES_HOST VULNFLOW_UID VULNFLOW_GID
+    export VULNFLOW_MACHINES_HOST
     files+=(-f deploy/docker-compose.glue-machines.yml)
   fi
   # the device list (device-sboms, net:<name> projects) into dt2dojo, read-only, if it exists

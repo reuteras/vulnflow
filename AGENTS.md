@@ -83,7 +83,10 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   PORTFOLIO_MANAGEMENT); otherwise the dashboard lags a day behind DefectDojo.
 - Triage rules (`[triage.<name>]` in `machines.toml`, `config.TriageRule`, `vulnflow/rules.py`,
   every `dt2dojo` round between `prune` and duplicates): reviewed decisions applied
-  unattended through `triage.apply_ignores` (same ledger as `ignore`). Parsing is strict on
+  unattended through `triage.apply_ignores` (same ledger as `ignore`: dt2dojo bind-mounts
+  the host's `data/ignored.jsonl` over the one in its volume, with the operator's group
+  (`group_add`), and `glue_compose` creates the file group-writable first, #181; don't
+  give the container its own ledger again, the host-side readers wouldn't see it). Parsing is strict on
   purpose (reason and `review_by` required, at most a year ahead); KEV is skipped unless
   `allow_kev`. The comment carries `rule triage.<name>` (the report's "Closed by triage
   rules" reads it from the ledger) and "review by", which `prune` uses to reopen.
