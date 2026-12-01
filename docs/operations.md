@@ -150,6 +150,8 @@ The same data without a browser, on the server (over ssh):
 | `J`/`K` (in the finding) | the next / previous finding in the current list; the list cursor follows |
 | space | select several findings |
 | `m` | mark the selected (or current) findings: Not Affected with a justification, False Positive, or an accepted risk with a review date; asks for a reason and a `y` first |
+| `g` | group the findings by component version (one line each: worst tier, KEV, findings, vulnerabilities, hosts/images); Enter opens a group as a list, `g` goes back, `m` on a group marks all of it |
+| `R` | a `[triage.*]` rule for the current group (or the selected findings) to paste into the start page's triage form: component, version, vulnerabilities and projects filled in |
 | `r`, `q` | reload, quit |
 
 A finding's details have a **Fix** line: for a Debian package the Debian tracker's verdict

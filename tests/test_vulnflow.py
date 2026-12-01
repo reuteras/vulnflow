@@ -7648,6 +7648,92 @@ def test_tui_marks_a_finding_false_positive_with_confirmation(inv, tmp_path):
     assert app.status.startswith("read-only")
 
 
+def test_tui_groups_findings_by_component_version(tmp_path):
+    """#188: `g` shows one line per component version; Enter opens it, `m` marks all of
+    it with one decision, `R` shows a [triage.*] rule for the start page."""
+    from datetime import date
+
+    from vulnflow import tui
+
+    def row(comp, ver, vid, where, tier=3, kev=False):
+        return tui.FindingRow(
+            team="sysadm", project=where, project_version="13", project_uuid=where,
+            component=comp, version=ver, component_uuid=f"{where}-{comp}-{ver}", vuln_id=vid,
+            vuln_uuid=vid, severity="HIGH", tier=tier, kev=kev,
+        )  # fmt: skip
+
+    rows = [
+        row("libssh2", "1.11.1", "CVE-2026-1", "host:a"),
+        row("libssh2", "1.11.1", "CVE-2026-2", "host:a"),
+        row("libssh2", "1.11.1", "CVE-2026-1", "host:b"),
+        row("openssl", "3.5.9", "CVE-2026-7", "host:a", tier=1),
+        row("LibSSH2", "1.11.0", "CVE-2026-1", "host:c"),  # another version: its own group
+    ]
+    written: list[tuple[list[str], str]] = []
+
+    def write(targets, d):
+        written.append(([f"{r.where} {r.vuln_id}" for r in targets], d.state))
+        return f"{len(targets)} written", {r.key for r in targets}
+
+    app = tui.App(
+        tui.Sources(
+            findings=lambda: (list(rows), []),
+            alerts=lambda: [],
+            hosts=lambda w: [],
+            updates=lambda: [],
+            details=lambda r: [r.vuln_id],
+            write=write,
+        ),
+        today=date(2026, 12, 1),
+    )
+    app.reload()
+    scr = FakeScreen(["g"])
+    app.handle(scr, scr.getch())
+    app.draw(scr)
+    lines = scr.text().splitlines()
+    assert lines[1].startswith("3 groups (5 findings)")
+    assert lines[2].startswith("  P1        1 finding(s)   1 vuln(s)   1 place(s)  openssl 3.5.9")
+    assert "3 finding(s)   2 vuln(s)   2 place(s)  libssh2 1.11.1  [host:a@13, host:b@13]" in lines[3]
+    assert "m mark the group" in lines[-1]
+
+    # j to libssh2, Enter: its findings as a list; g back lands on the same group
+    for k in ("j", 10):
+        app.handle(scr, ord(k) if isinstance(k, str) else k)
+    app.draw(scr)
+    assert scr.text().splitlines()[1].startswith("group libssh2 1.11.1 (g: back)   3 shown")
+    assert [(r.where, r.vuln_id) for r in app.visible()] == [
+        ("host:a@13", "CVE-2026-1"),
+        ("host:a@13", "CVE-2026-2"),
+        ("host:b@13", "CVE-2026-1"),
+    ]
+    app.handle(scr, ord("g"))
+    g = app.current_group()
+    assert app.showing_groups and g is not None and g.key == ("libssh2", "1.11.1")
+
+    # R: a rule with the group's vulnerabilities, version and projects
+    scr = FakeScreen(["q"])
+    app.handle(scr, ord("R"))
+    shown = scr.text()
+    assert "[triage.libssh2-1-11-1]" in shown
+    assert 'vulnerabilities = ["CVE-2026-1", "CVE-2026-2"]' in shown
+    assert 'versions = ["1.11.1"]' in shown and 'projects = ["host:a", "host:b"]' in shown
+    assert "review_by = 2027-06-01" in shown
+
+    # m on the group: one decision for all three, confirmed once
+    scr = FakeScreen(["2", *_typed("Homebrew backports the fixes"), 10, "y"])
+    app.handle(scr, ord("m"))
+    assert written == [
+        (["host:a@13 CVE-2026-1", "host:b@13 CVE-2026-1", "host:a@13 CVE-2026-2"], "FALSE_POSITIVE")
+    ]
+    assert [g.key for g in app.visible_groups()] == [("openssl", "3.5.9"), ("libssh2", "1.11.0")]
+
+    # filters apply to the groups; g leaves group mode
+    app.text = "openssl"
+    assert [g.key for g in app.visible_groups()] == [("openssl", "3.5.9")]
+    app.handle(scr, ord("g"))
+    assert not app.showing_groups and app.current().component == "openssl"
+
+
 def test_tui_details_step_with_J_and_K(inv):
     from datetime import date
 
