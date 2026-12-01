@@ -44,6 +44,8 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   `finding-watch` (`vulnflow/findwatch.py`) routes Dependency-Track findings to the same
   channels by the component's CPE (`ChatChannel.matches`), one line per vulnerability across
   hosts; the team and `[chat.*]` channels share one record in `data/findings-notified.json`.
+  It holds back NVD "every version" matches (`disputed.any_version_reason`, offline
+  `NvdFeeds`: cached indexes only, never a feed download in a round).
 - KEV channels: `kev-watch` (`vulnflow/kevwatch.py`, every `dt2dojo` round) posts new KEV
   entries to the team and SOC channels once per CVE, and to a channel per catalog
   (`CATALOG_CHANNELS`: `VULNFLOW_KEV_WEBHOOK_CISA` / `_VULNCHECK`, created by `mm-bootstrap`)

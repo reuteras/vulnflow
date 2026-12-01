@@ -27,6 +27,12 @@ there without posting it, and so does a channel without a webhook, so setting on
 posts only what is new from then on. An unreadable state file counts as a first run (logged),
 so it can't stop dt2dojo's imports.
 
+NVD data errors are held back: a finding whose CVE (or its CVE alias) NVD lists for every
+version of the component's vendor:product, published more than two years ago (`disputed`'s
+ANY-VERSION), is not posted, only listed as held in the round's output. The check reads
+the NVD indexes already in data/nvd and never downloads a feed; a year without an index
+isn't held. Close such findings for good with a [triage.*] rule.
+
 Noisy products ([chat.<name>] in machines.toml, as in the receiver): a finding whose
 component CPE matches goes to that channel (VULNFLOW_CHAT_WEBHOOK_<NAME>) instead of the
 team's, one line per vulnerability naming every host and team it is on. Without the
@@ -100,6 +106,7 @@ class Notice:
 class WatchResult:
     baseline: dict[str, int] = field(default_factory=dict)  # channel -> findings recorded
     sent: dict[str, list[Notice]] = field(default_factory=dict)  # channel -> notices posted
+    held: list[tuple[Ranked, str]] = field(default_factory=list)  # not posted, and why
     errors: list[str] = field(default_factory=list)
 
 
@@ -268,10 +275,14 @@ def watch(
     now: float | None = None,
     dry_run: bool = False,
     channels: list[ChatChannel] | None = None,
+    hold: Callable[[Ranked], str | None] | None = None,
 ) -> WatchResult:
     """One round: what is new per channel since the last one, posted and recorded.
     senders: "team", "soc", "page" and "chat:<name>" per [chat.*] channel; a [chat.*]
-    channel without a sender leaves its findings in the team channel."""
+    channel without a sender leaves its findings in the team channel. hold: why a
+    finding is not worth a message (e.g. NVD lists every version of the product), None to
+    post it; held findings are listed in the result and not recorded, so one that stops
+    being held is new then."""
     res = WatchResult()
     now = time.time() if now is None else now
     chat_min = inv.rules.chat_min_tier
@@ -285,8 +296,14 @@ def watch(
         k = key(r)
         if k not in best or r.tier < best[k].tier:
             best[k] = r
-    routed = {k: chat_channel_for(r, active) for k, r in best.items()}
     limit = max(chat_min, soc_min_tier, 1, *(c.min_tier or 0 for c in active))
+    if hold is not None:  # only what could be posted: no lookups for every P3/P4
+        for k, r in list(best.items()):
+            why = hold(r) if r.tier <= limit else None
+            if why:
+                res.held.append((r, why))
+                del best[k]
+    routed = {k: chat_channel_for(r, active) for k, r in best.items()}
     for k, r in best.items():
         if r.tier <= limit:
             state.setdefault(k, {})["seen"] = now
