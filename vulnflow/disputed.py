@@ -209,8 +209,13 @@ class NvdFeeds:
         ttl_seconds: int = 24 * 3600,
         url: str = FEED_URL,
         notify: Callable[[str], None] | None = None,
+        offline: bool = False,
     ):
+        """offline: only the indexes already in data/nvd, whatever their age; never a
+        download (finding-watch runs in every dt2dojo round and must not fetch a ~580 MB
+        year feed; `disputed` keeps them current)."""
         self.dir = cache_dir / "nvd"
+        self.offline = offline
         self.ttl = ttl_seconds
         self.http = Http(url, transport=transport, timeout=600)
         self.notify = notify or (lambda msg: None)
@@ -234,6 +239,9 @@ class NvdFeeds:
                 cached = None
         current = bool(cached) and (cached or {}).get("format") == INDEX_FORMAT
         loaded: _YearIndex | None = None
+        if self.offline:
+            self._years[year] = _YearIndex.of(cached) if current and cached else None
+            return self._years[year]
         try:
             if current and cached and time.time() - index.stat().st_mtime < self.ttl:
                 loaded = _YearIndex.of(cached)
@@ -317,6 +325,20 @@ def _cpe_product(cpe: str) -> str:
     return f"{parts[3]}:{parts[4]}" if cpe.startswith("cpe:2.3:") and len(parts) > 5 else ""
 
 
+def any_version_reason(nvd: NvdFeeds, vuln_id: str, cpe: str, version: str, cutoff: date) -> str | None:
+    """Why NVD's data, not the component, makes this a finding: NVD lists the component's
+    vendor:product as vulnerable in every version and the CVE was published before
+    `cutoff`; None otherwise (or when NVD can't say)."""
+    product = _cpe_product(cpe)
+    av = nvd.any_version(vuln_id) if product and vuln_id.startswith("CVE-") else None
+    if av and product in av[1] and av[0] and av[0] < cutoff.isoformat():
+        return (
+            f"NVD lists {product} as vulnerable in every version (no version range); "
+            f"published {av[0]}, installed {version or '?'}"
+        )
+    return None
+
+
 def disputed_findings(
     inv: Inventory,
     dt: DependencyTrack,
@@ -360,16 +382,12 @@ def disputed_findings(
             hit = disputed_marker(desc)
             where = "in its CVE record"
         c: dict[str, Any] = f.get("component") or {}
-        if hit is None and nvd is not None and any_version_years > 0 and vid.startswith("CVE-"):
-            product = _cpe_product(str(c.get("cpe") or ""))
-            av = nvd.any_version(vid) if product else None
-            if av and product in av[1] and av[0] and av[0] < cutoff.isoformat():
-                where = "in NVD"
-                hit = (
-                    "ANY-VERSION",
-                    f"NVD lists {product} as vulnerable in every version (no version range); "
-                    f"published {av[0]}, installed {c.get('version', '?')}",
-                )
+        if hit is None and nvd is not None and any_version_years > 0:
+            why = any_version_reason(
+                nvd, vid, str(c.get("cpe") or ""), str(c.get("version") or ""), cutoff
+            )
+            if why:
+                where, hit = "in NVD", ("ANY-VERSION", why)
         if hit is None:
             continue
         marker, text = hit

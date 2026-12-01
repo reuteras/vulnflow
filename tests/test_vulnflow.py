@@ -5322,6 +5322,63 @@ def test_finding_watch_notifies_once_per_channel(inv, tmp_path):
     assert set(res.sent) == {"team", "soc", "page"} and state.read_text() == before
 
 
+def test_finding_watch_holds_back_nvd_every_version_matches(inv, tmp_path, monkeypatch, capsys):
+    """NVD listing every version of a product for an old CVE is a data error (`disputed`
+    flags it ANY-VERSION): finding-watch doesn't post it, from the cached NVD index only."""
+    from vulnflow.__main__ import _finding_watch
+    from vulnflow.disputed import INDEX_FORMAT, NvdFeeds
+    from vulnflow.findwatch import STATE_FILE, watch
+
+    index = tmp_path / "nvd" / "nvdcve-2.0-2010.flags.json"
+    index.parent.mkdir(parents=True)
+    index.write_text(
+        json.dumps(
+            {
+                "format": INDEX_FORMAT,
+                "sha256": "x",
+                "ids": ["CVE-2010-1179"],
+                "flags": {},
+                "anyver": {"CVE-2010-1179": ["2010-04-05", ["apple:safari"]]},
+            }
+        )
+    )
+    os.utime(index, (0, 0))  # however old: offline never refreshes it
+    t = FakeTransport({})
+    nvd = NvdFeeds(tmp_path, transport=t, offline=True)
+    assert nvd.any_version("CVE-2010-1179") == ("2010-04-05", {"apple:safari"})
+    assert nvd.any_version("CVE-2024-1") is None  # no index for 2024: no answer, no download
+    assert t.calls == []
+
+    safari = "cpe:2.3:a:apple:safari:27.2:*:*:*:*:*:*:*"
+    bad = _ranked(vuln_id="CVE-2010-1179", component="Safari", version="27.2", cpe=safari)
+    ghsa = _ranked(vuln_id="GHSA-xxxx", aliases=["CVE-2010-1179"], component="Safari", cpe=safari,
+                   project="host:mac")  # fmt: skip
+    other = _ranked(vuln_id="CVE-2010-1179", component="iOS", cpe="cpe:2.3:o:apple:iphone_os:1")
+    real = _ranked(vuln_id="CVE-2026-9")
+
+    # watch(): a held finding isn't posted or recorded
+    state = tmp_path / "w.json"
+    state.write_text("{}")  # not a first run
+    sent: list[str] = []
+    res = watch(
+        inv, [bad, real], state, {"team": sent.append}, hold=lambda r: "nvd" if r is bad else None
+    )
+    assert [(r.vuln_id, why) for r, why in res.held] == [("CVE-2010-1179", "nvd")]
+    assert [n.finding.vuln_id for n in res.sent["team"]] == ["CVE-2026-9"]
+    assert "host:web|Safari|CVE-2010-1179" not in json.loads(state.read_text())
+
+    # the CLI: NVD's own id or a GHSA's CVE alias, only for the component NVD lists
+    (tmp_path / STATE_FILE).write_text("{}")
+    sent.clear()
+    monkeypatch.setenv("VULNFLOW_CHAT_WEBHOOK", "http://chat.test/hooks/x")
+    monkeypatch.setattr("vulnflow.receiver.chat_sender", lambda url: sent.append)
+    assert _finding_watch(inv, [bad, ghsa, other, real], tmp_path, dry_run=False) == 0
+    out = capsys.readouterr().out
+    assert out.count("held  finding-watch") == 2
+    assert "NVD lists apple:safari as vulnerable in every version" in out
+    assert "CVE-2010-1179" in sent[0] and "iOS" in sent[0] and "Safari" not in sent[0]
+
+
 def test_finding_watch_routes_noisy_products_to_their_channel(inv, tmp_path):
     """[chat.*] as in the receiver: kernel findings leave the team channel for #linux, one
     line per vulnerability naming every host; SOC and paging are unaffected."""

@@ -236,8 +236,25 @@ def _finding_watch(
 ) -> int:
     """`finding-watch` (and every dt2dojo round): new P1/P2 findings to chat, P1 on critical
     assets to paging, see findwatch.py. channels: [chat.*] from machines.toml."""
+    from datetime import date, timedelta
+
+    from .disputed import NvdFeeds, any_version_reason
     from .findwatch import CHAT_PREFIX, STATE_FILE, Sender, page_sender, watch
+    from .patches import cve_id
     from .receiver import chat_sender
+
+    # NVD data errors (every version of a product listed as vulnerable, CVE older than two
+    # years, as `disputed` flags them) are held back: only the cached NVD indexes, no download
+    nvd = NvdFeeds(data_dir, offline=True)
+    cutoff = date.today() - timedelta(days=round(2 * 365.25))
+
+    def hold(r: Ranked) -> str | None:
+        ids = dict.fromkeys(i for i in (cve_id(r.vuln_id), *map(cve_id, r.aliases)) if i)
+        for cve in ids:  # a GHSA finding: its CVE alias
+            why = any_version_reason(nvd, cve, r.cpe, r.version, cutoff)
+            if why:
+                return why
+        return None
 
     chat: dict[str, Sender | None] = {
         CHAT_PREFIX + c.name: chat_sender(env(c.webhook_env))
@@ -270,7 +287,12 @@ def _finding_watch(
         dependency_track_url=_dt_ui_url(),
         dry_run=dry_run,
         channels=channels,
+        hold=hold,
     )
+    for r, why in res.held:
+        print(
+            f"  held  finding-watch: [{r.tier_name}] {r.vuln_id} {r.team}/{r.where} {r.component}: {why}"
+        )
     for channel, n in sorted(res.baseline.items()):
         print(f"  ok    finding-watch {channel}: {n} finding(s) recorded, not posted")
     for channel, notices in sorted(res.sent.items()):
