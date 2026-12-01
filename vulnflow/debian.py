@@ -141,9 +141,20 @@ class DebianTracker:
         if self._index is not None:
             return self._index
         if not self._fresh_on_disk():
-            r = self.http.get("")
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_bytes(r.body)
+            try:
+                r = self.http.get("")
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self.path.with_suffix(".tmp")
+                tmp.write_bytes(r.body)
+                tmp.replace(self.path)  # never a half-written file for the next reader
+            except Exception as e:
+                if not self.path.is_file():
+                    raise
+                log.warning(
+                    "Debian tracker download failed (%s); using the copy from %s",
+                    e,
+                    time.strftime("%Y-%m-%d", time.localtime(self.path.stat().st_mtime)),
+                )
         data = json.loads(self.path.read_bytes())
         idx: dict[str, dict[str, dict[str, Any]]] = {}
         for pkg, cves in data.items():

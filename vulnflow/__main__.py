@@ -1164,11 +1164,12 @@ def _tui(a: argparse.Namespace, inv: Inventory) -> int:
     def updates() -> list[str]:
         return updates_report(check(Path("."), Path(a.env_file))).splitlines()
 
-    # the Fix line of a Debian finding: the tracker file as it is, whatever its age (the
-    # line says how old); downloaded (~90 MB) only when there is none, on the first look
+    # the Fix line of a Debian finding: the tracker file, refreshed (~90 MB) at most once a
+    # day like everywhere else, on the first Debian finding looked at; a failed download
+    # falls back to the old file (the line says how old)
     from .debian import DebianTracker
 
-    tracker = DebianTracker(Path(a.data_dir), ttl_seconds=10**9)
+    tracker = DebianTracker(Path(a.data_dir))
 
     write = None
     if env("DT_ADMIN_PASSWORD"):

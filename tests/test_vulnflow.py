@@ -7993,6 +7993,17 @@ def test_tui_details_say_whether_a_fix_exists(tmp_path):
     )
     assert len(t.calls) == 1  # downloaded once (no copy yet), then the cached index
 
+    # an old copy: refreshed; a failed refresh falls back to it, and the line says how old
+    old = time.time() - 9 * 86400
+    os.utime(tracker.path, (old, old))
+    gone = FakeTransport({"GET /tracker/data/json": Response(404, b"", {})})
+    down = DebianTracker(tmp_path, transport=gone)
+    lines = tui.fix_lines(row(deb.format(ver), ver, "CVE-2026-9"), None, down)
+    assert lines == [
+        "Fix:        unknown (no Debian tracker entry for CVE-2026-9 in trixie)",
+        "            (tracker data is 9 days old)",
+    ]
+
     # not Debian: DT's fixed versions, and the one for the installed branch
     def vuln(m, url, h, b):
         if "GHSA-1" in url:
