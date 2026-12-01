@@ -11,11 +11,14 @@
 <header>
   <h1>vulnflow</h1>
   {% if user %}
+  <div class="right">
+  {% if queue_on %}{% set n = queued_count() %}<a class="queued{% if n %} waiting{% endif %}" href="/triage/requests" title="decisions waiting for the next dt2dojo round">{{ n }} queued</a>{% endif %}
   <form method="post" action="/logout">
     <span class="who">{{ user.name }}</span>
     <input type="hidden" name="csrf" value="{{ csrf_token() }}">
     <button type="submit">Log out</button>
   </form>
+  </div>
   {% elif sso %}
   <a class="btn" href="/login">Log in with Tailscale</a>
   {% endif %}

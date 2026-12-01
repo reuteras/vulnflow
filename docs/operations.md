@@ -191,6 +191,8 @@ again and writes it with the maintenance key, exactly as the TUI would: same led
 the comment names who decided (`…; decided by <login>; reviewed … via vulnflow
 web`). A request not applied within 7 days is dropped. "Queued decisions" shows each one
 as queued, written, already, kept, refused (with the reason) or expired.
+The header of every start page shows how many decisions in your teams are still waiting
+("2 queued"), linking to that list.
 
 The list is cached for ten minutes ("reload" fetches it again, at most once a minute), so
 a finding decided elsewhere can show for a while. finding-watch's chat lines link to the
