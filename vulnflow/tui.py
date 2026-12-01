@@ -792,7 +792,74 @@ def _wrap(s: str, w: int) -> list[str]:
     return [s[i : i + w] for i in range(0, len(s), w)]
 
 
-def finding_details(r: FindingRow, dt: DependencyTrack | None) -> list[str]:
+FIX_LABEL = "Fix:        "
+FIX_INDENT = " " * len(FIX_LABEL)
+
+
+def fix_lines(r: FindingRow, dt: DependencyTrack | None, tracker: Any = None) -> list[str]:
+    """Is there a fix, and which? Debian packages: the Debian tracker's verdict for the
+    installed release (a debian.DebianTracker; `vulnflow debian` uses the same). Anything
+    else: the fixed versions Dependency-Track has from the vulnerability's source (GitHub,
+    OSV; NVD records have none), with the one for the installed branch. Nothing is sent to
+    an outside service here."""
+    from .debian import fix_action, installed_version, parse_deb_purl
+    from .patches import cve_id, is_debian_package
+    from .versions import recommend
+
+    if is_debian_package(r.purl):
+        parsed = parse_deb_purl(r.purl)
+        cve = cve_id(r.vuln_id)
+        if tracker is None or parsed is None or not cve or not parsed[1]:
+            return [f"{FIX_LABEL}unknown (Debian tracker not available for this package)"]
+        try:
+            info = tracker.lookup(cve, parsed[0], parsed[1])
+        except Exception as e:
+            return [f"{FIX_LABEL}unknown (Debian tracker: {e})"]
+        if info is None:
+            return [f"{FIX_LABEL}unknown (no Debian tracker entry for {cve} in {parsed[1]})"]
+        installed = installed_version(r.purl, r.version)
+        action = fix_action(installed, info.status, info.fixed)
+        where = f"Debian {info.release}, source package {info.package}"
+        if action == "update":
+            out = [f"{FIX_LABEL}update to {info.fixed} or newer ({where}); installed {installed}"]
+        elif action == "fixed":
+            what = "never affected" if info.fixed == "0" else f"already fixed in {info.fixed}"
+            out = [f"{FIX_LABEL}none needed: {what}, installed {installed} ({where}); a false match"]
+        elif action == "no-fix":
+            out = [f"{FIX_LABEL}none yet: {info.status} in {where}, urgency {info.urgency or '?'}"]
+        else:
+            out = [
+                f"{FIX_LABEL}unknown: Debian says {info.status or '?'} ({where}), can't compare versions"
+            ]
+        if info.note:
+            out.append(f"{FIX_INDENT}Debian: {info.note}")
+        age = getattr(tracker, "age_days", None)
+        if isinstance(age, (int, float)) and age >= 2:
+            out.append(f"{FIX_INDENT}(tracker data is {int(age)} days old)")
+        return out
+    if dt is None or not r.source:
+        return [f"{FIX_LABEL}unknown"]
+    try:
+        rec = dt.vulnerability(r.source, r.vuln_id) or {}
+    except Exception as e:
+        return [f"{FIX_LABEL}unknown (could not read the vulnerability: {e})"]
+    patched = [x.strip() for x in str(rec.get("patchedVersions") or "").split(",") if x.strip()]
+    if not patched:
+        return [
+            f"{FIX_LABEL}unknown: {r.source} records no fixed version"
+            + (" (NVD never does)" if r.source == "NVD" else ""),
+            f"{FIX_INDENT}`python3 -m vulnflow patches --osv` asks OSV",
+        ]
+    best = recommend(r.version, patched)
+    out = [f"{FIX_LABEL}fixed in {', '.join(patched)}"]
+    if best:
+        out.append(f"{FIX_INDENT}for {r.version}: update to {best}")
+    return out
+
+
+def finding_details(
+    r: FindingRow, dt: DependencyTrack | None, fix: Callable[[FindingRow], list[str]] | None = None
+) -> list[str]:
     out = [
         f"Team:       {r.team}",
         f"Project:    {r.where}",
@@ -801,6 +868,7 @@ def finding_details(r: FindingRow, dt: DependencyTrack | None) -> list[str]:
         f"CVE:        {r.vuln_id} ({r.source or '?'}), severity {r.severity.lower()}"
         + (f", in {r.kev_source or 'CISA'} KEV" if r.kev else ""),
         *([f"Tier:       P{r.tier}", *(f"  - {x}" for x in r.reasons)] if r.tier else []),
+        *(fix(r) if fix is not None else []),
         "",
         r.description or "(no description in Dependency-Track)",
         "",

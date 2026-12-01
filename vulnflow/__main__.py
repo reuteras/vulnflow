@@ -1072,6 +1072,12 @@ def _tui(a: argparse.Namespace, inv: Inventory) -> int:
     def updates() -> list[str]:
         return updates_report(check(Path("."), Path(a.env_file))).splitlines()
 
+    # the Fix line of a Debian finding: the tracker file as it is, whatever its age (the
+    # line says how old); downloaded (~90 MB) only when there is none, on the first look
+    from .debian import DebianTracker
+
+    tracker = DebianTracker(Path(a.data_dir), ttl_seconds=10**9)
+
     write = None
     if env("DT_ADMIN_PASSWORD"):
         write = tui.make_writer(
@@ -1085,7 +1091,9 @@ def _tui(a: argparse.Namespace, inv: Inventory) -> int:
                 alerts=lambda: tui.read_alerts(a.alerts),
                 hosts=hosts,
                 updates=updates,
-                details=lambda r: tui.finding_details(r, dt),
+                details=lambda r: tui.finding_details(
+                    r, dt, fix=lambda x: tui.fix_lines(x, dt, tracker)
+                ),
                 write=write,
                 opencve_url=env("OPENCVE_URL"),
             )

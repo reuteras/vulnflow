@@ -125,6 +125,14 @@ class DebianTracker:
         self.http = Http(url, transport=transport, timeout=180)
         self._index: dict[str, dict[str, dict[str, Any]]] | None = None
 
+    @property
+    def age_days(self) -> float | None:
+        """How old the cached file is, None when there is none."""
+        try:
+            return (time.time() - self.path.stat().st_mtime) / 86400
+        except OSError:
+            return None
+
     def _fresh_on_disk(self) -> bool:
         return self.path.is_file() and (time.time() - self.path.stat().st_mtime) < self.ttl
 
