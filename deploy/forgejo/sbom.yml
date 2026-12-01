@@ -22,9 +22,6 @@ on:
     - cron: "23 5 * * *"
   workflow_dispatch:
 
-permissions:
-  contents: read
-
 jobs:
   sbom:
     runs-on: docker
@@ -76,14 +73,20 @@ jobs:
         env:
           DT_URL: ${{ vars.DT_URL }}
           DT_TEAM: ${{ vars.DT_TEAM || 'dev' }}
-          PROJECT: ${{ github.event.repository.name }}
           SYFT_FILE_METADATA_SELECTION: none # packages only, no per-file entries
           DT_API_KEY: ${{ secrets.DT_API_KEY }}
         # checkov:skip=CKV_SECRET_6: no secret here, the key comes from secrets.DT_API_KEY
         run: |
           set -eu
           trap 'rm -f payload.json dt-headers' EXIT
+          # github.event.repository is missing on Forgejo schedule events, so take
+          # the name from GITHUB_REPOSITORY (owner/name), which every event sets.
+          PROJECT="${GITHUB_REPOSITORY##*/}"
           version="$(git describe --tags --always)"
+          if [ -z "${PROJECT}" ] || [ -z "${version}" ] || [ -z "${DT_TEAM}" ]; then
+            echo "::error::empty project name, version or team"
+            exit 1
+          fi
           # The values go into JSON by hand below, so allow only plain names.
           case "${PROJECT}${version}${DT_TEAM}" in
             *[!A-Za-z0-9._+-]*) echo "::error::unexpected characters in name, version or team"; exit 1 ;;
@@ -102,7 +105,7 @@ jobs:
           # the key goes to curl in a file, not on its command line
           umask 077
           printf 'X-Api-Key: %s\n' "${DT_API_KEY}" > dt-headers
-          curl -fsS -X PUT "${DT_URL%/}/api/v1/bom" \
+          curl -sS --fail-with-body -X PUT "${DT_URL%/}/api/v1/bom" \
             -H @dt-headers -H "Content-Type: application/json" \
             --data @payload.json
           echo

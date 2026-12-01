@@ -109,6 +109,11 @@ The daily run matters: `prune` deactivates the newest version of a `kind-*` proj
 the lists. Each commit makes a new version; the old ones are retired two days after a
 newer one is uploaded.
 
+Copies made before the template took the project name from `GITHUB_REPOSITORY` fail every
+scheduled run with `curl: (22) ... error: 400`: Forgejo's `schedule` event has no
+`github.event.repository`, so the project name was empty. Push runs still work, which hides
+it until `prune` retires the project. Copy the template again.
+
 ## From GitHub releases
 
 A project that builds on GitHub can't reach Dependency-Track when vulnflow is only on the
