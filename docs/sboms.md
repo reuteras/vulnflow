@@ -475,6 +475,11 @@ echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
   python, ...). Expect misses. Pin the ones you care about in `[cpe_map]` of `machines.toml`
   (`ripgrep = "burntsushi:ripgrep"`), and use OpenCVE product subscriptions for the rest:
   they work on vendor/product names and need no SBOM.
+- **Homebrew patches security fixes in** with a new revision (`libssh2 1.11.1_7`), and NVD
+  only knows `1.11.1`. The agent reports the version without `_N`, plus the revision and the
+  advisories the installed formula's patches `resolves` (read from the Cellar's copy of the
+  formula, no network) as properties; every `dt2dojo` round (`brew-backports`) marks those
+  findings Not Affected. Hosts need the agent from 2026-12 or later for this.
 - A cask also shows up as an app (two entries for the same program). Harmless, a bit noisy.
 - `~/.cargo/bin` only yields components for binaries built with `cargo auditable`; for others
   syft finds nothing.

@@ -191,7 +191,8 @@ def dt_to_dojo(
     With a `maintenance` client (DT_MAINTENANCE_API_KEY) each round starts with `prune`:
     decisions carried to new versions, stale versions deactivated and closed in DefectDojo,
     then the Debian tracker's verdicts on new package versions (`debauto.auto_triage`, with
-    `data_dir`), then machines.toml's [triage.*] rules (`apply_rules`, ledger in `data_dir`), then
+    `data_dir`) and the fixes Homebrew backported (`brewfix.backports`), then machines.toml's
+    [triage.*] rules (`apply_rules`, ledger in `data_dir`), then
     `suppress_duplicates`: one finding per alias group stays open, decisions are copied to
     aliases (record in `data_dir`/duplicates.json). When any of these wrote something, DT's
     metrics are recalculated (`refresh_metrics`), or its dashboard lags until the next day.
@@ -223,6 +224,18 @@ def dt_to_dojo(
             deb_writes = da.written
             rep.done += [f"{tag}debian: {line}" for line in da.written]
             rep.errors += [f"debian: {e}" for e in da.errors]
+        # findings Homebrew patched (#190): the agent's vulnflow:homebrew:resolves
+        from .brewfix import backports
+
+        bf = backports(
+            inv,
+            maintenance,
+            apply=not dry_run,
+            ledger=data_dir / "ignored.jsonl" if data_dir is not None else None,
+        )
+        deb_writes = [*deb_writes, *bf.written]
+        rep.done += [f"{tag}homebrew: {line}" for line in bf.written]
+        rep.errors += [f"homebrew: {e}" for e in bf.errors]
         rule_writes: list[str] = []
         if machines is not None and machines.triage_rules:
             from .rules import apply_rules

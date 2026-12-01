@@ -83,6 +83,12 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   skips projects with a row for today), so a `dt2dojo` round that wrote analyses (prune,
   triage rules, duplicates) ends with `jobs.refresh_metrics` (maintenance key,
   PORTFOLIO_MANAGEMENT); otherwise the dashboard lags a day behind DefectDojo.
+- Homebrew backports (`vulnflow/brewfix.py`, `brew-backports`, every `dt2dojo` round after
+  `debian-auto`): the agent keeps Homebrew's version without `_N` for NVD and adds
+  `vulnflow:homebrew:revision` / `vulnflow:homebrew:resolves` (the installed formula's
+  `resolves` lines, read from the Cellar, no network); findings whose id or alias is listed
+  become NOT_AFFECTED (CODE_NOT_PRESENT). Never fetch formulae per package: that would tell
+  GitHub what the hosts run.
 - Debian tracker verdicts (`vulnflow/debauto.py`, `debian-auto`, every `dt2dojo` round
   between `prune` and the triage rules, maintenance key): a package update is a new DT
   component, so the round marks `fixed` rows NOT_AFFECTED and carries a person's accepted
