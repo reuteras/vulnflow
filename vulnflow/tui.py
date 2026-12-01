@@ -4,7 +4,9 @@ Four tabs, read from the same places as the reports:
 
     1 Findings   open Dependency-Track findings of every team (active projects,
                  unsuppressed), with KEV marks; filter by team, severity and text;
-                 Enter shows one (description, where on disk), `m` marks it
+                 Enter shows one (description, fix, where on disk), `m` marks it;
+                 `g` groups them by component version (Enter opens a group, `m` marks
+                 all of it), `R` shows a [triage.*] rule for the start page
     2 Alerts     the receiver's alerts.jsonl, newest first, with each CVE's title and why
                  it notified; by default only changes that notified (`n` shows all
                  logged ones); filter by team, tier, KEV and text; Enter shows one
@@ -60,8 +62,12 @@ TABS = ("Findings", "Alerts", "Hosts", "Updates")
 ESC = 27
 ENTER_KEYS = (10, 13, curses.KEY_ENTER)
 HELP = (
-    "1-4 tabs  j/k move  / text  t team  s severity  p tier  space select  "
-    "Enter show (J/K next/prev)  m mark  r reload  q quit"
+    "1-4 tabs  j/k move  / text  t team  s severity  p tier  g groups  space select  "
+    "Enter show (J/K next/prev)  m mark  R rule  r reload  q quit"
+)
+GROUP_HELP = (
+    "1-4 tabs  j/k move  / text  t team  s severity  p tier  g list  Enter open group  "
+    "m mark the group  R rule  r reload  q quit"
 )
 ALERT_HELP = (
     "1-4 tabs  j/k move  / text  t team  p tier  e KEV only  n all/notified  "
@@ -186,6 +192,92 @@ def finding_line(r: FindingRow, width: int, selected: bool = False) -> str:
     tier = f"P{r.tier}" if r.tier else "  "
     head = f"{mark} {tier} {r.severity[:4]:<4} {kev} {r.vuln_id:<20} {r.team:<7}"
     return f"{head} {r.component} {r.version}  {r.where}"[:width]
+
+
+@dataclass
+class Group:
+    """One component version and its findings (#188): decisions are usually per cause,
+    e.g. one library version on several hosts with several CVEs."""
+
+    component: str
+    version: str
+    rows: list[FindingRow]
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return (self.component.lower(), self.version)
+
+    @property
+    def tier(self) -> int:
+        return min((r.tier for r in self.rows if r.tier), default=0)
+
+    @property
+    def kev(self) -> bool:
+        return any(r.kev for r in self.rows)
+
+    @property
+    def vulns(self) -> list[str]:
+        return sorted({r.vuln_id for r in self.rows})
+
+    @property
+    def places(self) -> list[str]:
+        return sorted({r.where for r in self.rows})
+
+
+def group_key(r: FindingRow) -> tuple[str, str]:
+    return (r.component.lower(), r.version)
+
+
+def group_rows(rows: Iterable[FindingRow]) -> list[Group]:
+    """Findings by component version: the most urgent first, then the biggest."""
+    groups: dict[tuple[str, str], Group] = {}
+    for r in sort_rows(rows):
+        groups.setdefault(group_key(r), Group(r.component, r.version, [])).rows.append(r)
+    return sorted(
+        groups.values(),
+        key=lambda g: (g.tier or 9, not g.kev, -len(g.rows), g.component.lower(), g.version),
+    )
+
+
+def group_line(g: Group, width: int) -> str:
+    tier = f"P{g.tier}" if g.tier else "  "
+    kev = "KEV" if g.kev else "   "
+    places = ", ".join(g.places)
+    counts = f"{len(g.rows):>4} finding(s) {len(g.vulns):>3} vuln(s) {len(g.places):>3} place(s)"
+    head = f"  {tier} {kev} {counts}"
+    return f"{head}  {g.component} {g.version}  [{places}]"[:width]
+
+
+def rule_toml(rows: list[FindingRow], today: date) -> list[str]:
+    """A [triage.*] rule for these findings, to paste into the start page's triage form (the
+    only writer of machines.toml): their component, version, vulnerabilities and projects.
+    State, reason and review date are for the reviewer to fill in."""
+    import re
+
+    comp = rows[0].component
+    versions = sorted({r.version for r in rows})
+    vulns = sorted({r.vuln_id for r in rows})
+    projects = sorted({r.project for r in rows})
+    slug = re.sub(r"[^a-z0-9]+", "-", f"{comp}-{versions[0] if len(versions) == 1 else ''}".lower())
+    review = date(today.year + (today.month + 5) // 12, (today.month + 5) % 12 + 1, 1)
+
+    def toml_list(xs: list[str]) -> str:
+        return "[" + ", ".join(json.dumps(x) for x in xs) + "]"
+
+    return [
+        "A [triage.*] rule for these findings: paste it into the start page (Configuration,",
+        "triage rules), or copy the values into its form. Fill in the state and reason.",
+        "",
+        f"[triage.{slug.strip('-')[:60]}]",
+        f"vulnerabilities = {toml_list(vulns)}",
+        f"component = {json.dumps(comp)}",
+        f"versions = {toml_list(versions)}",
+        f"projects = {toml_list(projects)}",
+        'state = "NOT_AFFECTED"  # or FALSE_POSITIVE, or EXPLOITABLE with a response',
+        'justification = "CODE_NOT_REACHABLE"  # NOT_AFFECTED only',
+        'reason = "..."',
+        f"review_by = {review.isoformat()}",
+    ]
 
 
 @dataclass
@@ -433,6 +525,9 @@ class App:
     a_kev: bool = False
     a_all: bool = False  # `n`: also the changes that were only logged
     a_text: str = ""
+    # Findings by component version (#188): `g` toggles; Enter opens one group as a list
+    grouped: bool = False
+    group: tuple[str, str] | None = None
 
     # ---- data
     def reload(self) -> None:
@@ -446,7 +541,17 @@ class App:
         )
 
     def visible(self) -> list[FindingRow]:
-        return filter_rows(self.rows, self.team, self.min_sev, self.text, self.max_tier)
+        rows = filter_rows(self.rows, self.team, self.min_sev, self.text, self.max_tier)
+        if self.group is not None:
+            rows = [r for r in rows if group_key(r) == self.group]
+        return rows
+
+    def visible_groups(self) -> list[Group]:
+        return group_rows(filter_rows(self.rows, self.team, self.min_sev, self.text, self.max_tier))
+
+    @property
+    def showing_groups(self) -> bool:
+        return self.tab == 0 and self.grouped and self.group is None
 
     def teams(self) -> list[str]:
         return sorted({r.team for r in self.rows})
@@ -507,24 +612,35 @@ class App:
                 attr = curses.A_REVERSE if self.top + i == self.pos else 0
                 _put(scr, 2 + len(notes) + i, alert_line(a, w), w, attr)
         elif self.tab == 0:
-            rows = self.visible()
-            self._follow(len(rows), body)
             tier = f"<=P{self.max_tier}" if self.max_tier else "all"
             filt = (
                 f"team={self.team or 'all'} tier={tier} severity>={self.min_sev or 'any'} "
                 f"text={self.text or '-'}"
             )
-            _put(scr, 1, f"{len(rows)} shown, {len(self.selected)} selected   {filt}", w)
-            for i, r in enumerate(rows[self.top : self.top + body]):
-                attr = curses.A_REVERSE if self.top + i == self.pos else 0
-                _put(scr, 2 + i, finding_line(r, w, r.key in self.selected), w, attr)
+            if self.showing_groups:
+                groups = self.visible_groups()
+                self._follow(len(groups), body)
+                total = sum(len(g.rows) for g in groups)
+                _put(scr, 1, f"{len(groups)} groups ({total} findings)   {filt}", w)
+                for i, g in enumerate(groups[self.top : self.top + body]):
+                    attr = curses.A_REVERSE if self.top + i == self.pos else 0
+                    _put(scr, 2 + i, group_line(g, w), w, attr)
+            else:
+                rows = self.visible()
+                self._follow(len(rows), body)
+                where = f"group {self.group[0]} {self.group[1]} (g: back)   " if self.group else ""
+                _put(scr, 1, f"{where}{len(rows)} shown, {len(self.selected)} selected   {filt}", w)
+                for i, r in enumerate(rows[self.top : self.top + body]):
+                    attr = curses.A_REVERSE if self.top + i == self.pos else 0
+                    _put(scr, 2 + i, finding_line(r, w, r.key in self.selected), w, attr)
         else:
             lines = self.tab_lines(w, body)
             self.pos = max(0, min(self.pos, len(lines) - 1))
             self.top = max(0, min(self.top, max(0, len(lines) - body)))
             for i, line in enumerate(lines[self.top : self.top + body]):
                 _put(scr, 1 + i, line, w)
-        _put(scr, h - 1, (self.status or (ALERT_HELP if self.tab == 1 else HELP)), w, curses.A_BOLD)
+        help_text = ALERT_HELP if self.tab == 1 else GROUP_HELP if self.showing_groups else HELP
+        _put(scr, h - 1, self.status or help_text, w, curses.A_BOLD)
         scr.refresh()
 
     def _follow(self, n: int, body: int) -> None:
@@ -610,10 +726,45 @@ class App:
                 return
 
     def current(self) -> FindingRow | None:
+        if self.showing_groups:
+            return None
         rows = self.visible()
         return rows[self.pos] if 0 <= self.pos < len(rows) else None
 
+    def current_group(self) -> Group | None:
+        groups = self.visible_groups()
+        return groups[self.pos] if self.showing_groups and 0 <= self.pos < len(groups) else None
+
     def _findings_key(self, scr: Screen, k: int) -> None:
+        if k == ord("g"):
+            if self.group is not None:  # back from a group to the groups, on that group
+                key, self.group = self.group, None
+                keys = [g.key for g in self.visible_groups()]
+                self.pos = keys.index(key) if key in keys else 0
+            else:
+                self.grouped, self.pos, self.top = not self.grouped, 0, 0
+            return
+        if k == ord("R"):
+            g = self.current_group()
+            rows = (
+                g.rows
+                if g
+                else [r for r in self.rows if r.key in self.selected]
+                or [r for r in [self.current()] if r]
+            )
+            if rows:
+                pager(scr, "Triage rule", rule_toml(rows, self.today))
+            return
+        if self.showing_groups:
+            g = self.current_group()
+            if k in ENTER_KEYS and g:
+                self.group, self.pos, self.top = g.key, 0, 0
+                return
+            if k == ord("m") and g:
+                self._mark(scr, g.rows)
+                return
+            if k == ord(" "):
+                return  # nothing to select on a group line: open it (Enter) or mark it (m)
         if k == ord("/"):
             got = prompt(scr, "Filter (CVE, component, project; empty = none): ", self.text)
             if got is not None:
@@ -653,11 +804,15 @@ class App:
             else:
                 return
 
-    def _mark(self, scr: Screen) -> None:
+    def _mark(self, scr: Screen, rows: list[FindingRow] | None = None) -> None:
         if self.src.write is None:
             self.status = "read-only: set DT_ADMIN_PASSWORD in .env to mark findings"
             return
-        targets = [r for r in self.rows if r.key in self.selected] or [r for r in [self.current()] if r]
+        targets = (
+            rows
+            or [r for r in self.rows if r.key in self.selected]
+            or [r for r in [self.current()] if r]
+        )
         if not targets:
             return
         d = ask_decision(scr, len(targets), self.today)
