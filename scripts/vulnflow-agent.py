@@ -44,7 +44,10 @@ as linux_kernel with an NVD CPE. Container SBOMs carry no kernel-source packages
 Homebrew and app components are matched by CPE only (no package-URL type, no OSV data).
 NVD vendor names can't be derived from Homebrew metadata: the default guess is vendor =
 product, CPE_VENDORS has a few known exceptions, and `[cpe_map]` in machines.toml (copied
-into the config) overrides both.
+into the config) overrides both. A formula's version is sent without Homebrew's `_N`
+revision (NVD doesn't know it), with the revision and the advisories the installed
+formula's patches `resolves` as properties (from <cellar>/<name>/<version>/.brew/<name>.rb,
+read locally); vulnflow's `brew-backports` closes those findings.
 
 Upstream behaviour relied on: `syft scan ... -o cyclonedx-json -q` writes the SBOM to stdout,
 SYFT_FILE_METADATA_SELECTION=none stops the `file` components (syft 1.57.2), and the
@@ -478,17 +481,56 @@ def clean_brew_version(v: Any) -> str:
     return re.sub(r"_\d+$", "", str(v or "").strip())
 
 
-def brew_bom(info: Doc, cpe_map: dict[str, str]) -> Doc:
-    """SBOM from `brew info --json=v2 --installed`."""
+_RESOLVES = re.compile(r"^\s*resolves\s+(.+)$", re.MULTILINE)
+_ADVISORY_ID = re.compile(r"^[A-Z][A-Z0-9]*-[A-Za-z0-9._:-]+$")
+RESOLVES_MAX = 4000  # characters of the property value; a formula lists a few dozen at most
+
+
+def brew_resolves(cellar: Path | None, name: str, installed: str) -> list[str]:
+    """Advisory ids the installed formula's patches fix (`resolves "CVE-..."` in a `patch do`
+    block, homebrew-core 2026-12). Homebrew keeps the formula a package was installed with in
+    <cellar>/<name>/<version_revision>/.brew/<name>.rb, so this is exact for what is
+    installed and needs no network. [] when there is none or it can't be read."""
+    if cellar is None or not installed or "/" in name or "/" in installed:
+        return []
+    try:
+        text = (cellar / name / installed / ".brew" / f"{name}.rb").read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return []
+    ids: list[str] = []
+    for line in _RESOLVES.findall(text):
+        for x in re.findall(r'"([^"]+)"', line):
+            if _ADVISORY_ID.match(x) and x not in ids:
+                ids.append(x)
+    return ids
+
+
+def brew_bom(info: Doc, cpe_map: dict[str, str], cellar: Path | None = None) -> Doc:
+    """SBOM from `brew info --json=v2 --installed`. With the Cellar, each formula also
+    carries its bottle revision and the advisories its patches resolve (properties
+    vulnflow:homebrew:revision / vulnflow:homebrew:resolves): the version stays without
+    `_N` for NVD, and vulnflow's `brew-backports` closes the findings Homebrew patched."""
     comps: list[Doc] = []
     for f in info.get("formulae") or []:
         name = str(f["name"])
         product = name.split("@")[0]  # python@3.12 -> python
         for inst in f.get("installed") or []:
-            ver = clean_brew_version(inst.get("version"))
+            raw = str(inst.get("version") or "").strip()
+            ver = clean_brew_version(raw)
             if ver:
                 vp = resolve_cpe([name, product], (product, product), cpe_map)
-                comps.append(component(name, ver, "homebrew", vp))
+                comp = component(name, ver, "homebrew", vp)
+                rev = raw[len(ver) + 1 :] if raw.startswith(ver + "_") else ""
+                if rev:
+                    comp["properties"].append({"name": "vulnflow:homebrew:revision", "value": rev})
+                ids = brew_resolves(cellar, name, raw)
+                while ids and len(",".join(ids)) > RESOLVES_MAX:
+                    ids.pop()  # never a cut-off id
+                if ids:
+                    comp["properties"].append(
+                        {"name": "vulnflow:homebrew:resolves", "value": ",".join(ids)}
+                    )
+                comps.append(comp)
     for c in info.get("casks") or []:
         token = str(c["token"])
         inst = c.get("installed")
@@ -644,7 +686,9 @@ def scan_brew(cfg: Doc) -> list[Doc]:
     docs = parse_docs(out)
     if not docs:
         raise ScanError("brew info printed nothing")
-    return [brew_bom(docs[0], cfg.get("cpe_map") or {})]
+    code, out, _ = run([brew, "--cellar"], timeout=60, env=env, **kw)
+    cellar = Path(out.strip()) if code == 0 and out.strip().startswith("/") else None
+    return [brew_bom(docs[0], cfg.get("cpe_map") or {}, cellar)]
 
 
 def read_app_plists() -> list[Doc]:

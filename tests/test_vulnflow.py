@@ -2753,9 +2753,12 @@ class FakePortfolio:
     """Stateful fake of the DT endpoints `prune` uses: projects by tag, findings (with and
     without suppressed), analysis GET/PUT, project PATCH and the FPF export."""
 
-    def __init__(self, projects: list[dict], findings: dict[str, list[dict]]):
+    def __init__(
+        self, projects: list[dict], findings: dict[str, list[dict]], properties: dict | None = None
+    ):
         self.projects = {p["uuid"]: p for p in projects}
         self.findings = findings  # project uuid -> findings (analysis in "analysis")
+        self.properties = properties or {}  # component uuid -> DT property list
         self.analyses: dict[tuple[str, str, str], dict] = {}
         self.calls: list[tuple[str, str]] = []
 
@@ -2778,6 +2781,8 @@ class FakePortfolio:
         if path.endswith("/export"):
             uuid = path.split("/")[-2]
             return ok({"version": "1.2", "project": {"uuid": uuid}, "findings": self.findings[uuid]})
+        if path.startswith("api/v1/component/") and path.endswith("/property"):
+            return ok(self.properties.get(path.split("/")[3], []))
         if path.startswith("api/v1/finding/project/"):
             fs = self.findings[path.rsplit("/", 1)[1]]
             if q.get("suppressed") != "true":
@@ -3562,6 +3567,69 @@ def test_debian_fix_actions_and_ignore_comment(inv, tmp_path):
         "Debian tracker: fixed in 5.36.0-7+deb12u2, installed 5.36.0-7+deb12u4 is not older in "
         "bookworm, source package perl; reviewed 2026-11-23 via vulnflow"
     )
+
+
+def test_brew_backports_close_what_homebrew_patched(inv, tmp_path):
+    """#190: the agent's vulnflow:homebrew:resolves (from the installed formula) closes the
+    findings Homebrew's patches fix; others stay open."""
+    from datetime import date
+
+    from vulnflow.brewfix import backports
+
+    def finding(comp, purl, vid, aliases=()):
+        return {"component": {"uuid": f"c-{comp}", "name": comp, "version": "1.11.1", "purl": purl},
+                "vulnerability": {"uuid": f"v-{vid}", "vulnId": vid,
+                                  "aliases": [{"cveId": a} for a in aliases]},
+                "analysis": {}}  # fmt: skip
+
+    projects = [{"uuid": "p1", "name": "host:mac", "version": "macos-27", "active": True,
+                 "tags": [{"name": "team-sysadm"}]}]  # fmt: skip
+    generic = "pkg:generic/libssh2@1.11.1"
+    findings = {
+        "p1": [
+            finding("libssh2", generic, "CVE-2026-66032"),  # resolved
+            finding("libssh2", generic, "GHSA-x", aliases=["CVE-2026-66034"]),  # via its alias
+            finding("libssh2", generic, "CVE-2026-1"),  # not in the formula: stays open
+            finding("wget", "pkg:generic/wget@1.25.0", "CVE-2026-58469"),  # no property
+            finding("curl", "pkg:deb/debian/curl@8", "CVE-2026-66032"),  # not Homebrew
+        ]
+    }
+    props = {
+        "c-libssh2": [
+            {"groupName": "vulnflow", "propertyName": "source", "propertyValue": "homebrew"},
+            {"groupName": "vulnflow", "propertyName": "homebrew:revision", "propertyValue": "7"},
+            {"groupName": "vulnflow", "propertyName": "homebrew:resolves",
+             "propertyValue": "CVE-2026-66032,CVE-2026-66034,OSV-2025-90"},
+        ]
+    }  # fmt: skip
+    fake = FakePortfolio(projects, findings, props)
+    dt = DependencyTrack("http://dt", "k", transport=fake)
+    ledger = tmp_path / "ignored.jsonl"
+    today = date(2026, 12, 1)
+
+    dry = backports(inv, dt, ledger=ledger, today=today)
+    assert dry.written == [
+        "sysadm/host:mac@macos-27: libssh2 CVE-2026-66032 <- NOT_AFFECTED",
+        "sysadm/host:mac@macos-27: libssh2 GHSA-x <- NOT_AFFECTED",
+    ]
+    assert not ledger.exists() and [c for c in fake.calls if c[0] == "PUT"] == []
+    # properties are read once per component, only for pkg:generic ones
+    assert [c[1] for c in fake.calls if c[1].endswith("/property")] == [
+        "api/v1/component/c-libssh2/property",
+        "api/v1/component/c-wget/property",
+    ]
+
+    rep = backports(inv, dt, apply=True, ledger=ledger, today=today)
+    assert rep.errors == [] and len(rep.written) == 2
+    a = fake.analyses[("p1", "c-libssh2", "v-GHSA-x")]
+    assert (a["analysisState"], a["analysisJustification"]) == ("NOT_AFFECTED", "CODE_NOT_PRESENT")
+    assert a["analysisComments"][0]["comment"] == (
+        "Homebrew libssh2 1.11.1_7 backports the fix (its formula resolves CVE-2026-66034); "
+        "automatic, dt2dojo; reviewed 2026-12-01 via vulnflow"
+    )
+    assert ("p1", "c-libssh2", "v-CVE-2026-1") not in fake.analyses
+    assert len(ledger.read_text().splitlines()) == 2
+    assert backports(inv, dt, apply=True, ledger=ledger, today=today).written == []  # now suppressed
 
 
 def test_debian_auto_marks_fixed_and_carries_acceptances(inv, tmp_path):
@@ -6216,6 +6284,38 @@ class FakeUrlopen:
     def __call__(self, req, timeout=None):
         self.requests.append(req)
         return FakeResponse(b'{"token": "tok-1"}')
+
+
+def test_agent_brew_keeps_the_revision_and_the_resolved_advisories(tmp_path):
+    """#190: Homebrew's `_N` revision is often a backported fix; the installed formula in the
+    Cellar says which (`resolves`), read locally."""
+    a = load_agent()
+    brew = tmp_path / "Cellar" / "libssh2" / "1.11.1_7" / ".brew"
+    brew.mkdir(parents=True)
+    (brew / "libssh2.rb").write_text(
+        'class Libssh2 < Formula\n  revision 7\n  patch do\n    url "https://x/1.patch"\n'
+        '    resolves "CVE-2026-66032"\n  end\n  patch do\n    resolves "OSV-2025-90", "OSV-2025-92"\n'
+        '    resolves "not an id", "CVE-2026-66032"\n  end\nend\n'
+    )
+    info = {
+        "formulae": [
+            {"name": "libssh2", "installed": [{"version": "1.11.1_7"}]},
+            {"name": "wget", "installed": [{"version": "1.25.0_2"}]},  # no formula copy: no list
+            {"name": "jq", "installed": [{"version": "1.8.1"}]},  # no revision
+        ]
+    }
+    comps = {c["name"]: c for c in a.brew_bom(info, {}, tmp_path / "Cellar")["components"]}
+    props = {n: {p["name"]: p["value"] for p in c["properties"]} for n, c in comps.items()}
+    assert comps["libssh2"]["version"] == "1.11.1"  # NVD matching unchanged
+    assert props["libssh2"] == {
+        "vulnflow:source": "homebrew",
+        "vulnflow:homebrew:revision": "7",
+        "vulnflow:homebrew:resolves": "CVE-2026-66032,OSV-2025-90,OSV-2025-92",
+    }
+    assert props["wget"] == {"vulnflow:source": "homebrew", "vulnflow:homebrew:revision": "2"}
+    assert props["jq"] == {"vulnflow:source": "homebrew"}
+    assert a.brew_resolves(None, "libssh2", "1.11.1_7") == []
+    assert a.brew_resolves(tmp_path / "Cellar", "../x", "1") == []  # never outside the Cellar
 
 
 def agent_files(tmp_path, cfg: dict) -> Path:

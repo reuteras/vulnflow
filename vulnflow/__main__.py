@@ -1601,6 +1601,13 @@ def build_parser() -> argparse.ArgumentParser:
     )
     da.add_argument("--apply", action="store_true", help="write (DT_MAINTENANCE_API_KEY)")
 
+    bb = sub.add_parser(
+        "brew-backports",
+        help="findings Homebrew already patched (the agent's vulnflow:homebrew:resolves) -> not "
+        "affected; runs in every dt2dojo round; dry run unless --apply",
+    )
+    bb.add_argument("--apply", action="store_true", help="write (DT_MAINTENANCE_API_KEY)")
+
     du = sub.add_parser(
         "duplicates",
         help="suppress all but one finding of each alias group (one vulnerability under several "
@@ -2274,6 +2281,30 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1 if dr.errors else 0
+
+    if a.cmd == "brew-backports":
+        from .brewfix import backports
+
+        maint = _maintenance_dt()
+        if maint is None:
+            print(
+                "  error DT_MAINTENANCE_API_KEY not set; ./vulnflow.sh dt-bootstrap creates team "
+                "vulnflow-maintenance and its key",
+                file=sys.stderr,
+            )
+            return 2
+        br = backports(inv, maint, apply=a.apply, ledger=data_dir / "ignored.jsonl")
+        for line in br.written:
+            print(f"  {'write' if a.apply else 'would'}  {line}")
+        for e in br.errors:
+            print(f"  error {e}", file=sys.stderr)
+        print(
+            f"  {len(br.written)} finding(s) {'written' if a.apply else 'to write'}, {br.already} "
+            f"already done, {br.kept} triaged by somebody else"
+            + ("" if a.apply else "; dry run, add --apply"),
+            file=sys.stderr,
+        )
+        return 1 if br.errors else 0
 
     if a.cmd == "triage-rules":
         from .rules import apply_rules
