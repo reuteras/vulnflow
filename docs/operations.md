@@ -152,6 +152,14 @@ The same data without a browser, on the server (over ssh):
 | `m` | mark the selected (or current) findings: Not Affected with a justification, False Positive, or an accepted risk with a review date; asks for a reason and a `y` first |
 | `r`, `q` | reload, quit |
 
+A finding's details have a **Fix** line: for a Debian package the Debian tracker's verdict
+for the installed release (update to which version, none needed because Debian already fixed
+it, or none yet with the urgency and Debian's note, e.g. "fix queued for the next point
+release"), from the tracker file in `data/` (its age is shown when older than two days;
+downloaded only when there is none); for anything else the fixed versions Dependency-Track
+has from GitHub or OSV, with the one for the installed branch. NVD records carry none, so
+"unknown" there means unknown, not "no fix"; `patches --osv` can ask OSV.
+
 Marking writes the same Dependency-Track analysis as `ignore` (and to the same ledger, so
 `unignore` takes it back), so it needs `DT_ADMIN_PASSWORD` in `.env`; without it the TUI is
 read-only. A finding somebody else already triaged is left alone and stays in the list.

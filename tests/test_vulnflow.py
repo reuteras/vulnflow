@@ -7686,6 +7686,84 @@ def test_tui_details_step_with_J_and_K(inv):
     assert app.pos == 1  # the list cursor follows, so closing leaves it on the last viewed one
 
 
+def test_tui_details_say_whether_a_fix_exists(tmp_path):
+    """The Fix line: the Debian tracker's verdict for deb packages, DT's fixed versions
+    otherwise; nothing sent outside (the tracker is the cached file)."""
+    from vulnflow import tui
+    from vulnflow.debian import DebianTracker
+
+    def row(purl, version, vuln_id, source="OSV", comp="libxml2"):
+        return tui.FindingRow(
+            team="dev", project="container:web", project_version="latest", project_uuid="p",
+            component=comp, version=version, component_uuid="c", vuln_id=vuln_id, vuln_uuid="v",
+            severity="HIGH", source=source, purl=purl,
+        )  # fmt: skip
+
+    deb = "pkg:deb/debian/libxml2@{}?arch=amd64&distro=debian-13.8"
+    ver = "2.12.7+dfsg+really2.9.14-2.1+deb13u3"
+
+    def rel(**kw):
+        return {"releases": {"trixie": kw}}
+
+    fix_u4, fix_u1 = (f"2.12.7+dfsg+really2.9.14-2.1+deb13u{n}" for n in (4, 1))
+    point = "Minor issue; will be fixed via point release"
+    doc = {
+        "libxml2": {
+            "CVE-2026-1": rel(
+                status="open", urgency="not yet assigned", nodsa=point, next_point_update=True
+            ),
+            "CVE-2026-2": rel(status="resolved", urgency="medium", fixed_version=fix_u4),
+            "CVE-2026-3": rel(status="resolved", urgency="low", fixed_version=fix_u1),
+        }
+    }
+    t = FakeTransport({"GET /tracker/data/json": doc})
+    tracker = DebianTracker(tmp_path, transport=t, ttl_seconds=10**9)
+
+    def fix(r, dt=None):
+        return tui.fix_lines(r, dt, tracker)
+
+    assert fix(row(deb.format(ver), ver, "DEBIAN-CVE-2026-1")) == [
+        "Fix:        none yet: open in Debian trixie, source package libxml2, urgency not yet assigned",
+        "            Debian: fix queued for the next point release; no DSA: Minor issue; will be fixed "
+        "via point release",
+    ]
+    assert fix(row(deb.format(ver), ver, "CVE-2026-2"))[0] == (
+        "Fix:        update to 2.12.7+dfsg+really2.9.14-2.1+deb13u4 or newer (Debian trixie, "
+        f"source package libxml2); installed {ver}"
+    )
+    assert fix(row(deb.format(ver), ver, "CVE-2026-3"))[0].startswith(
+        "Fix:        none needed: already fixed in 2.12.7+dfsg+really2.9.14-2.1+deb13u1"
+    )
+    assert fix(row(deb.format(ver), ver, "CVE-2026-9"))[0] == (
+        "Fix:        unknown (no Debian tracker entry for CVE-2026-9 in trixie)"
+    )
+    assert len(t.calls) == 1  # downloaded once (no copy yet), then the cached index
+
+    # not Debian: DT's fixed versions, and the one for the installed branch
+    def vuln(m, url, h, b):
+        if "GHSA-1" in url:
+            return Response(200, json.dumps({"patchedVersions": "5.29.0, 6.23.0, 7.4.0"}).encode(), {})
+        return Response(200, json.dumps({"vulnId": "CVE-2026-5"}).encode(), {})
+
+    dt = DependencyTrack("http://dt", "k", transport=FakeTransport({"GET /api/v1/vulnerability/": vuln}))
+    npm = row("pkg:npm/undici@6.21.0", "6.21.0", "GHSA-1", source="GITHUB", comp="undici")
+    assert fix(npm, dt) == [
+        "Fix:        fixed in 5.29.0, 6.23.0, 7.4.0",
+        "            for 6.21.0: update to 6.23.0",
+    ]
+    nvd = row("pkg:generic/libssh2@1.11.1", "1.11.1", "CVE-2026-5", source="NVD", comp="libssh2")
+    assert fix(nvd, dt) == [
+        "Fix:        unknown: NVD records no fixed version (NVD never does)",
+        "            `python3 -m vulnflow patches --osv` asks OSV",
+    ]
+    # the details show it right after the tier
+    details = tui.finding_details(npm, None, fix=lambda r: fix(r, dt))
+    assert details[5:7] == [
+        "Fix:        fixed in 5.29.0, 6.23.0, 7.4.0",
+        "            for 6.21.0: update to 6.23.0",
+    ]
+
+
 def test_tui_alerts_filter_select_and_details():
     from vulnflow import tui
 
