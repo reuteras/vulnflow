@@ -281,7 +281,11 @@ Things that keep CI and the hooks in agreement. Don't undo them without a reason
   in `data/config-history/` and an audit line. It runs as the operator's uid for that.
   A form changes only the fields it submitted.
   `tailscale serve` can't serve a file or directory for a non-root operator, so every serve
-  target is a 127.0.0.1 port.
+  target is a 127.0.0.1 port. `VULNFLOW_TS_MODE=services` (#142) puts OpenCVE, the DT UI/API,
+  DefectDojo and Mattermost on Tailscale Service names instead (`ts_service_url`,
+  `ts_services`, `tailscale serve --service=svc:<name>`; removed with `serve drain`/`clear`);
+  the start page and the agents' DT API port stay on the node. Every browser-facing URL goes
+  through `ts_service_url`; `ts_serve on` removes the other mode's entries first.
   The serve setup also writes the browser-facing URLs (`DT_PUBLIC_API_URL`, `DD_SITE_URL`,
   `DD_CSRF_TRUSTED_ORIGINS`, `OPENCVE_URL`) and a marked block in OpenCVE's local
   `settings.py` (`CSRF_TRUSTED_ORIGINS`, `WEB_BASE_URL` with Airflow's

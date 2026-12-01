@@ -628,6 +628,12 @@ cmd_chat_up() {
 # network). tailscale serve listens on the Tailscale addresses only and keeps its config
 # across reboots. Needs root or `tailscale set --operator=<user>`, and HTTPS certificates
 # enabled for the tailnet.
+# VULNFLOW_TS_MODE=services (#142) gives OpenCVE, the DT UI, the DT API (for browsers),
+# DefectDojo and Mattermost each a Tailscale Service name instead of a port
+# (https://vulnflow-opencve.<tailnet>.ts.net, ...; `tailscale serve --service=svc:<name>`).
+# The node keeps https://<host> (start page) and https://<host>:DT_API_PORT (agents and CI
+# upload there, so their grants and keys don't change). The node must be allowed to
+# advertise the services: a tag in the tailnet policy's autoApprovers for each svc name.
 TS_HOST=""            # resolved tailnet name, set by ts_resolve
 OPENCVE_LOCAL_PORT=80 # opencve_harden_airflow binds OpenCVE's nginx to 127.0.0.1:80
 
@@ -645,7 +651,45 @@ ts_resolve() {
   TS_HOST="$h"
 }
 
-ts_ports() { # tailnet-port:local-port
+ts_mode() { # ports (default) or services
+  local m="${VULNFLOW_TS_MODE:-ports}"
+  [[ "$m" == ports || "$m" == services ]] || die "VULNFLOW_TS_MODE must be ports or services, got '$m'"
+  echo "$m"
+}
+
+# Tailscale Service name of a vulnflow service (services mode): VULNFLOW_TS_SVC_<KEY>, else
+# vulnflow-<key>. Keys: opencve dtrack dtrack-api defectdojo chat.
+ts_svc_name() {
+  local key="$1" var name
+  var="VULNFLOW_TS_SVC_$(printf '%s' "$key" | tr 'a-z-' 'A-Z_')"
+  name="${!var:-vulnflow-$key}"
+  [[ "$name" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]] || die "$var: not a service name: '$name'"
+  echo "$name"
+}
+
+# The browser-facing URL of a service for the tailnet name in $2, in the current mode
+ts_service_url() {
+  local key="$1" host="$2" port
+  if [[ "$(ts_mode)" == services ]]; then
+    echo "https://$(ts_svc_name "$key").${host#*.}"
+    return
+  fi
+  case "$key" in
+    opencve) port="${OPENCVE_TS_PORT:-8480}" ;;
+    dtrack) port="${DT_UI_PORT:-8181}" ;;
+    dtrack-api) port="${DT_API_PORT:-8180}" ;;
+    defectdojo) port="${DD_PORT:-8280}" ;;
+    chat) port="${MM_PORT:-8065}" ;;
+  esac
+  echo "https://$host:$port"
+}
+
+ts_ports() { # tailnet-port:local-port on the node itself, for mode $1 (default: the current)
+  local mode="${1:-$(ts_mode)}"
+  if [[ "$mode" == services ]]; then # start page, and the DT API for agents and CI
+    printf '%s\n' "443:${VULNFLOW_WEB_PORT:-8381}" "${DT_API_PORT:-8180}:${DT_API_PORT:-8180}"
+    return
+  fi
   # The start page takes 443 unless OPENCVE_TS_PORT was set to it
   if [[ "${OPENCVE_TS_PORT:-8480}" != 443 ]]; then echo "443:${VULNFLOW_WEB_PORT:-8381}"; fi
   printf '%s\n' "${OPENCVE_TS_PORT:-8480}:$OPENCVE_LOCAL_PORT" \
@@ -653,17 +697,62 @@ ts_ports() { # tailnet-port:local-port
   if chat_installed; then echo "${MM_PORT:-8065}:${MM_PORT:-8065}"; fi
 }
 
+ts_services() { # svc-name:local-port in services mode
+  printf '%s\n' "$(ts_svc_name opencve):$OPENCVE_LOCAL_PORT" \
+    "$(ts_svc_name dtrack):${DT_UI_PORT:-8181}" "$(ts_svc_name dtrack-api):${DT_API_PORT:-8180}" \
+    "$(ts_svc_name defectdojo):${DD_PORT:-8280}"
+  if chat_installed; then echo "$(ts_svc_name chat):${MM_PORT:-8065}"; fi
+}
+
+# Stop serving a Tailscale Service from this node and drop its handlers (tailscale 1.104
+# `serve drain` / `serve clear <service>`); no error when it was never set up.
+ts_service_remove() {
+  tailscale serve drain "svc:$1" >/dev/null 2>&1 || true
+  tailscale serve clear "svc:$1" >/dev/null 2>&1 || true
+}
+
+ts_serve_fail() {
+  die "tailscale serve failed: run as root or 'sudo tailscale set --operator=$USER'," \
+    "enable HTTPS certificates for the tailnet (admin console, DNS), and in services mode" \
+    "let this node advertise the svc names (tailnet policy: a tag in autoApprovers)"
+}
+
+# on: the current mode's entries, after removing the other mode's (nothing lingers after a
+# switch); off: every entry of both modes.
 ts_serve() { # on|off
-  local pub loc
-  while IFS=: read -r pub loc; do
-    if [[ "$1" == on ]]; then
-      tailscale serve --bg --https="$pub" "http://127.0.0.1:$loc" >/dev/null \
-        || die "tailscale serve failed: run as root or 'sudo tailscale set --operator=$USER'," \
-          "and enable HTTPS certificates for the tailnet (admin console, DNS)"
-    else
+  local pub loc svc mode other
+  mode="$(ts_mode)"
+  other=ports
+  [[ "$mode" == ports ]] && other=services
+  if [[ "$1" == off ]]; then
+    while IFS=: read -r pub loc; do
       tailscale serve --https="$pub" off >/dev/null 2>&1 || true
-    fi
+    done < <(ts_ports ports; ts_ports services)
+    while IFS=: read -r svc loc; do
+      ts_service_remove "$svc"
+    done < <(ts_services)
+    return 0
+  fi
+  if [[ "$other" == services ]]; then
+    while IFS=: read -r svc loc; do
+      ts_service_remove "$svc"
+    done < <(ts_services)
+  else
+    while IFS=: read -r pub loc; do
+      if ! ts_ports services | grep -q "^$pub:"; then
+        tailscale serve --https="$pub" off >/dev/null 2>&1 || true
+      fi
+    done < <(ts_ports ports)
+  fi
+  while IFS=: read -r pub loc; do
+    tailscale serve --bg --https="$pub" "http://127.0.0.1:$loc" >/dev/null || ts_serve_fail
   done < <(ts_ports)
+  if [[ "$mode" == services ]]; then
+    while IFS=: read -r svc loc; do
+      tailscale serve --bg --service="svc:$svc" --https=443 "http://127.0.0.1:$loc" >/dev/null \
+        || ts_serve_fail
+    done < <(ts_services)
+  fi
 }
 
 # Browser-facing URLs in .env: for the tailnet name in $1, or back to localhost when empty.
@@ -673,13 +762,25 @@ ts_serve() { # on|off
 ts_env_values() {
   local dd="http://localhost:${DD_PORT:-8280}"
   if [[ -n "$1" ]]; then
-    printf '%s\n' "DT_PUBLIC_API_URL=https://$1:${DT_API_PORT:-8180}" \
-      "DD_SITE_URL=https://$1:${DD_PORT:-8280}" \
-      "DD_CSRF_TRUSTED_ORIGINS=https://$1:${DD_PORT:-8280},$dd" \
-      "OPENCVE_URL=https://$1:${OPENCVE_TS_PORT:-8480}" \
+    local ddu
+    ddu="$(ts_service_url defectdojo "$1")"
+    printf '%s\n' "DT_PUBLIC_API_URL=$(ts_service_url dtrack-api "$1")" \
+      "DD_SITE_URL=$ddu" \
+      "DD_CSRF_TRUSTED_ORIGINS=$ddu,$dd" \
+      "OPENCVE_URL=$(ts_service_url opencve "$1")" \
       "OPENCVE_API_URL=${OPENCVE_API_URL:-http://localhost}" \
-      "MM_SITE_URL=https://$1:${MM_PORT:-8065}" \
+      "MM_SITE_URL=$(ts_service_url chat "$1")" \
       "VULNFLOW_WEB_URL=https://$1"
+    if [[ "$(ts_mode)" == services ]]; then
+      # links to the DT UI (reports, chat) can't be derived from the API URL any more
+      echo "DT_PUBLIC_UI_URL=$(ts_service_url dtrack "$1")"
+      # agents and CI keep uploading to the node's port (their grant and keys stay)
+      if [[ -z "${VULNFLOW_AGENT_DT_URL:-}" ]]; then
+        echo "VULNFLOW_AGENT_DT_URL=https://$1:${DT_API_PORT:-8180}"
+      fi
+    else
+      echo "DT_PUBLIC_UI_URL="
+    fi
   else
     printf '%s\n' "DT_PUBLIC_API_URL=http://localhost:${DT_API_PORT:-8180}" "DD_SITE_URL=$dd" \
       "DD_CSRF_TRUSTED_ORIGINS=$dd" "OPENCVE_URL=http://localhost" \
@@ -761,7 +862,7 @@ opencve_sso_settings() {
 opencve_set_origins() { # tailnet name, or empty for no trusted origin
   local f="$UP/opencve/web/opencve/conf/settings.py" denv="$UP/opencve/docker/.env" before new
   local url="${OPENCVE_URL:-http://localhost}"
-  if [[ -n "$1" ]]; then url="https://$1:${OPENCVE_TS_PORT:-8480}"; fi
+  if [[ -n "$1" ]]; then url="$(ts_service_url opencve "$1")"; fi
   url="${url%/}"
   if [[ ! "$url" =~ ^https?://[A-Za-z0-9.:-]+(/[A-Za-z0-9._~/-]*)?$ ]]; then
     warn "OPENCVE_URL=$url is not a plain http(s) URL; OpenCVE's WEB_BASE_URL not set"
@@ -782,7 +883,7 @@ opencve_set_origins() { # tailnet name, or empty for no trusted origin
   new+=$'\n'"CSRF_COOKIE_NAME = \"opencve_csrftoken\""
   if [[ -n "$url" ]]; then new+=$'\n'"WEB_BASE_URL = \"$url\""; fi
   if [[ -n "$1" ]]; then
-    new+=$'\n'"CSRF_TRUSTED_ORIGINS = [\"https://$1:${OPENCVE_TS_PORT:-8480}\"]"
+    new+=$'\n'"CSRF_TRUSTED_ORIGINS = [\"$url\"]"
   fi
   opencve_nginx_host
   opencve_sso_env
@@ -793,7 +894,7 @@ opencve_set_origins() { # tailnet name, or empty for no trusted origin
   OPENCVE_SETTINGS_CHANGED=1
   if [[ -n "$1" ]]; then
     log "OpenCVE: settings.py: own cookie names, WEB_BASE_URL $url," \
-      "trusts origin https://$1:${OPENCVE_TS_PORT:-8480}"
+      "trusts origin $url"
   else
     log "OpenCVE: settings.py: own cookie names, WEB_BASE_URL ${url:-unset}, no tailnet origin"
   fi
@@ -820,8 +921,8 @@ print_logins() {
   local dt="http://localhost:${DT_UI_PORT:-8181}" dd="http://localhost:${DD_PORT:-8280}"
   local oc="http://localhost"
   if [[ -n "$TS_HOST" ]]; then
-    dt="https://$TS_HOST:${DT_UI_PORT:-8181}" dd="https://$TS_HOST:${DD_PORT:-8280}"
-    oc="https://$TS_HOST:${OPENCVE_TS_PORT:-8480}"
+    dt="$(ts_service_url dtrack "$TS_HOST")" dd="$(ts_service_url defectdojo "$TS_HOST")"
+    oc="$(ts_service_url opencve "$TS_HOST")"
   fi
   if [[ -n "$TS_HOST" ]]; then
     log "Start page: https://$TS_HOST (links to everything below)"
