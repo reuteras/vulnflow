@@ -4,6 +4,11 @@ updates:
   # Python dev tools (uv.lock); vulnflow has no runtime dependencies today
   - package-ecosystem: "uv"
     directory: "/"
+    # The uv updater also picks up webapp/requirements.txt from here and bumps only that
+    # file, not webapp/pyproject.toml or webapp/uv.lock, so the "Start page (webapp)"
+    # export check fails (#201). The /webapp entry below owns those files.
+    exclude-paths:
+      - "webapp/**"
     schedule:
       interval: "daily"
     cooldown:
@@ -93,6 +98,13 @@ updates:
       interval: "daily"
     cooldown:
       default-days: 7
+    # Stay on postgres 18: a major version needs a dump and restore of each stack's data
+    # (the image can't read an older major's data directory), and the DefectDojo override
+    # (stacks/defectdojo/override.yml, bumped by hand) must move to the same tag. Lift this
+    # when we plan that migration; minor and patch updates still come through.
+    ignore:
+      - dependency-name: "postgres"
+        update-types: ["version-update:semver-major"]
     groups:
       compose-deps:
         patterns:
