@@ -218,3 +218,25 @@ def test_needs_a_login(files, monkeypatch):
 def test_default_review_date():
     assert triage_view.default_review(dt.date(2026, 11, 30)) == "2027-02-28"
     assert triage_view.default_review(dt.date(2026, 1, 15)) == "2026-04-15"
+
+
+def test_start_page_has_a_triage_card(files, monkeypatch):
+    c = client(files, monkeypatch, ["vulnflow-ops-viewer"])
+    page = c.get("/").data.decode()
+    card = page[page.index("<ul>") :]
+    assert '<li><a href="/triage"><strong>Triage</strong>' in card
+    assert card.index("Triage") < card.index("</ul>")
+
+
+def test_no_triage_card_without_dt(files, monkeypatch):
+    monkeypatch.setattr(checks, "client", lambda env: None)
+    app = create_app(
+        {
+            "VULNFLOW_OIDC_ISSUER": "https://idp.example.ts.net",
+            "VULNFLOW_WEB_URL": "https://vf.example.ts.net",
+            "VULNFLOW_WEB_OIDC_SECRET": secrets.token_hex(32),
+            "VULNFLOW_WEB_SESSION_KEY": secrets.token_hex(32),
+            "VULNFLOW_INVENTORY": str(files["inv"]),
+        }
+    )
+    assert b'href="/triage"><strong>' not in app.test_client().get("/").data

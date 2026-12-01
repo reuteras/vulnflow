@@ -254,7 +254,18 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
             {"name": s.name, "url": browser_url(s.url), "description": s.description, "login": s.login}
             for s in _start_page_services()
         ]
-        return render_template("index.html", cards=[c for c in cards if c["url"]])
+        cards = [c for c in cards if c["url"]]
+        if sso and findings is not None:  # #198: first, it is what a phone comes here for
+            cards.insert(
+                0,
+                {
+                    "name": "Triage",
+                    "url": "/triage",
+                    "description": "Open findings, most urgent first; decide from a phone",
+                    "login": "",
+                },
+            )
+        return render_template("index.html", cards=cards)
 
     @app.get("/healthz")
     def healthz() -> Any:

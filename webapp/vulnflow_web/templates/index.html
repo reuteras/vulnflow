@@ -4,7 +4,7 @@
 {% if user %}<nav><a href="/triage">Triage findings</a> · <a href="/config">Configuration (machines.toml)</a></nav>{% endif %}
 <ul>
 {% for c in cards %}
-<li><a href="{{ c.url }}"><strong>{{ c.name }}</strong><span class="url">{{ c.url }}</span><span>{{ c.description }}</span><span class="login">break-glass login: {{ c.login }} (password in .env)</span></a></li>
+<li><a href="{{ c.url }}"><strong>{{ c.name }}</strong>{% if c.login %}<span class="url">{{ c.url }}</span>{% endif %}<span>{{ c.description }}</span>{% if c.login %}<span class="login">break-glass login: {{ c.login }} (password in .env)</span>{% else %}<span class="login">log in with Tailscale</span>{% endif %}</a></li>
 {% else %}
 <li>No service URLs in .env.</li>
 {% endfor %}
