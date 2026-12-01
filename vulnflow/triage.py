@@ -111,6 +111,15 @@ def load_review(
         raise ReviewFileError(f"cannot read {path}: {e}") from e
     if not isinstance(rows, list):
         raise ReviewFileError(f"{path}: expected a JSON list (the output of `vulnflow debian --json`)")
+    return rows_to_items(rows, str(path), today=today, review_by=review_by)
+
+
+def rows_to_items(
+    rows: list[Any], source: str, today: date | None = None, review_by: date | None = None
+) -> list[IgnoreItem]:
+    """Review rows (the shape `debian --json` / `disputed --json` print, or a selection's)
+    to items with their comment; `source` names them in errors."""
+    path = source
     day = (today or date.today()).isoformat()
     items: dict[tuple[str, str, str], IgnoreItem] = {}
     for i, row in enumerate(rows):
@@ -270,6 +279,7 @@ class RevertItem:
     previous_suppressed: bool = False
     from_ledger: bool = False
     project_version: str = ""
+    version: str = ""  # the component's
 
     @property
     def label(self) -> str:
@@ -317,6 +327,7 @@ def outstanding(ledger: Path) -> list[RevertItem]:
                 previous_suppressed=bool(e.get("previous_suppressed")),
                 from_ledger=True,
                 project_version=str(e.get("project_version") or ""),
+                version=str(e.get("version") or ""),
             )
     return list(live.values())
 

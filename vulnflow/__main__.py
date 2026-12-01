@@ -12,7 +12,7 @@ import time
 from dataclasses import asdict
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .clients import OSV, DefectDojo, DependencyTrack, OpenCVE, project_label
 from .config import (
@@ -719,9 +719,79 @@ def _env_sync(env_file: str, example: str, dry_run: bool) -> int:
     return 0
 
 
-def _ignore(a: argparse.Namespace) -> int:
+def _selection_args(p: argparse.ArgumentParser, reason: bool) -> None:
+    """--component/--vuln/--version/--project/--team (#189): pick findings like a [triage.*]
+    rule matches them, instead of a review file."""
+    g = p.add_argument_group("selection (instead of --from)")
+    g.add_argument("--component", default=None, help="component name, case-insensitive")
+    g.add_argument(
+        "--vuln",
+        action="append",
+        default=[],
+        metavar="ID",
+        help="vulnerability id (aliases match too); repeat or comma-separate",
+    )
+    g.add_argument("--version", action="append", default=[], help="only these component versions")
+    g.add_argument(
+        "--project",
+        action="append",
+        default=[],
+        metavar="PATTERN",
+        help="project name glob, e.g. 'host:web*'",
+    )
+    g.add_argument("--team", action="append", default=[], help="only these teams")
+    if reason:
+        g.add_argument("--reason", default=None, help="why: becomes the analysis comment")
+
+
+def _split(values: list[str]) -> list[str]:
+    return [x.strip() for v in values for x in v.split(",") if x.strip()]
+
+
+def _selected(a: argparse.Namespace) -> bool:
+    return bool(a.component or a.vuln or a.version or a.project or a.team)
+
+
+def _ignore_selection(a: argparse.Namespace, inv: Inventory) -> list[dict[str, Any]] | None:
+    """Rows for `ignore --component ... --vuln ... --reason ...`; None after an error."""
+    from .config import TriageRule
+    from .rules import select_rows
+
+    if a.review is not None:
+        print("  error use either --from or a selection (--component/--vuln), not both", file=sys.stderr)
+        return None
+    vulns = _split(a.vuln)
+    reason = " ".join(str(a.reason or "").split())
+    if not a.component or not vulns or not reason:
+        print("  error a selection needs --component, --vuln and --reason", file=sys.stderr)
+        return None
+    dt = _dtrack(required=True)
+    if dt is None:
+        return None
+    sel = TriageRule(
+        name="ignore",
+        vulnerabilities=vulns,
+        component=a.component,
+        reason=reason,
+        review_by=date.max,
+        versions=_split(a.version),
+        projects=_split(a.project),
+        teams=_split(a.team),
+    )
+    errors: list[str] = []
+    rows = select_rows(inv, dt, sel, errors)
+    for e in errors:
+        print(f"  error {e}", file=sys.stderr)
+    if errors:
+        return None
+    if not rows:
+        print("  nothing matched: no open finding fits that selection", file=sys.stderr)
+    return rows
+
+
+def _ignore(a: argparse.Namespace, inv: Inventory) -> int:
     from .bootstrap import BootstrapError, dt_admin_http
-    from .triage import ReviewFileError, apply_ignores, load_review
+    from .triage import ReviewFileError, apply_ignores, load_review, rows_to_items
 
     if a.state == "EXPLOITABLE" and not a.response:
         print(
@@ -734,10 +804,18 @@ def _ignore(a: argparse.Namespace) -> int:
         print(f"  error --review-by {a.review_by} is not in the future", file=sys.stderr)
         return 2
     try:
-        items = load_review(a.review, review_by=a.review_by)
+        if _selected(a) or a.review is None:
+            rows = _ignore_selection(a, inv)
+            if rows is None:
+                return 2
+            items = rows_to_items(rows, "selection", review_by=a.review_by)
+        else:
+            items = load_review(a.review, review_by=a.review_by)
     except ReviewFileError as e:
         print(f"  error {e}", file=sys.stderr)
         return 2
+    if not items:
+        return 0
     for it in items:
         print(f"  {it.label}: {it.component} {it.version} {it.vuln_id} -> {a.state}")
         print(f"      comment: {it.comment}")
@@ -786,6 +864,20 @@ def _unignore(a: argparse.Namespace) -> int:
     except ReviewFileError as e:
         print(f"  error {e}", file=sys.stderr)
         return 2
+    if _selected(a):  # only these ledger entries (#189)
+        import fnmatch
+
+        vulns, versions = set(_split(a.vuln)), set(_split(a.version))
+        projects, teams = _split(a.project), set(_split(a.team))
+        todo = [
+            it
+            for it in todo
+            if (not a.component or it.component.lower() == a.component.lower())
+            and (not vulns or it.vuln_id in vulns)
+            and (not projects or any(fnmatch.fnmatchcase(it.project, p) for p in projects))
+            and (not teams or it.team in teams)
+            and (not versions or it.version in versions)
+        ]
     if not todo:
         print(
             f"  nothing to undo: no outstanding entries in {ledger}"
@@ -1532,7 +1624,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="mark reviewed findings (a file edited down from `debian --json` or "
         "`disputed --json`) as not affected in Dependency-Track; dry run unless --apply",
     )
-    ig.add_argument("--from", dest="review", required=True, type=Path, metavar="FILE")
+    ig.add_argument(
+        "--from",
+        dest="review",
+        type=Path,
+        default=None,
+        metavar="FILE",
+        help="a review file; or select open findings with --component/--vuln/--reason",
+    )
+    _selection_args(ig, reason=True)
     ig.add_argument("--apply", action="store_true", help="write to Dependency-Track")
     ig.add_argument(
         "--state",
@@ -1576,6 +1676,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="only the findings in this review file (default: everything in the ledger "
         "that was not reverted; needed for findings ignored before the ledger existed)",
     )
+    _selection_args(ui, reason=False)
     ui.add_argument("--apply", action="store_true", help="write to Dependency-Track")
     ui.add_argument(
         "--state",
@@ -2062,7 +2163,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if prune_res.errors else 0
 
     if a.cmd == "ignore":
-        return _ignore(a)
+        return _ignore(a, inv)
 
     if a.cmd == "unignore":
         return _unignore(a)
