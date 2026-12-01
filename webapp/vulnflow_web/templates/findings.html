@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}vulnflow: triage{% endblock %}
+{% block content %}
+<nav><a href="/">Services</a> · <a href="/triage/requests">Queued decisions</a></nav>
+<h2>Open findings</h2>
+{% if not available %}
+<p>Not available: the start page has no Dependency-Track key (DT_WEB_API_KEY, from
+<code>./vulnflow.sh dt-bootstrap</code>) or isn't on DT's network.</p>
+{% else %}
+{% if queued %}<p class="ok">Queued: {{ queued }}. The next dt2dojo round (every 30 minutes) writes it to Dependency-Track.</p>{% endif %}
+<form class="filters" method="get" action="/triage">
+  <input type="search" name="q" value="{{ q }}" placeholder="CVE, package, host" aria-label="search">
+  <select name="team" aria-label="team"><option value="">all teams</option>{% for t in teams %}<option{% if t == team %} selected{% endif %}>{{ t }}</option>{% endfor %}</select>
+  <select name="tier" aria-label="tier">{% for n, label in tiers %}<option value="{{ n }}"{% if n == tier %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+  <button type="submit">Show</button>
+</form>
+{% if loaded.error %}<p class="err">{{ loaded.error }}</p>{% endif %}
+{% for e in loaded.errors[:3] %}<p class="err">{{ e }}</p>{% endfor %}
+<p>{{ total }} finding(s){% if total > rows|length %}, {{ first }}–{{ first + rows|length - 1 }} shown{% endif %} ·
+loaded {{ age }} ago · <a class="inline" href="{{ reload_url }}">reload</a></p>
+<ul class="findings">
+{% for r in rows %}
+<li><a href="{{ finding_url(r) }}">
+  <span>{% if r.tier %}<span class="badge p{{ r.tier }}">P{{ r.tier }}</span>{% endif %}{% if r.kev %}<span class="badge kev">KEV</span>{% endif %}<span class="badge">{{ r.severity }}</span>{% if r.key in pending %}<span class="badge queued">queued</span>{% endif %}</span>
+  <strong>{{ r.vuln_id }}</strong>
+  <span>{{ r.component }} {{ r.version }}</span>
+  <span class="url">{{ r.team }} · {{ r.where }}</span>
+</a></li>
+{% else %}
+<li>Nothing open{% if q or team or tier %} with these filters{% endif %}.</li>
+{% endfor %}
+</ul>
+<nav class="pager">{% if prev_url %}<a href="{{ prev_url }}">‹ previous</a>{% endif %}{% if prev_url and next_url %} · {% endif %}{% if next_url %}<a href="{{ next_url }}">next ›</a>{% endif %}</nav>
+{% endif %}
+{% endblock %}

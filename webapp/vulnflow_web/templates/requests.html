@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}vulnflow: queued decisions{% endblock %}
+{% block content %}
+<nav><a href="/triage">‹ Open findings</a></nav>
+<h2>Decisions from this page</h2>
+{% if new %}<p class="ok">Queued {{ new }} decision(s). The next dt2dojo round (every 30 minutes) writes them.</p>{% endif %}
+<ul class="findings">
+{% for s in statuses %}
+<li><div class="card">
+  <span><span class="badge {{ s.outcome or 'queued' }}">{{ s.outcome or "queued" }}</span><span class="url">{{ s.request.at }}</span></span>
+  <strong>{{ s.request.vuln_id }}</strong>
+  <span>{{ s.request.component }} {{ s.request.version }} · {{ s.request.team }} · {{ s.request.project }}{% if s.request.project_version %}@{{ s.request.project_version }}{% endif %}</span>
+  <span>{{ s.request.label }}: “{{ s.request.reason }}” ({{ s.request.user }})</span>
+  {% if s.detail and s.outcome != "written" %}<span class="url">{{ s.detail }}</span>{% endif %}
+</div></li>
+{% else %}
+<li>No decisions from this page yet.</li>
+{% endfor %}
+</ul>
+{% endblock %}

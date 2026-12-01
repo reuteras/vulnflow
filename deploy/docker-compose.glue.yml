@@ -40,6 +40,9 @@ services:
   # (deploy/web/Dockerfile, Flask + Authlib from webapp/uv.lock). Gets the URLs and user
   # names it shows, its own two secrets (client secret at tsidp, session signing key) and
   # the inventory; machines.toml read-only through docker-compose.glue-machines.yml.
+  # Triage from a phone (#198): it reads findings with its read-only DT key and appends
+  # people's decisions to data/triage-requests.jsonl (the operator's file, group-writable
+  # like the ledger), which dt2dojo applies with the maintenance key. It never writes to DT.
   web:
     <<: *common
     build:
@@ -48,6 +51,8 @@ services:
     image: vulnflow-web:local
     volumes:
       - ../inventory:/app/inventory:ro
+      - ../data/triage-requests.jsonl:/app/queue/triage-requests.jsonl
+    group_add: ["${VULNFLOW_GID:?set by vulnflow.sh}"]
     environment:
       OPENCVE_URL: ${OPENCVE_URL:-http://localhost}
       OPENCVE_ADMIN_USER: ${OPENCVE_ADMIN_USER:-admin}
@@ -64,6 +69,7 @@ services:
       VULNFLOW_WEB_OIDC_SECRET: ${VULNFLOW_WEB_OIDC_SECRET:-}
       VULNFLOW_WEB_SESSION_KEY: ${VULNFLOW_WEB_SESSION_KEY:-}
       VULNFLOW_INVENTORY: /app/inventory/inventory.toml
+      VULNFLOW_TRIAGE_QUEUE: /app/queue/triage-requests.jsonl
       # read-only DT key for the dry runs; DT_WEB_URL comes with docker-compose.glue-dtrack.yml
       DT_WEB_API_KEY: ${DT_WEB_API_KEY:-}
     ports:
@@ -88,6 +94,8 @@ services:
       - ../inventory:/app/inventory:ro
       - vulnflow-data:/app/data
       - ../data/ignored.jsonl:/app/data/ignored.jsonl
+      # decisions queued on the start page's triage view (#198), applied every round
+      - ../data/triage-requests.jsonl:/app/data/triage-requests.jsonl
     group_add: ["${VULNFLOW_GID:?set by vulnflow.sh}"]
     healthcheck:
       disable: true  # no HTTP server; the image's /healthz check doesn't apply

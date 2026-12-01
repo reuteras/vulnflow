@@ -52,6 +52,14 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   with a record per catalog in `kev-seen.json` (`channels`). Entries come from
   `KevCache.by_source()`, each as its catalog lists it. A first run (of the watch, a new
   source or a new channel) only records, so nothing floods the chat.
+- Triage from a phone (#198): the start page's `/triage` (`webapp/vulnflow_web/triage_view.py`)
+  lists findings with the read-only `DT_WEB_API_KEY` (rows from `vulnflow/findrows.py`,
+  shared with the TUI so the web image needs no curses) and queues decisions in
+  `data/triage-requests.jsonl` (`vulnflow/triagequeue.py`, host file bind-mounted into
+  `web` and `dt2dojo`, created group-writable by `glue_compose`). Every `dt2dojo` round
+  after the triage rules re-checks each request (roles from the recorded `groups`, the
+  finding still open in that team) and writes it with the maintenance key through
+  `triage.apply_ignores`. Keep it that way: `web` never gets a key that writes.
 - Tab completion: `./vulnflow.sh completion` (`vulnflow/completion.py`) generates a bash/zsh
   script from `vulnflow.sh`'s top-level `case` block and `build_parser()`. A new
   `vulnflow.sh` command with fixed arguments needs an entry in `SCRIPT_ARGS`; the Python

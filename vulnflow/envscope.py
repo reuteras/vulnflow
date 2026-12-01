@@ -55,6 +55,7 @@ SERVICE_KEYS: dict[str, tuple[str, ...]] = {
         "DT_PUBLIC_UI_URL",
         "DT_PUBLIC_API_URL",
         "DT_UI_PORT",
+        "VULNFLOW_WEB_URL",  # finding-watch's link to the start page's triage view
         "VULNFLOW_GITHUB_TOKEN",
         "VULNFLOW_PAGE_WEBHOOK",
         "VULNFLOW_PAGE_FORMAT",

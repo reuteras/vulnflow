@@ -21,6 +21,7 @@ Settings (environment, from the compose file; never the whole .env):
   VULNFLOW_MACHINES          machines.toml (writable: config-admins edit it, phase 2)
   VULNFLOW_INVENTORY         inventory.toml (mounted read-only)
   VULNFLOW_CONFIG_HISTORY    earlier versions and the audit log (store.py)
+  VULNFLOW_TRIAGE_QUEUE      decisions from /triage, applied by dt2dojo (triage_view.py)
 Without the OIDC settings the page shows only the service links, as before.
 """
 
@@ -29,6 +30,7 @@ from __future__ import annotations
 import hmac
 import os
 import secrets
+import time
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -37,7 +39,15 @@ from authlib.integrations.base_client.errors import OAuthError
 from authlib.integrations.flask_client import OAuth
 from flask import Flask, abort, redirect, render_template, request, session, url_for
 
-from vulnflow_web import checks, forms_access, forms_chat, forms_machines, forms_triage, store
+from vulnflow_web import (
+    checks,
+    forms_access,
+    forms_chat,
+    forms_machines,
+    forms_triage,
+    store,
+    triage_view,
+)
 
 CLIENT_ID = "vulnflow-web"
 CLAIM_PREFIX = "vulnflow-"
@@ -58,6 +68,28 @@ fieldset { border: 1px solid var(--line); border-radius: 8px; margin: 0 0 1rem; 
 label { display: inline-block; margin: .3rem 1rem .3rem 0; font-size: 13px; color: var(--muted); }
 textarea { font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; }
 form button { font: inherit; padding: .3rem .8rem; }
+a.inline { display: inline; padding: 0; border: 0; background: none; color: var(--accent); }
+ul.findings { grid-template-columns: 1fr; gap: .5rem; }
+ul.findings strong { font-size: 1rem; }
+ul.plain { display: block; list-style: disc; padding-left: 1.2rem; }
+.card { display: flex; flex-direction: column; gap: .2rem; padding: 1rem; background: var(--card);
+  border: 1px solid var(--line); border-radius: 8px; }
+.text { color: var(--fg); overflow-wrap: anywhere; }
+.badge { display: inline-block; font-size: 12px; line-height: 1.5; padding: 0 .4rem;
+  margin-right: .3rem; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); }
+.badge.p1, .badge.kev, .badge.refused, .badge.expired { color: #c53030; border-color: #c53030; }
+.badge.p2, .badge.queued, .badge.kept { color: #b7791f; border-color: #b7791f; }
+.badge.written, .badge.already { color: #1f8a4c; border-color: #1f8a4c; }
+.filters { display: flex; flex-wrap: wrap; gap: .5rem; margin: 0 0 1rem; }
+.filters input, .filters select, .filters button { font-size: 16px; padding: .35rem .5rem; }
+.filters input { flex: 1 1 12rem; }
+.decide label { display: block; margin: .8rem 0 .25rem; font-size: 14px; }
+.decide label.choice { display: flex; gap: .5rem; align-items: center; margin: .4rem 0;
+  font-size: 16px; color: var(--fg); }
+.decide select, .decide textarea, .decide input[type=date] { width: 100%; box-sizing: border-box;
+  font-size: 16px; padding: .45rem; }
+.decide button { width: 100%; font-size: 17px; padding: .75rem; margin: 1rem 0; }
+.pager { margin-top: 1rem; }
 """
 
 
@@ -170,6 +202,13 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
     inventory = Path(env.get("VULNFLOW_INVENTORY", "/app/inventory/inventory.toml"))
     history_dir = Path(env.get("VULNFLOW_CONFIG_HISTORY", "/app/history"))
     dt = checks.client(env)  # read-only DT key for the dry runs (phase 3), or None
+    queue_env = env.get("VULNFLOW_TRIAGE_QUEUE", "")
+    queue = Path(queue_env) if queue_env else None  # decisions from /triage (#198)
+    findings = (
+        triage_view.FindingsCache(triage_view.loader(dt, inventory, machines))
+        if dt is not None
+        else None
+    )
     oauth = OAuth(app)
     if sso:
         oauth.register(
@@ -425,6 +464,184 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
         current = machines.read_text(encoding="utf-8")
         return render_template(
             "version.html", name=name, diff=store.diff(current, old), base=store.sha(current), old=old
+        )
+
+    # ---- triage from a phone (#198): read with the read-only key, decisions queued
+    def roles(u: dict[str, Any]) -> tuple[set[str], set[str]]:
+        """(teams the user may see, teams the user may triage)."""
+        from vulnflow.triagequeue import allowed_teams, visible_teams
+
+        names = team_names()
+        groups = [str(g) for g in u.get("groups") or []]
+        return visible_teams(groups, names), allowed_teams(groups, names)
+
+    def queue_statuses() -> list[Any]:
+        from vulnflow.triagequeue import load
+
+        return load(queue) if queue is not None else []
+
+    def triage_page_url(**kw: Any) -> str:
+        args = {k: v for k, v in kw.items() if v not in ("", 0, None)}
+        return url_for("triage_list", **args)
+
+    @app.get("/triage")
+    def triage_list() -> Any:
+        from vulnflow.findrows import filter_rows
+
+        u = need_role()
+        if findings is None:
+            return render_template("findings.html", available=False)
+        visible, _ = roles(u)
+        q = request.args.get("q", "").strip()[:100]
+        team = request.args.get("team", "")
+        team = team if team in visible else ""
+        tier = request.args.get("tier", "0")
+        tier_n = int(tier) if tier in ("0", "1", "2", "3") else 0
+        page = request.args.get("page", "1")
+        page_n = max(int(page), 1) if page.isdigit() else 1
+        loaded = findings.get(reload=request.args.get("reload") == "1")
+        rows = [r for r in filter_rows(loaded.rows, team, "", q, tier_n) if r.team in visible]
+        first = (page_n - 1) * triage_view.PAGE
+        shown = rows[first : first + triage_view.PAGE]
+        pending = {s.request.key for s in queue_statuses() if not s.outcome}
+        here = {"q": q, "team": team, "tier": tier_n}
+        age = int(time.time() - loaded.at) if loaded.at else 0
+        return render_template(
+            "findings.html",
+            available=True,
+            loaded=loaded,
+            rows=shown,
+            total=len(rows),
+            first=first + 1,
+            pending=pending,
+            teams=sorted(visible),
+            tiers=[(0, "all tiers"), (1, "P1"), (2, "P1-P2"), (3, "P1-P3")],
+            q=q,
+            team=team,
+            tier=tier_n,
+            age=f"{age // 60} min" if age >= 60 else f"{age} s",
+            queued=request.args.get("queued", "")[:40],
+            finding_url=triage_view.finding_url,
+            reload_url=triage_page_url(**here, reload=1),
+            prev_url=triage_page_url(**here, page=page_n - 1) if page_n > 1 else "",
+            next_url=triage_page_url(**here, page=page_n + 1)
+            if first + triage_view.PAGE < len(rows)
+            else "",
+        )
+
+    def finding_page(
+        u: dict[str, Any], key: tuple[str, str, str], form: dict[str, str], errors: list[str]
+    ) -> Any:
+        from datetime import date, timedelta
+
+        from vulnflow.findrows import JUSTIFICATIONS
+        from vulnflow.triagequeue import MAX_REVIEW_DAYS
+
+        if findings is None:
+            abort(404)
+        visible, deciders = roles(u)
+        r = findings.find(key)
+        if r is None or r.team not in visible:
+            return render_template(
+                "message.html",
+                error="Not an open finding you can see (fixed or triaged since? reload the list).",
+            ), 404
+        today = date.today()
+        loaded = findings.get()
+        return render_template(
+            "finding.html",
+            r=r,
+            links=triage_view.links(r, env),
+            queued=[s for s in queue_statuses() if not s.outcome and s.request.key == r.key],
+            can_decide=queue is not None and r.team in deciders,
+            queue=queue is not None,
+            others=triage_view.siblings(loaded.rows, r, deciders),
+            choices=list(triage_view.CHOICE_LABELS.items()),
+            justifications=JUSTIFICATIONS,
+            form={"review_by": triage_view.default_review(today), **form},
+            errors=errors,
+            today=(today + timedelta(days=1)).isoformat(),
+            max_review=(today + timedelta(days=MAX_REVIEW_DAYS)).isoformat(),
+        ), (400 if errors else 200)
+
+    @app.get("/triage/finding")
+    def triage_finding() -> Any:
+        u = need_role()
+        return finding_page(u, triage_view.parse_key(request.args), {}, [])
+
+    @app.post("/triage/decide")
+    def triage_decide() -> Any:
+        from datetime import date
+
+        from vulnflow import triagequeue as tq
+
+        u = need_role()
+        key = triage_view.parse_key(request.form)
+        form = {
+            k: request.form.get(k, "").strip()
+            for k in ("decision", "justification", "reason", "review_by", "scope")
+        }
+        if findings is None or queue is None:
+            abort(404)
+        _, deciders = roles(u)
+        r = findings.find(key)
+        if r is None:
+            return finding_page(u, key, form, [])  # gone since: the page says so
+        if r.team not in deciders:
+            abort(403, "deciding needs a triager or admin role for the finding's team")
+        state, response = triage_view.CHOICES.get(form["decision"], ("", ""))
+        if not state:
+            return finding_page(u, key, form, ["choose a decision"])
+        justification = form["justification"] if state == "NOT_AFFECTED" else ""
+        targets = [r]
+        if form["scope"] == "all":
+            targets = triage_view.siblings(findings.get().rows, r, deciders) or [r]
+        waiting = {s.request.key for s in queue_statuses() if not s.outcome}
+        reqs = [
+            tq.Request(
+                id=tq.new_id(),
+                at=tq.now_iso(),
+                user=str(u.get("name", "")),
+                groups=[str(g) for g in u.get("groups") or []],
+                team=x.team,
+                project=x.project,
+                project_version=x.project_version,
+                project_uuid=x.project_uuid,
+                component=x.component,
+                version=x.version,
+                component_uuid=x.component_uuid,
+                vuln_id=x.vuln_id,
+                vuln_uuid=x.vuln_uuid,
+                state=state,
+                reason=" ".join(form["reason"].split()),
+                justification=justification,
+                response=response,
+                review_by=form["review_by"],
+            )
+            for x in targets
+            if x.key not in waiting
+        ]
+        if not reqs:
+            return finding_page(u, key, form, ["already queued; wait for the next dt2dojo round"])
+        problems = tq.problems(reqs[0], team_names(), date.today())
+        if problems:
+            return finding_page(u, key, form, problems)
+        for req in reqs:
+            if tq.problems(req, team_names(), date.today()):  # another team's: not queued
+                continue
+            tq.submit(queue, req)
+        return redirect(url_for("triage_requests", new=len(reqs)))
+
+    @app.get("/triage/requests")
+    def triage_requests() -> Any:
+        u = need_role()
+        visible, _ = roles(u)
+        statuses = [s for s in queue_statuses() if s.request.team in visible]
+        new = request.args.get("new", "")
+        return render_template(
+            "requests.html",
+            statuses=list(reversed(statuses))[:100],
+            new=new if new.isdigit() else "",
         )
 
     @app.post("/logout")

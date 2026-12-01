@@ -1,0 +1,220 @@
+"""#198: triage from a phone. Findings with the read-only key, decisions to the queue."""
+
+from __future__ import annotations
+
+import datetime as dt
+import secrets
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+from test_edit import csrf
+
+from vulnflow import triagequeue
+from vulnflow.clients import DTProject
+from vulnflow_web import checks, create_app, triage_view
+
+TEAMS = '[teams.ops]\nname = "Ops"\nchat_mention = ""\n[teams.dev]\nname = "Dev"\nchat_mention = ""\n'
+SOON = (dt.date.today() + dt.timedelta(days=60)).isoformat()
+
+
+def finding(comp: str, vuln: str, kev: bool = False) -> dict[str, Any]:
+    return {
+        "component": {"uuid": f"c-{comp}", "name": comp, "version": "3.0.15"},
+        "vulnerability": {
+            "uuid": f"v-{vuln}",
+            "vulnId": vuln,
+            "severity": "HIGH",
+            "isKev": kev,
+            "description": "A <script>bad</script> thing.",
+        },
+        "analysis": {},
+    }
+
+
+class FakeDT:
+    """Only the read calls the page uses; no write method exists."""
+
+    def __init__(self) -> None:
+        now = time.time()
+        self.loads = 0
+        self.projects = {
+            "team-ops": [
+                DTProject("p1", "host:web1", "debian-13", True, ["team-ops"], now),
+                DTProject("p2", "host:web2", "debian-13", True, ["team-ops"], now),
+            ],
+            "team-dev": [DTProject("p3", "host:build", "debian-13", True, ["team-dev"], now)],
+        }
+        self.found = {
+            "p1": [finding("openssl", "CVE-2026-0001", kev=True), finding("zlib", "CVE-2026-0002")],
+            "p2": [finding("openssl", "CVE-2026-0001", kev=True)],
+            "p3": [finding("curl", "CVE-2026-0003")],
+        }
+
+    def projects_by_tag(self, tag: str) -> list[DTProject]:
+        if tag == "team-ops":
+            self.loads += 1
+        return self.projects.get(tag, [])
+
+    def findings(self, uuid: str, suppressed: bool = False) -> list[dict[str, Any]]:
+        return self.found[uuid]
+
+
+@pytest.fixture
+def files(tmp_path: Path) -> dict[str, Path]:
+    (tmp_path / "inventory.toml").write_text(TEAMS)
+    m = tmp_path / "machines.toml"
+    m.write_text('[hosts.web1]\nteam = "ops"\n')
+    return {
+        "m": m,
+        "inv": tmp_path / "inventory.toml",
+        "hist": tmp_path / "history",
+        "queue": tmp_path / "triage-requests.jsonl",
+    }
+
+
+def client(files: dict[str, Path], monkeypatch: pytest.MonkeyPatch, groups: list[str], **kw: Any) -> Any:
+    fake = kw.get("fake") or FakeDT()
+    monkeypatch.setattr(checks, "client", lambda env: fake)
+    env = {
+        "VULNFLOW_OIDC_ISSUER": "https://idp.example.ts.net",
+        "VULNFLOW_WEB_URL": "https://vf.example.ts.net",
+        "VULNFLOW_WEB_OIDC_SECRET": secrets.token_hex(32),
+        "VULNFLOW_WEB_SESSION_KEY": secrets.token_hex(32),
+        "VULNFLOW_MACHINES": str(files["m"]),
+        "VULNFLOW_INVENTORY": str(files["inv"]),
+        "VULNFLOW_CONFIG_HISTORY": str(files["hist"]),
+        "DT_PUBLIC_UI_URL": "https://vf.example.ts.net:8443",
+        "OPENCVE_URL": "https://vf.example.ts.net:8480",
+    }
+    if kw.get("queue", True):
+        env["VULNFLOW_TRIAGE_QUEUE"] = str(files["queue"])
+    app = create_app(env)
+    app.config["TESTING"] = True
+    oidc = app.extensions["authlib.integrations.flask_client"].tsidp
+    monkeypatch.setattr(oidc, "authorize_access_token", lambda: {"access_token": "t"})
+    monkeypatch.setattr(
+        oidc, "userinfo", lambda token: {"sub": "1", "username": "alice", "groups": groups}
+    )
+    c = app.test_client()
+    c.get("/auth/callback")
+    c.get("/")
+    return c
+
+
+def url(p: str, comp: str, vuln: str) -> str:
+    return f"/triage/finding?p={p}&c=c-{comp}&v=v-{vuln}"
+
+
+def decide(c: Any, p: str = "p1", **kw: str) -> Any:
+    form = {
+        "csrf": csrf(c),
+        "p": p,
+        "c": "c-openssl",
+        "v": "v-CVE-2026-0001",
+        "decision": "not_affected",
+        "justification": "CODE_NOT_REACHABLE",
+        "reason": "  legacy provider\nis not loaded ",
+        "review_by": SOON,
+        **kw,
+    }
+    return c.post("/triage/decide", data=form)
+
+
+def test_list_shows_only_the_users_teams_most_urgent_first(files, monkeypatch):
+    c = client(files, monkeypatch, ["vulnflow-ops-viewer"])
+    page = c.get("/triage").data.decode()
+    assert "CVE-2026-0001" in page and "CVE-2026-0002" in page and "CVE-2026-0003" not in page
+    assert page.index("CVE-2026-0001") < page.index("CVE-2026-0002")  # KEV first
+    assert 'class="badge kev"' in page and "3 finding(s)" in page
+    assert "CVE-2026-0002" not in c.get("/triage?q=openssl").data.decode()
+    assert "CVE-2026-0003" not in c.get("/triage?team=dev").data.decode()  # not their team
+    soc = client(files, monkeypatch, ["vulnflow-soc"])
+    assert "CVE-2026-0003" in soc.get("/triage").data.decode()
+
+
+def test_list_is_cached(files, monkeypatch):
+    fake = FakeDT()
+    c = client(files, monkeypatch, ["vulnflow-ops-viewer"], fake=fake)
+    c.get("/triage")
+    c.get("/triage?q=zlib")
+    c.get("/triage?reload=1")  # within a minute: still the cached list
+    assert fake.loads == 1
+
+
+def test_viewer_sees_a_finding_but_cannot_decide(files, monkeypatch):
+    c = client(files, monkeypatch, ["vulnflow-ops-viewer"])
+    page = c.get(url("p1", "openssl", "CVE-2026-0001"))
+    text = page.data.decode()
+    assert page.status_code == 200 and "needs a triager or admin role" in text
+    assert "&lt;script&gt;" in text and "<script>" not in text  # escaped
+    assert "https://vf.example.ts.net:8443/components/c-openssl" in text
+    assert "https://vf.example.ts.net:8480/cve/CVE-2026-0001" in text
+    assert decide(c).status_code == 403 and not files["queue"].exists()
+    assert c.get(url("p3", "curl", "CVE-2026-0003")).status_code == 404  # dev's finding
+
+
+def test_triager_queues_a_decision(files, monkeypatch):
+    c = client(files, monkeypatch, ["vulnflow-ops-triager"])
+    form = c.get(url("p1", "openssl", "CVE-2026-0001")).data.decode()
+    assert 'action="/triage/decide"' in form and "all 2 open findings" in form
+    r = decide(c)
+    assert r.status_code == 302 and "/triage/requests" in r.headers["Location"]
+    (req,) = triagequeue.pending(files["queue"])
+    assert (req.user, req.team, req.project_uuid, req.state) == ("alice", "ops", "p1", "NOT_AFFECTED")
+    assert req.reason == "legacy provider is not loaded" and req.groups == ["vulnflow-ops-triager"]
+    assert "queued" in c.get("/triage").data.decode()
+    assert "Queued by alice" in c.get(url("p1", "openssl", "CVE-2026-0001")).data.decode()
+    again = decide(c)  # the same finding while it waits
+    assert again.status_code == 400 and b"already queued" in again.data
+    assert len(triagequeue.pending(files["queue"])) == 1
+    listing = c.get("/triage/requests").data.decode()
+    assert "legacy provider is not loaded" in listing and "queued" in listing
+
+
+def test_one_decision_for_every_host(files, monkeypatch):
+    c = client(files, monkeypatch, ["vulnflow-ops-admin"])
+    assert decide(c, scope="all").status_code == 302
+    assert sorted(r.project_uuid for r in triagequeue.pending(files["queue"])) == ["p1", "p2"]
+
+
+def test_decision_is_checked_before_it_is_queued(files, monkeypatch):
+    c = client(files, monkeypatch, ["vulnflow-admin"])
+    bad = decide(c, decision="accept_will_not_fix", review_by="")
+    assert bad.status_code == 400 and b"an accepted risk needs a review date" in bad.data
+    assert decide(c, reason=" ").status_code == 400
+    assert decide(c, decision="suppress").status_code == 400
+    assert decide(c, csrf="wrong").status_code == 400
+    assert not files["queue"].exists()
+    ok = decide(c, decision="accept_can_not_fix", justification="CODE_NOT_REACHABLE")
+    assert ok.status_code == 302
+    (req,) = triagequeue.pending(files["queue"])
+    # the justification goes with NOT_AFFECTED only; the response with the accepted risk
+    assert (req.state, req.response, req.justification) == ("EXPLOITABLE", "CAN_NOT_FIX", "")
+
+
+def test_without_a_queue_the_page_is_read_only(files, monkeypatch):
+    c = client(files, monkeypatch, ["vulnflow-admin"], queue=False)
+    assert b"Deciding is off" in c.get(url("p1", "openssl", "CVE-2026-0001")).data
+    assert decide(c).status_code == 404
+
+
+def test_needs_a_login(files, monkeypatch):
+    monkeypatch.setattr(checks, "client", lambda env: FakeDT())
+    app = create_app(
+        {
+            "VULNFLOW_OIDC_ISSUER": "https://idp.example.ts.net",
+            "VULNFLOW_WEB_URL": "https://vf.example.ts.net",
+            "VULNFLOW_WEB_OIDC_SECRET": secrets.token_hex(32),
+            "VULNFLOW_WEB_SESSION_KEY": secrets.token_hex(32),
+            "VULNFLOW_INVENTORY": str(files["inv"]),
+        }
+    )
+    r = app.test_client().get("/triage")
+    assert r.status_code == 302 and r.headers["Location"].endswith("/login")
+
+
+def test_default_review_date():
+    assert triage_view.default_review(dt.date(2026, 11, 30)) == "2027-02-28"
+    assert triage_view.default_review(dt.date(2026, 1, 15)) == "2026-04-15"

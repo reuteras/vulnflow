@@ -9682,3 +9682,220 @@ def test_ts_service_names_can_be_set_and_are_checked():
     assert any(
         x.startswith("DIE: VULNFLOW_TS_MODE") for x in _ts("ts_mode", {"VULNFLOW_TS_MODE": "hosts"})
     )
+
+
+# ------------------------------------------------ triage from the start page (#198)
+def _queue_portfolio() -> FakePortfolio:
+    def finding(comp, vuln_id, state=""):
+        return {
+            "component": {"uuid": f"{comp}-1", "name": comp, "version": "1.0"},
+            "vulnerability": {"uuid": f"V-{vuln_id}", "vulnId": vuln_id, "severity": "HIGH"},
+            "analysis": {"state": state} if state else {},
+        }
+
+    def project(uuid, team):
+        return {
+            "uuid": uuid,
+            "name": f"host:{uuid}",
+            "version": "debian-13",
+            "active": True,
+            "tags": [{"name": f"team-{team}"}],
+        }
+
+    return FakePortfolio(
+        [project("a", "dev"), project("b", "sysadm")],
+        {
+            "a": [
+                finding("openssl", "CVE-2026-1"),
+                finding("zlib", "CVE-2026-2", state="IN_TRIAGE"),
+                finding("curl", "CVE-2026-3"),
+            ],
+            "b": [finding("openssl", "CVE-2026-1")],
+        },
+    )
+
+
+def _request(**kw):
+    from datetime import UTC, datetime
+
+    from vulnflow.triagequeue import Request, new_id
+
+    base = {
+        "id": new_id(),
+        "at": datetime(2026, 12, 1, 8, 0, tzinfo=UTC).isoformat(),
+        "user": "alice@example.com",
+        "groups": ["vulnflow-dev-triager"],
+        "team": "dev",
+        "project": "host:a",
+        "project_version": "debian-13",
+        "project_uuid": "a",
+        "component": "openssl",
+        "version": "1.0",
+        "component_uuid": "openssl-1",
+        "vuln_id": "CVE-2026-1",
+        "vuln_uuid": "V-CVE-2026-1",
+        "state": "NOT_AFFECTED",
+        "justification": "CODE_NOT_REACHABLE",
+        "reason": "the legacy provider is not loaded",
+        "review_by": "2027-03-01",
+    }
+    return Request(**{**base, **kw})
+
+
+def test_triage_queue_roles():
+    from vulnflow.triagequeue import allowed_teams, visible_teams
+
+    teams = ["dev", "devops", "sysadm"]
+    assert allowed_teams(["vulnflow-dev-triager"], teams) == {"dev"}
+    assert allowed_teams(["vulnflow-dev-admin", "vulnflow-sysadm-viewer"], teams) == {"dev"}
+    assert allowed_teams(["vulnflow-admin"], teams) == set(teams)
+    assert allowed_teams(["vulnflow-soc", "vulnflow-config-admin"], teams) == set()
+    # a prefix of another team's claim is not that team's role
+    assert visible_teams(["vulnflow-devops-viewer"], teams) == {"devops"}
+    assert visible_teams(["vulnflow-soc"], teams) == set(teams)
+
+
+def test_triage_queue_problems():
+    from datetime import date
+
+    from vulnflow.triagequeue import problems
+
+    today, teams = date(2026, 12, 1), ["dev", "sysadm"]
+    assert problems(_request(), teams, today) == []
+    assert "a reason is required" in problems(_request(reason=" "), teams, today)
+    assert any("no triager role" in p for p in problems(_request(team="sysadm"), teams, today))
+    accept = _request(state="EXPLOITABLE", justification="", response="WILL_NOT_FIX", review_by="")
+    assert problems(accept, teams, today) == ["an accepted risk needs a review date"]
+    assert problems(_request(state="EXPLOITABLE", justification=""), teams, today) == [
+        "an accepted risk needs Will Not Fix or Can Not Fix"
+    ]
+    assert problems(_request(review_by="2028-01-01"), teams, today) == [
+        "the review date is more than a year ahead"
+    ]
+    assert problems(_request(review_by="2026-12-01"), teams, today) == [
+        "the review date must be in the future"
+    ]
+    assert problems(_request(state="SUPPRESS"), teams, today)[0].startswith("state must be")
+
+
+def test_triage_queue_applied_by_dt2dojo(inv, tmp_path):
+    """The page queues; the round checks each request again, looks the finding up in DT and
+    writes it through apply_ignores (ledger, comment with who decided), once."""
+    from datetime import UTC, date, datetime
+
+    from vulnflow.triage import outstanding
+    from vulnflow.triagequeue import apply_requests, load, submit
+
+    fake = _queue_portfolio()
+    dt = DependencyTrack("http://dt", "k", transport=fake)
+    queue, ledger = tmp_path / "triage-requests.jsonl", tmp_path / "ignored.jsonl"
+    ok = _request()
+    kept = _request(
+        component="zlib", component_uuid="zlib-1", vuln_id="CVE-2026-2", vuln_uuid="V-CVE-2026-2"
+    )
+    other_team = _request(team="sysadm", project_uuid="b")  # alice triages dev only
+    wrong_team = _request(component="curl", component_uuid="curl-1", vuln_uuid="V-CVE-2026-3",
+                          team="sysadm", groups=["vulnflow-sysadm-triager"])  # fmt: skip
+    gone = _request(vuln_uuid="V-CVE-2026-9", vuln_id="CVE-2026-9")
+    old = _request(at=datetime(2026, 11, 1, tzinfo=UTC).isoformat())
+    for r in (ok, kept, other_team, wrong_team, gone, old):
+        submit(queue, r)
+    when: dict[str, Any] = {"today": date(2026, 12, 1), "now": datetime(2026, 12, 1, 9, 0, tzinfo=UTC)}
+
+    dry = apply_requests(inv, dt, queue, apply=False, ledger=ledger, **when)
+    assert [c for c in fake.calls if c[0] != "GET"] == [] and not ledger.exists()
+    assert all(not s.outcome for s in load(queue))  # a dry run records nothing
+    assert len(dry.written) == 1 and dry.written[0].startswith("would write NOT_AFFECTED")
+
+    rep = apply_requests(inv, dt, queue, ledger=ledger, **when)
+    assert rep.errors == [] and len(rep.written) == 1 and len(rep.kept) == 1
+    assert len(rep.refused) == 3 and len(rep.expired) == 1
+    a = fake.analyses[("a", "openssl-1", "V-CVE-2026-1")]
+    assert (a["analysisState"], a["analysisJustification"], a["isSuppressed"]) == (
+        "NOT_AFFECTED",
+        "CODE_NOT_REACHABLE",
+        True,
+    )
+    assert a["analysisComments"][0]["comment"] == (
+        "the legacy provider is not loaded; review by 2027-03-01; decided by alice@example.com; "
+        "reviewed 2026-12-01 via vulnflow web"
+    )
+    assert ("b", "openssl-1", "V-CVE-2026-1") not in fake.analyses  # other team's: refused
+    assert ("a", "curl-1", "V-CVE-2026-3") not in fake.analyses  # not sysadm's finding
+    (logged,) = outstanding(ledger)
+    assert (logged.project_uuid, logged.vuln_id) == ("a", "CVE-2026-1")  # unignore takes it back
+    outcomes = {s.request.id: s.outcome for s in load(queue)}
+    assert outcomes == {
+        ok.id: "written",
+        kept.id: "kept",
+        other_team.id: "refused",
+        wrong_team.id: "refused",
+        gone.id: "refused",
+        old.id: "expired",
+    }
+    # nothing pending any more: the next round does nothing
+    puts = len([c for c in fake.calls if c[0] == "PUT"])
+    again = apply_requests(inv, dt, queue, ledger=ledger, **when)
+    assert again == type(again)() and len([c for c in fake.calls if c[0] == "PUT"]) == puts
+
+
+def test_triage_queue_keeps_a_request_when_dt_is_unreachable(inv, tmp_path):
+    from datetime import UTC, date, datetime
+
+    from vulnflow.triagequeue import apply_requests, pending, submit
+
+    class Down:
+        def __call__(self, method, url, headers, body, timeout):
+            raise OSError("connection refused")
+
+    dt = DependencyTrack("http://dt", "k", transport=Down())
+    queue = tmp_path / "triage-requests.jsonl"
+    submit(queue, _request())
+    when: dict[str, Any] = {"today": date(2026, 12, 1), "now": datetime(2026, 12, 1, 9, 0, tzinfo=UTC)}
+    rep = apply_requests(inv, dt, queue, ledger=tmp_path / "ignored.jsonl", **when)
+    assert rep.errors and rep.refused == [] and len(pending(queue)) == 1  # tried again next round
+
+
+def test_triage_queue_file_is_shared_and_tolerant(tmp_path):
+    from vulnflow.triagequeue import load, pending, record, submit
+
+    queue = tmp_path / "triage-requests.jsonl"
+    r = _request()
+    submit(queue, r)
+    with queue.open("a") as f:
+        f.write("not json\n[1]\n" + json.dumps({"op": "request", "id": "x"}) + "\n")
+    assert [p.id for p in pending(queue)] == [r.id]
+    record(queue, r.id, "written", "NOT_AFFECTED")
+    record(queue, r.id, "error", "a later line does not change the outcome")
+    (s,) = load(queue)
+    assert s.outcome == "written" and pending(queue) == []
+    with pytest.raises(ValueError):
+        record(queue, r.id, "maybe")
+
+
+def test_dt2dojo_round_applies_the_queue(tmp_path):
+    from vulnflow.jobs import dt_to_dojo
+    from vulnflow.triagequeue import QUEUE_FILE
+
+    text = (ROOT / "deploy" / "docker-compose.glue.yml").read_text(encoding="utf-8")
+    dt2dojo = text[text.index("\n  dt2dojo:") : text.index("\nvolumes:")]
+    assert f"      - ../data/{QUEUE_FILE}:/app/data/{QUEUE_FILE}\n" in dt2dojo
+    web = text[text.index("\n  web:") : text.index("\n  dt2dojo:")]
+    assert f"../data/{QUEUE_FILE}:/app/queue/{QUEUE_FILE}" in web
+    assert f"VULNFLOW_TRIAGE_QUEUE: /app/queue/{QUEUE_FILE}" in web
+    assert "DT_MAINTENANCE_API_KEY" not in web and "DT_API_KEY:" not in web
+    sh = (ROOT / "vulnflow.sh").read_text(encoding="utf-8")
+    body = sh[sh.index("glue_compose() {") : sh.index("\n}\n", sh.index("glue_compose() {"))]
+    assert f": >data/{QUEUE_FILE}" in body and f"chmod 660 data/{QUEUE_FILE}" in body
+    assert "triagequeue.apply_requests" in (dt_to_dojo.__doc__ or "")
+
+
+def test_finding_watch_links_to_the_triage_view():
+    from vulnflow.findwatch import ChatLinks
+    from vulnflow.ranking import Ranked
+
+    r = Ranked("dev", "host:a", "", "openssl", "1.0", "GHSA-ab/cd", "HIGH", 2, "P2")
+    assert ChatLinks(triage="https://vf.example.ts.net/").for_finding(r) == (
+        " · [Triage](https://vf.example.ts.net/triage?q=GHSA-ab%2Fcd)"
+    )
+    assert ChatLinks().for_finding(r) == ""
