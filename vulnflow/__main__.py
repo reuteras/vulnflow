@@ -1471,6 +1471,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     tr.add_argument("--apply", action="store_true", help="write (DT_MAINTENANCE_API_KEY)")
 
+    da = sub.add_parser(
+        "debian-auto",
+        help="Debian tracker verdicts on new package versions: fixed -> not affected, an earlier "
+        "accepted risk carried while Debian has no fix; runs in every dt2dojo round; dry run "
+        "unless --apply",
+    )
+    da.add_argument("--apply", action="store_true", help="write (DT_MAINTENANCE_API_KEY)")
+
     du = sub.add_parser(
         "duplicates",
         help="suppress all but one finding of each alias group (one vulnerability under several "
@@ -2108,6 +2116,33 @@ def main(argv: list[str] | None = None) -> int:
         for msg in errors:
             print(f"  error {msg}", file=sys.stderr)
         return 1 if errors else 0
+
+    if a.cmd == "debian-auto":
+        from .debauto import auto_triage
+        from .debian import DebianTracker
+
+        maint = _maintenance_dt()
+        if maint is None:
+            print(
+                "  error DT_MAINTENANCE_API_KEY not set; ./vulnflow.sh dt-bootstrap creates team "
+                "vulnflow-maintenance and its key",
+                file=sys.stderr,
+            )
+            return 2
+        dr = auto_triage(
+            inv, maint, DebianTracker(data_dir), apply=a.apply, ledger=data_dir / "ignored.jsonl"
+        )
+        for line in dr.written:
+            print(f"  {'write' if a.apply else 'would'}  {line}")
+        for e in dr.errors:
+            print(f"  error {e}", file=sys.stderr)
+        print(
+            f"  {len(dr.written)} finding(s) {'written' if a.apply else 'to write'}, {dr.already} "
+            f"already done, {dr.kept} triaged by somebody else"
+            + ("" if a.apply else "; dry run, add --apply"),
+            file=sys.stderr,
+        )
+        return 1 if dr.errors else 0
 
     if a.cmd == "triage-rules":
         from .rules import apply_rules

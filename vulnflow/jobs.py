@@ -190,7 +190,8 @@ def dt_to_dojo(
     closed in DefectDojo on the next run; triage notes/status live in DefectDojo.
     With a `maintenance` client (DT_MAINTENANCE_API_KEY) each round starts with `prune`:
     decisions carried to new versions, stale versions deactivated and closed in DefectDojo,
-    then machines.toml's [triage.*] rules (`apply_rules`, ledger in `data_dir`), then
+    then the Debian tracker's verdicts on new package versions (`debauto.auto_triage`, with
+    `data_dir`), then machines.toml's [triage.*] rules (`apply_rules`, ledger in `data_dir`), then
     `suppress_duplicates`: one finding per alias group stays open, decisions are copied to
     aliases (record in `data_dir`/duplicates.json). When any of these wrote something, DT's
     metrics are recalculated (`refresh_metrics`), or its dashboard lags until the next day.
@@ -206,6 +207,22 @@ def dt_to_dojo(
         rep.done += [f"{tag}prune: reactivated {line}" for line in pr.reactivated]
         rep.done += [f"{tag}prune: review date passed, shown again: {line}" for line in pr.reopened]
         rep.errors += [f"prune: {e}" for e in pr.errors]
+        # Debian tracker verdicts on new package versions (#182), before the rules
+        from .debauto import auto_triage
+        from .debian import DebianTracker
+
+        deb_writes: list[str] = []
+        if data_dir is not None:
+            da = auto_triage(
+                inv,
+                maintenance,
+                DebianTracker(data_dir),
+                apply=not dry_run,
+                ledger=data_dir / "ignored.jsonl",
+            )
+            deb_writes = da.written
+            rep.done += [f"{tag}debian: {line}" for line in da.written]
+            rep.errors += [f"debian: {e}" for e in da.errors]
         rule_writes: list[str] = []
         if machines is not None and machines.triage_rules:
             from .rules import apply_rules
@@ -238,6 +255,7 @@ def dt_to_dojo(
             *pr.reopened,
             *pr.deactivated,
             *pr.reactivated,
+            *deb_writes,
             *rule_writes,
             *dup.suppressed,
             *dup.restored,

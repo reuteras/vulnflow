@@ -212,10 +212,7 @@ def debian_findings(
     rows: list[DebianFinding] = []
     errors: list[str] = []
     unmatched = 0
-    try:
-        tracker.index()
-    except Exception as e:
-        return [], 0, [f"Debian tracker: {e}"]
+    loaded = False  # downloaded and parsed only once a Debian component turns up
     for key, proj, f in open_findings(inv, dt, team, errors):
         v: dict[str, Any] = f.get("vulnerability") or {}
         vid = str(v.get("vulnId") or "")
@@ -224,6 +221,12 @@ def debian_findings(
         cve = cve_id(vid)
         if not cve or parsed is None:
             continue
+        if not loaded:
+            try:
+                tracker.index()
+            except Exception as e:
+                return [], 0, [*errors, f"Debian tracker: {e}"]
+            loaded = True
         names, purl_release = parsed
         info = tracker.lookup(cve, names, release or purl_release) if (release or purl_release) else None
         if info is None:

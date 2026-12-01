@@ -204,6 +204,13 @@ backport](#1-fixed-by-a-debian-backport)). `update` rows are real: `apt upgrade`
 and the next agent run closes them. `no-fix` rows wait for Debian; accept the risk with a
 review date if the urgency is low ([Accepted risks](#4-accepted-risks)).
 
+Every `dt2dojo` round does part of this by itself (`python3 -m vulnflow debian-auto` shows
+what it would do). A package update is a new component in Dependency-Track, so its findings
+open again; the round marks the `fixed` rows Not Affected (`CODE_NOT_PRESENT`), and carries an
+accepted `no-fix` risk to the new version of the package while Debian still has no fix, the
+source package and release are the same, the urgency hasn't gone up and the review date
+hasn't passed (it keeps that date). A `no-fix` row nobody accepted stays open for you.
+
 ### A host stopped uploading
 
 The report or `python3 -m vulnflow machines` says `STALE` or `never pushed`. On the host:

@@ -3564,6 +3564,104 @@ def test_debian_fix_actions_and_ignore_comment(inv, tmp_path):
     )
 
 
+def test_debian_auto_marks_fixed_and_carries_acceptances(inv, tmp_path):
+    """#182: a Debian package update is a new DT component. Each round marks what Debian
+    fixed, and carries a person's accepted risk only while it still holds."""
+    from datetime import date
+
+    from vulnflow.debauto import auto_triage
+    from vulnflow.debian import DebianTracker
+
+    new = "5.40.1-6+deb13u2"
+
+    def finding(cve):
+        purl = f"pkg:deb/debian/perl@{new}?distro=debian-13"
+        return {
+            "component": {"name": "perl", "version": new, "purl": purl, "uuid": "c-new"},
+            "vulnerability": {"source": "NVD", "vulnId": cve, "severity": "LOW", "uuid": f"v-{cve}"},
+            "analysis": {},
+        }
+
+    def rel(status, urgency, fixed=""):
+        return {"releases": {"trixie": {"status": status, "urgency": urgency, "fixed_version": fixed}}}
+
+    doc = {
+        "perl": {
+            "CVE-2025-1": rel("resolved", "low", "5.40.1-6+deb13u1"),  # fixed: not affected
+            "CVE-2025-2": rel("open", "unimportant"),  # accepted before: carried
+            "CVE-2025-3": rel("open", "not yet assigned"),  # was unimportant: more urgent now
+            "CVE-2025-4": rel("open", "unimportant"),  # acceptance past its review date
+            "CVE-2025-5": rel("open", "unimportant"),  # acceptance reverted
+            "CVE-2025-6": rel("open", "unimportant"),  # nobody accepted it
+            "CVE-2025-7": rel("resolved", "medium", "5.40.1-6+deb13u3"),  # update available
+        }
+    }
+    projects = [
+        {"uuid": "p1", "name": "host:a", "version": "debian-13", "active": True,
+         "tags": [{"name": "team-dev"}]},
+    ]  # fmt: skip
+    fake = FakePortfolio(projects, {"p1": [finding(f"CVE-2025-{i}") for i in range(1, 8)]})
+    dt = DependencyTrack("http://dt", "k", transport=fake)
+    tracker = DebianTracker(tmp_path, transport=FakeTransport({"GET /tracker/data/json": doc}))
+
+    def accepted(cve, urgency, review, op="ignore"):
+        return {
+            "op": op, "team": "dev", "project": "host:a", "project_uuid": "p1",
+            "component": "perl", "version": "5.40.1-6+deb13u1", "component_uuid": "c-old",
+            "vuln_id": cve, "vuln_uuid": f"v-{cve}", "state": "EXPLOITABLE",
+            "comment": f"Debian tracker: {urgency} (open) in trixie, source package perl; "
+            f"review by {review}; reviewed 2026-11-24 via vulnflow",
+            "at": "2026-11-24T10:00:00+00:00",
+        }  # fmt: skip
+
+    ledger = tmp_path / "ignored.jsonl"
+    entries = [
+        accepted("CVE-2025-2", "unimportant", "2027-05-24"),
+        accepted("CVE-2025-3", "unimportant", "2027-05-24"),
+        accepted("CVE-2025-4", "unimportant", "2026-11-30"),
+        accepted("CVE-2025-5", "unimportant", "2027-05-24"),
+        {**accepted("CVE-2025-5", "unimportant", "2027-05-24"), "op": "revert"},
+    ]
+    ledger.write_text("".join(json.dumps(e) + "\n" for e in entries), encoding="utf-8")
+    today = date(2026, 12, 1)
+
+    dry = auto_triage(inv, dt, tracker, ledger=ledger, today=today)
+    assert [c for c in fake.calls if c[0] == "PUT"] == []
+    assert dry.written == [
+        "dev/host:a@debian-13: perl CVE-2025-1 <- NOT_AFFECTED (fixed)",
+        "dev/host:a@debian-13: perl CVE-2025-2 <- EXPLOITABLE (accepted before)",
+    ]
+
+    rep = auto_triage(inv, dt, tracker, apply=True, ledger=ledger, today=today)
+    assert rep.errors == [] and len(rep.written) == 2
+    fixed = fake.analyses[("p1", "c-new", "v-CVE-2025-1")]
+    assert (fixed["analysisState"], fixed["analysisJustification"]) == (
+        "NOT_AFFECTED",
+        "CODE_NOT_PRESENT",
+    )
+    assert fixed["isSuppressed"]
+    assert fixed["analysisComments"][0]["comment"] == (
+        "Debian tracker: fixed in 5.40.1-6+deb13u1, installed 5.40.1-6+deb13u2 is not older in "
+        "trixie, source package perl; automatic, dt2dojo; reviewed 2026-12-01 via vulnflow"
+    )
+    carried = fake.analyses[("p1", "c-new", "v-CVE-2025-2")]
+    assert (carried["analysisState"], carried["analysisResponse"]) == ("EXPLOITABLE", "CAN_NOT_FIX")
+    # same review date as the original, so prune reopens both on the same day
+    assert carried["analysisComments"][0]["comment"] == (
+        "Debian tracker: unimportant (open) in trixie, source package perl; accepted on "
+        "5.40.1-6+deb13u1 (automatic, dt2dojo); review by 2027-05-24; reviewed 2026-12-01 via vulnflow"
+    )
+    assert set(fake.analyses) == {("p1", "c-new", "v-CVE-2025-1"), ("p1", "c-new", "v-CVE-2025-2")}
+    logged = [json.loads(x) for x in ledger.read_text(encoding="utf-8").splitlines()][len(entries) :]
+    assert [(e["vuln_id"], e["state"], e.get("justification"), e.get("response")) for e in logged] == [
+        ("CVE-2025-1", "NOT_AFFECTED", "CODE_NOT_PRESENT", None),
+        ("CVE-2025-2", "EXPLOITABLE", None, "CAN_NOT_FIX"),  # the ledger now keeps these
+    ]
+
+    again = auto_triage(inv, dt, tracker, apply=True, ledger=ledger, today=today)
+    assert again.written == [] and again.errors == []  # suppressed now: not listed as open
+
+
 def test_recommend_picks_the_fix_for_the_installed_branch():
     from vulnflow.versions import recommend
 
