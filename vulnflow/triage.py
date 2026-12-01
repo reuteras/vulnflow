@@ -242,6 +242,9 @@ def apply_ignores(
                         "op": "ignore",
                         **asdict(it),
                         "state": state,
+                        # what debauto carries to a new package version (#182)
+                        **({"justification": justification} if justification else {}),
+                        **({"response": response} if response else {}),
                         "previous_state": cur_state or "NOT_SET",
                         "previous_suppressed": bool(cur.get("isSuppressed")),
                         "previous_justification": _set(cur.get("analysisJustification")) or "NOT_SET",

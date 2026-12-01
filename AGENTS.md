@@ -81,6 +81,13 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   skips projects with a row for today), so a `dt2dojo` round that wrote analyses (prune,
   triage rules, duplicates) ends with `jobs.refresh_metrics` (maintenance key,
   PORTFOLIO_MANAGEMENT); otherwise the dashboard lags a day behind DefectDojo.
+- Debian tracker verdicts (`vulnflow/debauto.py`, `debian-auto`, every `dt2dojo` round
+  between `prune` and the triage rules, maintenance key): a package update is a new DT
+  component, so the round marks `fixed` rows NOT_AFFECTED and carries a person's accepted
+  `no-fix` risk (an EXPLOITABLE "Debian tracker:" ledger entry) to the new version only
+  while package, release, urgency (not higher) and review date still hold. It never
+  accepts a risk nobody accepted. The tracker is parsed only when a Debian component has a
+  CVE finding (~2 s, a few hundred MB per round).
 - Triage rules (`[triage.<name>]` in `machines.toml`, `config.TriageRule`, `vulnflow/rules.py`,
   every `dt2dojo` round between `prune` and duplicates): reviewed decisions applied
   unattended through `triage.apply_ignores` (same ledger as `ignore`: dt2dojo bind-mounts
