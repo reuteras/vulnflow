@@ -320,6 +320,20 @@ It needs `DT_ADMIN_PASSWORD` (in `.env` on the server). It skips findings that a
 marked, so rerunning a step only adds what is new; it applies every row in the file, so
 read the file first; `unignore` takes any of it back. Without `--apply` it is a dry run.
 
+For a decision no review file covers, select the open findings directly, the way a
+`[triage.*]` rule matches them (component name case-insensitive, vulnerability ids with their
+aliases, optional versions, project globs and teams), with the reason as the comment:
+
+```bash
+python3 -m vulnflow ignore --component openssl --project 'host:web*' \
+    --vuln DEBIAN-CVE-2026-1,DEBIAN-CVE-2026-2 --reason "QUIC and CMS only; no Debian fix yet" \
+    --state EXPLOITABLE --response CAN_NOT_FIX --review-by 2027-01-31          # dry run, then --apply
+python3 -m vulnflow unignore --component openssl --project 'host:web*'       # only those ledger entries
+```
+
+A one-off decision belongs here; one that should hold for every later version or host is a
+`[triage.*]` rule (start page).
+
 ### 1. Fixed by a Debian backport
 
 NVD compares upstream version numbers, and Debian fixes in its own package versions, so a

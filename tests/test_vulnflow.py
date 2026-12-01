@@ -4160,6 +4160,74 @@ def test_unignore_restores_the_previous_analysis_only_if_unchanged(tmp_path):
     ]
 
 
+def test_ignore_and_unignore_take_a_selection(tmp_path, monkeypatch, capsys):
+    """#189: `ignore --component X --vuln ID --reason ...` picks open findings like a
+    [triage.*] rule (aliases, versions, project globs) instead of a review file."""
+    from vulnflow.__main__ import main
+
+    def finding(comp, version, vid, aliases=()):
+        vuln = {"uuid": f"V-{vid}", "vulnId": vid, "aliases": [{"cveId": a} for a in aliases]}
+        return {"component": {"uuid": f"{comp}-{version}", "name": comp, "version": version},
+                "vulnerability": vuln, "analysis": {}}  # fmt: skip
+
+    def project(uuid, name):
+        return {"uuid": uuid, "name": name, "version": "13", "active": True,
+                "tags": [{"name": "team-sysadm"}]}  # fmt: skip
+
+    fake = FakePortfolio(
+        [project("a", "host:web1"), project("b", "host:web2"), project("c", "host:db")],
+        {
+            "a": [finding("openssl", "3.5.9", "CVE-2026-1"), finding("openssl", "3.5.9", "CVE-2026-9")],
+            "b": [finding("OpenSSL", "3.5.9", "GHSA-x", aliases=["CVE-2026-1"])],  # via its alias
+            "c": [finding("openssl", "3.5.9", "CVE-2026-1")],  # project pattern: no
+        },
+    )
+    monkeypatch.setattr(
+        "vulnflow.__main__._dtrack",
+        lambda required=False: DependencyTrack("http://dt", "k", transport=fake),
+    )
+    env_file = tmp_path / ".env"
+    env_file.write_text("")
+    args = ["--env-file", str(env_file), "--inventory", str(INV), "--data-dir", str(tmp_path)]
+
+    # without the reason (or with --from as well): refused
+    assert main([*args, "ignore", "--component", "openssl", "--vuln", "CVE-2026-1"]) == 2
+    assert "needs --component, --vuln and --reason" in capsys.readouterr().err
+    assert main([*args, "ignore", "--from", "x.json", "--component", "openssl"]) == 2
+
+    sel = ["ignore", "--component", "openssl", "--vuln", "CVE-2026-1", "--project", "host:web*",
+           "--reason", "not  reachable here", "--state", "EXPLOITABLE", "--response", "CAN_NOT_FIX",
+           "--review-by", "2099-01-01"]  # fmt: skip
+    assert main([*args, *sel]) == 0
+    out = capsys.readouterr().out
+    assert "sysadm/host:web1@13: openssl 3.5.9 CVE-2026-1 -> EXPLOITABLE" in out
+    assert "sysadm/host:web2@13: OpenSSL 3.5.9 GHSA-x -> EXPLOITABLE" in out
+    assert "host:db" not in out and "CVE-2026-9" not in out
+    assert "comment: not reachable here; review by 2099-01-01; reviewed " in out
+    assert "dry run: 2 finding(s)" in out
+    assert [c for c in fake.calls if c[0] == "PUT"] == []
+
+    assert main([*args, "ignore", "--component", "zlib", "--vuln", "CVE-1", "--reason", "x"]) == 0
+    assert "nothing matched" in capsys.readouterr().err
+
+    # unignore: only the ledger entries the selection names
+    ledger = tmp_path / "ignored.jsonl"
+    entries = [
+        {"op": "ignore", "team": "sysadm", "project": proj, "project_uuid": pu, "component": comp,
+         "version": "3.5.9", "component_uuid": f"{comp}-3.5.9", "vuln_id": vid, "vuln_uuid": f"V-{vid}",
+         "comment": "x", "state": "NOT_AFFECTED", "previous_state": "NOT_SET"}
+        for proj, pu, comp, vid in [("host:web1", "a", "openssl", "CVE-2026-1"),
+                                    ("host:db", "c", "openssl", "CVE-2026-1"),
+                                    ("host:web1", "a", "curl", "CVE-2026-5")]
+    ]  # fmt: skip
+    ledger.write_text("".join(json.dumps(e) + "\n" for e in entries))
+    assert main([*args, "unignore", "--component", "OpenSSL", "--project", "host:web*"]) == 0
+    out = capsys.readouterr().out
+    assert "sysadm/host:web1: openssl CVE-2026-1: NOT_AFFECTED -> NOT_SET [ledger]" in out
+    assert "host:db" not in out and "curl" not in out
+    assert "dry run: 1 finding(s) would be reverted" in out
+
+
 def test_unignore_from_a_review_file_checks_the_vulnflow_comment(tmp_path):
     from vulnflow.triage import apply_ignores, apply_reverts, plan_reverts
 

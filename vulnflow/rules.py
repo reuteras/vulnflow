@@ -189,3 +189,37 @@ def apply_rules(
     for lines in (rep.written, rep.kept, rep.kev_skipped):
         lines.sort()
     return rep
+
+
+def select_rows(
+    inv: Inventory, dt: DependencyTrack, sel: TriageRule, errors: list[str]
+) -> list[dict[str, Any]]:
+    """`ignore --component ... --vuln ...` (#189): the open findings of the teams' active
+    projects a selection matches, the same way a [triage.*] rule matches (component name
+    case-insensitive, vulnerability ids with their aliases, optional versions, project
+    patterns and teams), as review rows with the selection's reason."""
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for team_key, t in sorted(inv.teams.items()):
+        try:
+            projects = [p for p in dt.projects_by_tag(t.dtrack_tag) if p.active]
+        except Exception as e:
+            errors.append(f"list DT projects for '{t.dtrack_tag}': {e}")
+            continue
+        for p in projects:
+            if p.uuid in seen:
+                continue
+            seen.add(p.uuid)
+            try:
+                findings = dt.findings(p.uuid)
+            except Exception as e:
+                errors.append(f"findings of {project_label(p.name, p.version)}: {e}")
+                continue
+            for f in findings:
+                if not matches(sel, team_key, p.name, f):
+                    continue
+                it = _item(team_key, p, f, "")
+                rows.append(
+                    {**{k: v for k, v in it.__dict__.items() if k != "comment"}, "reason": sel.reason}
+                )
+    return rows
