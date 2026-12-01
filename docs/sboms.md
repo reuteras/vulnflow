@@ -480,6 +480,11 @@ echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
   advisories the installed formula's patches `resolves` (read from the Cellar's copy of the
   formula, no network) as properties; every `dt2dojo` round (`brew-backports`) marks those
   findings Not Affected. Hosts need the agent from 2026-12 or later for this.
+- **Go modules carry no CPE** in Dependency-Track: the agent and vulnflow's own uploads drop
+  the one syft gives them, because NVD matched it by name against other products and version
+  schemes (`google:protobuf` is protobuf's C++/Java/Python code; Prometheus 3.x is Go module
+  `v0.315.x`). OSV matches Go modules by package URL from the Go vulnerability database,
+  which covers them (measured 2026-12-01: every NVD-only finding on a Go module was false).
 - A cask also shows up as an app (two entries for the same program). Harmless, a bit noisy.
 - `~/.cargo/bin` only yields components for binaries built with `cargo auditable`; for others
   syft finds nothing.

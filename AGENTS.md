@@ -83,6 +83,10 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   skips projects with a row for today), so a `dt2dojo` round that wrote analyses (prune,
   triage rules, duplicates) ends with `jobs.refresh_metrics` (maintenance key,
   PORTFOLIO_MANAGEMENT); otherwise the dashboard lags a day behind DefectDojo.
+- Go modules have no CPE in DT (#196): `drop_go_cpe` in the agent's `merge_boms` and
+  `clients.drop_go_cpes` in `DependencyTrack.upload_bom` (every vulnflow upload) remove the
+  `cpe` and syft's `syft:cpe23` properties of `pkg:golang` components; NVD matched them by
+  name against other products and version schemes, OSV covers them by purl. Keep both in step.
 - Homebrew backports (`vulnflow/brewfix.py`, `brew-backports`, every `dt2dojo` round after
   `debian-auto`): the agent keeps Homebrew's version without `_N` for NVD and adds
   `vulnflow:homebrew:revision` / `vulnflow:homebrew:resolves` (the installed formula's

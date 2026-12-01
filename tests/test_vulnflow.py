@@ -6286,6 +6286,59 @@ class FakeUrlopen:
         return FakeResponse(b'{"token": "tok-1"}')
 
 
+def test_go_modules_lose_their_cpe_before_upload():
+    """#196: NVD matches syft's CPE on Go modules by name (google:protobuf = protobuf's C++
+    code, Prometheus 3.x = module v0.315.x); OSV matches them by purl, which stays."""
+    import base64
+
+    from vulnflow.clients import drop_go_cpes
+
+    go = {
+        "type": "library", "name": "google.golang.org/protobuf", "version": "v1.36.12",
+        "purl": "pkg:golang/google.golang.org/protobuf@v1.36.12",
+        "cpe": "cpe:2.3:a:google:protobuf:v1.36.12:*:*:*:*:*:*:*",
+        "properties": [
+            {"name": "syft:cpe23", "value": "cpe:2.3:a:golang:protobuf:v1.36.12:*:*:*:*:*:*:*"},
+            {"name": "syft:location:0:path", "value": "/usr/bin/x"},
+        ],
+    }  # fmt: skip
+    deb = {
+        "name": "openssl",
+        "version": "3",
+        "purl": "pkg:deb/debian/openssl@3",
+        "cpe": "cpe:2.3:a:openssl:openssl:3:*:*:*:*:*:*:*",
+    }
+    nested = {"name": "app", "purl": "pkg:generic/app@1", "components": [dict(go)]}
+
+    # the agent
+    a = load_agent()
+    merged = a.merge_boms([{"components": [go, deb]}])["components"]
+    assert "cpe" not in merged[0] and merged[0]["purl"] == go["purl"]
+    assert merged[0]["properties"] == [{"name": "syft:location:0:path", "value": "/usr/bin/x"}]
+    assert merged[1]["cpe"] == deb["cpe"]  # other ecosystems keep theirs
+
+    # vulnflow's own uploads
+    raw = json.dumps({"bomFormat": "CycloneDX", "components": [go, deb, nested]}).encode()
+    out = json.loads(drop_go_cpes(raw))
+    assert "cpe" not in out["components"][0] and out["components"][1]["cpe"] == deb["cpe"]
+    assert "cpe" not in out["components"][2]["components"][0]  # nested too
+    untouched = json.dumps({"bomFormat": "CycloneDX", "components": [deb]}, indent=1).encode()
+    assert drop_go_cpes(untouched) is untouched  # nothing to drop: byte for byte
+    xml = b"<bom xmlns='http://cyclonedx.org/schema/bom/1.5'/>"
+    assert drop_go_cpes(xml) is xml
+
+    sent: list[dict] = []
+
+    def put(m, url, h, b):
+        sent.append(json.loads(b))
+        return Response(200, b'{"token": "t"}', {})
+
+    dt = DependencyTrack("http://dt", "k", transport=FakeTransport({"PUT /api/v1/bom": put}))
+    assert dt.upload_bom("app", "1", raw, ["team-dev"]) == "t"
+    uploaded = json.loads(base64.b64decode(sent[0]["bom"]))
+    assert "cpe" not in uploaded["components"][0]
+
+
 def test_agent_brew_keeps_the_revision_and_the_resolved_advisories(tmp_path):
     """#190: Homebrew's `_N` revision is often a backported fix; the installed formula in the
     Cellar says which (`resolves`), read locally."""

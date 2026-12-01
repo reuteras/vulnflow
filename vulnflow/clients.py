@@ -41,6 +41,7 @@ DefectDojo
 from __future__ import annotations
 
 import base64
+import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime
@@ -158,6 +159,44 @@ def _epoch(value: Any) -> float | None:
     return None
 
 
+def drop_go_cpes(bom: bytes) -> bytes:
+    """A CycloneDX JSON SBOM without the CPEs of its Go modules (#196). Dependency-Track's
+    NVD analyzer matches a component by its CPE alone, and syft's CPE for a Go module often
+    names another product or version scheme: `google:protobuf` is protobuf's C++/Java/Python
+    code, Prometheus 3.x is module v0.315.x, `golang:go` on a binary's stdlib brings the Go
+    toolchain's CVEs. OSV covers Go modules by package URL, which stays. Anything that isn't
+    CycloneDX JSON, or has no such CPE, is returned unchanged (byte for byte). The agent
+    does the same (scripts/vulnflow-agent.py, drop_go_cpe)."""
+    try:
+        doc = json.loads(bom)
+    except (ValueError, UnicodeDecodeError):
+        return bom  # XML or something else: as it is
+    if not isinstance(doc, dict):
+        return bom
+    changed = False
+
+    def walk(comps: Any) -> None:
+        nonlocal changed
+        for c in comps if isinstance(comps, list) else []:
+            if not isinstance(c, dict):
+                continue
+            if str(c.get("purl") or "").startswith("pkg:golang/"):
+                if "cpe" in c:
+                    del c["cpe"]
+                    changed = True
+                props = c.get("properties")
+                if isinstance(props, list):
+                    kept = [
+                        p for p in props if not (isinstance(p, dict) and p.get("name") == "syft:cpe23")
+                    ]
+                    if len(kept) != len(props):
+                        c["properties"], changed = kept, True
+            walk(c.get("components"))
+
+    walk(doc.get("components"))
+    return json.dumps(doc).encode() if changed else bom
+
+
 class DependencyTrack:
     PAGE = 100
 
@@ -258,6 +297,9 @@ class DependencyTrack:
         self.http.get("api/v1/metrics/portfolio/refresh")
 
     def upload_bom(self, name: str, version: str, bom: bytes, tags: list[str]) -> str:
+        """PUT /api/v1/bom (autoCreate, tags). Go modules lose their CPE first
+        (drop_go_cpes)."""
+        bom = drop_go_cpes(bom)
         body = {
             "projectName": name,
             "projectVersion": version,
