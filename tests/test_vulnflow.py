@@ -11,6 +11,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -8949,6 +8950,8 @@ warn() {{ echo "warn: $*" >&2; }}; log() {{ :; }}
 eval "$(sed -n '/^set_kv() {{/,/^}}/p' {ROOT}/vulnflow.sh)"
 eval "$(sed -n '/^OPENCVE_NGINX_CHANGED=0/,/^}}/p' {ROOT}/vulnflow.sh)"
 eval "$(sed -n '/^OPENCVE_SSO=0/,/^# Resolve the tailnet name/p' {ROOT}/vulnflow.sh)"
+die() {{ echo "die: $*" >&2; exit 3; }}; chat_installed() {{ return 1; }}; OPENCVE_LOCAL_PORT=80
+eval "$(sed -n '/^ts_mode() {{/,/^# OpenCVE.s local settings.py/p' {ROOT}/vulnflow.sh)"
 export VULNFLOW_OIDC_ISSUER=https://idp.example.ts.net OPENCVE_OIDC_SECRET={secret} OPENCVE_ORG=vulnflow
 export OPENCVE_URL=https://h.example.ts.net:8480
 opencve_set_origins h.example.ts.net
@@ -8984,3 +8987,80 @@ OPENCVE_OIDC_SECRET=bad opencve_set_origins h.example.ts.net 2>&1 | grep -c "not
         and "SOCIALACCOUNT_EMAIL_AUTHENTICATION = False" in settings_py
     )
     compile(settings_py, "settings.py", "exec")
+
+
+# ------------------------------------------------------------ tailnet modes (#142)
+def _ts(script: str, env: dict[str, str] | None = None) -> list[str]:
+    """Run vulnflow.sh's ts_* functions with a fake tailscale that records its calls."""
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("no bash")
+    prelude = f"""
+set -euo pipefail
+die() {{ echo "DIE: $*"; exit 3; }}
+chat_installed() {{ return 0; }}
+tailscale() {{ echo "TS: $*" >>"$TSLOG"; }}
+OPENCVE_LOCAL_PORT=80
+eval "$(sed -n '/^ts_mode() {{/,/^# OpenCVE.s local settings.py/p' {ROOT}/vulnflow.sh)"
+"""
+    with tempfile.TemporaryDirectory() as d:
+        log = Path(d) / "calls"
+        log.touch()
+        r = subprocess.run(  # noqa: S603 - fixed argv: bash and a script built here
+            [bash, "-c", prelude + script],
+            capture_output=True,
+            text=True,
+            env={"PATH": "/usr/bin:/bin", "TSLOG": str(log), **(env or {})},
+        )
+        return (r.stdout + r.stderr).splitlines() + log.read_text().splitlines()
+
+
+def test_ts_ports_mode_is_unchanged():
+    env = _ts("ts_env_values vf.tail1.ts.net")
+    assert (
+        "OPENCVE_URL=https://vf.tail1.ts.net:8480" in env
+        and "DD_SITE_URL=https://vf.tail1.ts.net:8280" in env
+    )
+    assert "DT_PUBLIC_API_URL=https://vf.tail1.ts.net:8180" in env and "DT_PUBLIC_UI_URL=" in env
+    on = _ts("ts_serve on")
+    assert "TS: serve --bg --https=8480 http://127.0.0.1:80" in on
+    assert not any("--service=" in x and "--bg" in x for x in on)
+    assert "TS: serve drain svc:vulnflow-opencve" in on  # leftovers of the other mode go
+
+
+def test_ts_services_mode():
+    services = {"VULNFLOW_TS_MODE": "services"}
+    env = _ts("ts_env_values vf.tail1.ts.net", services)
+    assert "OPENCVE_URL=https://vulnflow-opencve.tail1.ts.net" in env
+    assert "DT_PUBLIC_API_URL=https://vulnflow-dtrack-api.tail1.ts.net" in env
+    assert "DT_PUBLIC_UI_URL=https://vulnflow-dtrack.tail1.ts.net" in env
+    assert (
+        "DD_CSRF_TRUSTED_ORIGINS=https://vulnflow-defectdojo.tail1.ts.net,http://localhost:8280" in env
+    )
+    assert "MM_SITE_URL=https://vulnflow-chat.tail1.ts.net" in env
+    assert "VULNFLOW_WEB_URL=https://vf.tail1.ts.net" in env  # the start page stays on the node
+    assert "VULNFLOW_AGENT_DT_URL=https://vf.tail1.ts.net:8180" in env  # agents keep their URL
+    kept = _ts("ts_env_values vf.tail1.ts.net", {**services, "VULNFLOW_AGENT_DT_URL": "https://x:1"})
+    assert not any(x.startswith("VULNFLOW_AGENT_DT_URL") for x in kept)  # an operator's value stays
+    on = _ts("ts_serve on", services)
+    assert "TS: serve --bg --https=443 http://127.0.0.1:8381" in on
+    assert "TS: serve --bg --https=8180 http://127.0.0.1:8180" in on
+    assert "TS: serve --bg --service=svc:vulnflow-opencve --https=443 http://127.0.0.1:80" in on
+    assert "TS: serve --bg --service=svc:vulnflow-chat --https=443 http://127.0.0.1:8065" in on
+    assert "TS: serve --https=8480 off" in on and "TS: serve --https=8181 off" in on  # ports mode gone
+    assert "TS: serve --https=443 off" not in on and "TS: serve --https=8180 off" not in on
+    off = _ts("ts_serve off", services)
+    assert "TS: serve clear svc:vulnflow-dtrack" in off and "TS: serve --https=8480 off" in off
+
+
+def test_ts_service_names_can_be_set_and_are_checked():
+    env = _ts(
+        "ts_env_values vf.tail1.ts.net",
+        {"VULNFLOW_TS_MODE": "services", "VULNFLOW_TS_SVC_OPENCVE": "cve"},
+    )
+    assert "OPENCVE_URL=https://cve.tail1.ts.net" in env
+    bad = _ts("ts_svc_name opencve", {"VULNFLOW_TS_SVC_OPENCVE": "Bad_Name"})
+    assert any(x.startswith("DIE: VULNFLOW_TS_SVC_OPENCVE") for x in bad)
+    assert any(
+        x.startswith("DIE: VULNFLOW_TS_MODE") for x in _ts("ts_mode", {"VULNFLOW_TS_MODE": "hosts"})
+    )

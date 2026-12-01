@@ -286,6 +286,31 @@ link; open signup is off. Mattermost's phone-home features are switched off
 ([Security](security.md#external-servers)). It needs about 1 GB of RAM more; `up`, `down`,
 `status` and `destroy` include it once it is installed.
 
+### Optional: a tailnet name per service (`VULNFLOW_TS_MODE=services`)
+
+By default (`ports`) every UI is on this node's name with its own port
+(`https://<host>:8480`, `:8181`, `:8280`, ...). With `VULNFLOW_TS_MODE=services` OpenCVE,
+the Dependency-Track UI and API, DefectDojo and Mattermost each get a
+[Tailscale Service](https://tailscale.com/kb/1552/tailscale-services) name instead:
+`https://vulnflow-opencve.<tailnet>.ts.net`, `vulnflow-dtrack`, `vulnflow-dtrack-api`,
+`vulnflow-defectdojo`, `vulnflow-chat` (names can be changed with
+`VULNFLOW_TS_SVC_<KEY>`). URLs have no ports and cookies separate by name. The start page
+stays on `https://<host>`, and the agents and CI keep uploading to `https://<host>:8180`, so
+their grants and keys don't change.
+
+Before switching, in the tailnet (once):
+
+1. Give this node a tag that may advertise services, e.g. `tag:web`
+   (`sudo tailscale set --advertise-tags=...` keeping its other tags, or your Ansible).
+2. In the tailnet policy, `autoApprovers` → `services`: each `svc:vulnflow-*` name → that
+   tag, and grants so people reach the services on 443 (and Mattermost's API on 443 too).
+
+Then `printf 'VULNFLOW_TS_MODE=services\n' | python3 -m vulnflow env-set`,
+`./vulnflow.sh tailscale` (removes the port entries, adds the services, rewrites the
+browser-facing URLs and OpenCVE's settings) and, with single sign-on,
+`python3 -m vulnflow oidc-clients`: OpenCVE's redirect URI changes, so update its entry in
+tsidp's clients list. Switching back to `ports` removes the services the same way.
+
 ### 7. Single sign-on to OpenCVE (optional)
 
 People log in to OpenCVE with their tailnet login through
