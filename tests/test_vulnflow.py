@@ -8523,6 +8523,23 @@ def test_glue_compose_uses_the_slices_not_the_whole_env():
     assert "vulnflow glue-env" in (ROOT / "vulnflow.sh").read_text(encoding="utf-8")
 
 
+def test_dt2dojo_appends_to_the_host_ledger():
+    """#181: one ignore ledger. dt2dojo's triage rules write the host's data/ignored.jsonl,
+    which `ignore`, the TUI, `unignore` and the reports use, not a copy in its volume."""
+    text = (ROOT / "deploy" / "docker-compose.glue.yml").read_text(encoding="utf-8")
+    dt2dojo = text[text.index("\n  dt2dojo:") : text.index("\nvolumes:")]
+    assert "      - ../data/ignored.jsonl:/app/data/ignored.jsonl\n" in dt2dojo
+    assert "      - vulnflow-data:/app/data\n" in dt2dojo  # the rest of its state
+    assert '    group_add: ["${VULNFLOW_GID:?set by vulnflow.sh}"]\n' in dt2dojo
+    sh = (ROOT / "vulnflow.sh").read_text(encoding="utf-8")
+    body = sh[sh.index("glue_compose() {") : sh.index("\n}\n", sh.index("glue_compose() {"))]
+    # created before compose sees it (else Docker makes a directory), writable by the group
+    assert ": >data/ignored.jsonl" in body and "chmod g+w data/ignored.jsonl" in body
+    assert body.index("export VULNFLOW_UID VULNFLOW_GID") < body.index(
+        "files+=(-f deploy/docker-compose.glue-machines"
+    )
+
+
 # ------------------------------------------------------------- second review: small fixes
 def test_opencve_paths_keep_payload_values_in_one_segment():
     from vulnflow.clients import OpenCVE

@@ -80,6 +80,15 @@ services:
     # every 30 minutes; DT re-analyses continuously, Dojo re-import is idempotent
     command: ["dt2dojo", "--loop", "1800"]
     env_file: ../data/glue/dt2dojo.env
+    # one ignore ledger (#181): the triage rules append to the host's data/ignored.jsonl,
+    # where `ignore`, the TUI, `unignore` and the reports read and write it. vulnflow.sh
+    # creates the file group-writable before every compose command (a missing file would
+    # become a directory); the operator's group lets the image's user append to it.
+    volumes:
+      - ../inventory:/app/inventory:ro
+      - vulnflow-data:/app/data
+      - ../data/ignored.jsonl:/app/data/ignored.jsonl
+    group_add: ["${VULNFLOW_GID:?set by vulnflow.sh}"]
     healthcheck:
       disable: true  # no HTTP server; the image's /healthz check doesn't apply
 
