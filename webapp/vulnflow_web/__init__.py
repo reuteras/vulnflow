@@ -56,6 +56,11 @@ CALLBACK = "/auth/callback"
 EXTRA_CSS = """
 header { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
 header form, header .who { margin: 0; font-size: 13px; color: var(--muted); }
+header a.queued { display: inline; padding: 0; border: 0; background: none; font-size: 13px;
+  color: var(--muted); white-space: nowrap; }
+header a.queued.waiting { color: #b7791f; }
+header .right { display: flex; gap: .75rem; align-items: baseline; flex-wrap: wrap;
+  justify-content: flex-end; }
 header button, header .btn { font: inherit; color: var(--accent); background: none;
   border: 1px solid var(--line); border-radius: 6px; padding: .2rem .6rem; cursor: pointer; }
 nav { margin: 0 0 1.5rem; } nav a { display: inline; padding: 0; border: 0; background: none;
@@ -243,7 +248,22 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
     def template_globals() -> dict[str, Any]:
         from vulnflow.web import _CSS
 
-        return {"user": user(), "sso": sso, "csrf_token": csrf_token, "css": _CSS + EXTRA_CSS}
+        def queued_count() -> int:
+            """Decisions waiting for dt2dojo in the teams the user can see (#198)."""
+            u = user()
+            if u is None or queue is None:
+                return 0
+            visible, _ = roles(u)
+            return sum(1 for s in queue_statuses() if not s.outcome and s.request.team in visible)
+
+        return {
+            "user": user(),
+            "sso": sso,
+            "csrf_token": csrf_token,
+            "css": _CSS + EXTRA_CSS,
+            "queue_on": queue is not None,
+            "queued_count": queued_count,
+        }
 
     @app.get("/")
     def index() -> Any:

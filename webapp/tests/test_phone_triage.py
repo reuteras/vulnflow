@@ -240,3 +240,24 @@ def test_no_triage_card_without_dt(files, monkeypatch):
         }
     )
     assert b'href="/triage"><strong>' not in app.test_client().get("/").data
+
+
+def test_header_counts_queued_decisions(files, monkeypatch):
+    c = client(files, monkeypatch, ["vulnflow-ops-triager"])
+    assert 'href="/triage/requests" title="decisions waiting for the next dt2dojo round">0 queued' in (
+        c.get("/").data.decode()
+    )
+    assert decide(c, scope="all").status_code == 302
+    page = c.get("/triage").data.decode()
+    assert 'class="queued waiting"' in page and ">2 queued</a>" in page
+    (first, _) = triagequeue.pending(files["queue"])
+    triagequeue.record(files["queue"], first.id, "written")
+    assert ">1 queued</a>" in c.get("/config").data.decode()  # on every page
+    # another team's waiting decisions are not counted for someone who can't see them
+    dev = client(files, monkeypatch, ["vulnflow-dev-viewer"])
+    assert ">0 queued</a>" in dev.get("/").data.decode()
+
+
+def test_no_counter_without_a_queue(files, monkeypatch):
+    c = client(files, monkeypatch, ["vulnflow-admin"], queue=False)
+    assert "queued</a>" not in c.get("/").data.decode()
