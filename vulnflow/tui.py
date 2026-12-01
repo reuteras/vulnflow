@@ -640,10 +640,22 @@ class App:
             self._mark(scr)
 
     def _view(self, scr: Screen) -> None:
-        """Details of the current finding; J/K step to the next/previous one in the list."""
+        """Details of the current finding; J/K step to the next/previous one in the list, `m`
+        marks it from here: once written it leaves the list and the next one is shown."""
         while (r := self.current()) is not None:
-            k = pager(scr, f"{r.vuln_id} in {r.component} {r.version}", self.src.details(r))
+            k = pager(
+                scr,
+                f"{r.vuln_id} in {r.component} {r.version}",
+                self.src.details(r),
+                extra={"m": "mark"} if self.src.write is not None else None,
+            )
             n = len(self.visible())
+            if k == ord("m"):
+                self._mark(scr, [r])
+                if self.current() is None:  # it was the last one in the list
+                    self.pos = max(0, len(self.visible()) - 1)
+                    return
+                continue  # the same finding if cancelled, else the next one
             if k == ord("J") and self.pos < n - 1:
                 self.pos += 1
             elif k == ord("K") and self.pos > 0:
@@ -653,11 +665,15 @@ class App:
             else:
                 return
 
-    def _mark(self, scr: Screen) -> None:
+    def _mark(self, scr: Screen, rows: list[FindingRow] | None = None) -> None:
         if self.src.write is None:
             self.status = "read-only: set DT_ADMIN_PASSWORD in .env to mark findings"
             return
-        targets = [r for r in self.rows if r.key in self.selected] or [r for r in [self.current()] if r]
+        targets = (
+            rows
+            or [r for r in self.rows if r.key in self.selected]
+            or [r for r in [self.current()] if r]
+        )
         if not targets:
             return
         d = ask_decision(scr, len(targets), self.today)
@@ -759,11 +775,21 @@ def ask_decision(scr: Screen, n: int, today: date) -> Decision | None:
     return d
 
 
-def pager(scr: Screen, title: str, lines: list[str], confirm: bool = False) -> int:
+def pager(
+    scr: Screen,
+    title: str,
+    lines: list[str],
+    confirm: bool = False,
+    extra: dict[str, str] | None = None,
+) -> int:
     """Show lines (wrapped) until a key: with confirm, any key returns it; otherwise
     j/k/space scroll, q, Esc or Enter close, and J/K are returned so the caller can
-    move to the next/previous item."""
+    move to the next/previous item. `extra`: more keys to return, {key: what it does} for
+    the help line (e.g. {"m": "mark"} in a finding's details)."""
     top = 0
+    extra = extra or {}
+    help_line = "j/k/space scroll, J/K next/prev, " + "".join(f"{k} {v}, " for k, v in extra.items())
+    help_line += "q/Enter close"
     while True:
         scr.erase()
         h, w = scr.getmaxyx()
@@ -772,12 +798,12 @@ def pager(scr: Screen, title: str, lines: list[str], confirm: bool = False) -> i
         for i, line in enumerate(wrapped[top : top + h - 3]):
             _put(scr, 2 + i, line, w)
         if not confirm:
-            _put(scr, h - 1, "j/k/space scroll, J/K next/prev, q/Enter close", w, curses.A_BOLD)
+            _put(scr, h - 1, help_line, w, curses.A_BOLD)
         scr.refresh()
         k = scr.getch()
         if confirm:
             return k
-        if k in (ord("q"), ord("J"), ord("K"), ESC, *ENTER_KEYS):
+        if k in (ord("q"), ord("J"), ord("K"), ESC, *ENTER_KEYS, *(ord(x) for x in extra)):
             return k
         if k in (ord("j"), curses.KEY_DOWN):
             top = min(top + 1, max(0, len(wrapped) - 1))

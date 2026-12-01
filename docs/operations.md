@@ -148,6 +148,7 @@ The same data without a browser, on the server (over ssh):
 | Enter (Alerts) | the alert: title, tier and reasons, why it notified, products it matched, team and OpenCVE project, events, CVSS, EPSS, KEV, sightings, description, OpenCVE link (`OPENCVE_URL`) |
 | `J`/`K` (in a finding or alert) | the next/previous one in the list |
 | `J`/`K` (in the finding) | the next / previous finding in the current list; the list cursor follows |
+| `m` (in the finding) | mark it right there, after reading it; once written the next finding in the list is shown |
 | space | select several findings |
 | `m` | mark the selected (or current) findings: Not Affected with a justification, False Positive, or an accepted risk with a review date; asks for a reason and a `y` first |
 | `r`, `q` | reload, quit |
