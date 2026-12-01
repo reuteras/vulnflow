@@ -413,9 +413,25 @@ def add_locations(kept: Doc, dup: Doc) -> None:
     kept["properties"] = props
 
 
+def drop_go_cpe(c: Doc) -> Doc:
+    """A Go module without syft's CPE (#196): Dependency-Track's NVD analyzer matches a CPE by
+    name, and for Go modules that name is often another product or version scheme
+    (google:protobuf is protobuf's C++/Java/Python code; Prometheus 3.x is module v0.315.x).
+    OSV covers Go modules by package URL, which stays. Same rule as vulnflow's
+    clients.drop_go_cpes for SBOMs vulnflow uploads itself."""
+    if not str(c.get("purl") or "").startswith("pkg:golang/"):
+        return c
+    out = {k: v for k, v in c.items() if k != "cpe"}
+    props = [p for p in c.get("properties") or [] if p.get("name") != "syft:cpe23"]
+    if "properties" in c:
+        out["properties"] = props
+    return out
+
+
 def merge_boms(docs: list[Doc]) -> Doc:
     """The union of all components, duplicates and `file` entries dropped, in one CycloneDX
-    document. A duplicate's file locations are kept on the component that stays.
+    document. A duplicate's file locations are kept on the component that stays. Go modules
+    lose syft's CPE (drop_go_cpe).
 
     Metadata and the dependency graph are dropped (not needed for matching); specVersion is
     the highest of the inputs so newer syft fields stay valid."""
@@ -430,7 +446,7 @@ def merge_boms(docs: list[Doc]) -> Doc:
             if key in seen:
                 add_locations(seen[key], c)
                 continue
-            kept = {**c, "bom-ref": f"s{n}:{c.get('bom-ref') or len(comps)}"}
+            kept = {**drop_go_cpe(c), "bom-ref": f"s{n}:{c.get('bom-ref') or len(comps)}"}
             seen[key] = kept
             comps.append(kept)
     return {
