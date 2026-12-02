@@ -28,14 +28,17 @@ Three-layer vulnerability tracking, all self-hosted:
 Two paths run side by side. **Watching** starts from the products you say you use
 (`inventory.toml`, plus the private `machines.toml`): OpenCVE reports every CVE change for
 them, and the vulnflow receiver ranks it and tells the owning team. **Matching** starts
-from what is actually installed: SBOMs from the push agents and CI go to Dependency-Track,
+from what is actually installed: SBOMs from the push agents, CI, GitHub releases and the
+device list ([all sources](docs/sboms.md#where-findings-come-from)) go to Dependency-Track,
 whose findings `dt2dojo` copies into DefectDojo for triage.
 
 ```mermaid
 flowchart LR
   inv["inventory.toml<br/>+ machines.toml"]
   agents["Push agents<br/>servers and laptops"]
-  ci["CI pipelines<br/>ci-sbom-upload.sh"]
+  ci["CI pipelines<br/>ci-sbom-upload.sh, Forgejo"]
+  gh["GitHub releases<br/>attached SBOMs"]
+  devs["devices.csv<br/>network devices"]
 
   subgraph server["vulnflow server: 127.0.0.1, reached over Tailscale"]
     ocve["OpenCVE<br/>watch"]
@@ -53,6 +56,9 @@ flowchart LR
   inv -- "vulnflow sync:<br/>product types" --> dd
   agents -- "SBOMs, HTTPS :8180" --> dt
   ci -- "SBOM per release" --> dt
+  gh -- "pulled each round" --> d2d
+  devs -- "one CPE per device" --> d2d
+  d2d -- "SBOM uploads" --> dt
   ocve -- "webhook on CVE change" --> recv
   ext -. "CVE IDs out, scores back" .-> recv
   recv -- "P1/P2" --> chat
