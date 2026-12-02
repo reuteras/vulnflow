@@ -25,8 +25,10 @@ Dependency-Track
        (ComponentResource/Component.java in the 5.2.2 tag)
   GET  /api/v1/finding/project/{uuid}  paginated; component, vulnerability{source,vulnId,
        severity}, analysis{isSuppressed}. ASSUMED field names: not yet checked against a tag.
-  GET  /api/v1/vulnerability/source/{source}/vuln/{vulnId}  patchedVersions (free text, only
-       set by some sources, e.g. GITHUB/OSV; NVD has none). ASSUMED: check against the tag.
+  GET  /api/v1/vulnerability/source/{source}/vuln/{vulnId}  affectedComponents[] {identityType
+       PURL, identity (purl without version), versionType RANGE, versionEndExcluding = the
+       fix}; patchedVersions stays null for GITHUB and OSV records (seen live on 5.2.2,
+       2026-12-02; patches.dt_fixed_versions reads both). NVD records carry no fix.
 OSV (opt-in, see class OSV)
   POST https://api.osv.dev/v1/query                                     documented
 DefectDojo
@@ -271,7 +273,7 @@ class DependencyTrack:
             page += 1
 
     def vulnerability(self, source: str, vuln_id: str) -> dict[str, Any] | None:
-        """Full vulnerability record (has vulnerableVersions/patchedVersions); None if unknown."""
+        """Full vulnerability record (its fixes: patches.dt_fixed_versions); None if unknown."""
         r = self.http.get(
             f"api/v1/vulnerability/source/{quote(source, safe='')}/vuln/{quote(vuln_id, safe='')}",
             expect_ok=False,

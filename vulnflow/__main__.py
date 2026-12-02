@@ -33,6 +33,8 @@ from .priority import assess
 from .ranking import Ranked, Ranker
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from .net import Http
     from .web import Service
 
@@ -1187,6 +1189,11 @@ def _tui(a: argparse.Namespace, inv: Inventory) -> int:
 
     tracker = DebianTracker(Path(a.data_dir))
 
+    def fixes(rows: list[tui.FindingRow], width: int) -> list[str]:
+        from .fixes import FixLookup, group_fixes, text_lines
+
+        return text_lines(group_fixes(rows, FixLookup(dt, tracker), lambda r: r.kev))
+
     write = None
     if env("DT_ADMIN_PASSWORD"):
         write = tui.make_writer(
@@ -1205,10 +1212,76 @@ def _tui(a: argparse.Namespace, inv: Inventory) -> int:
                 ),
                 write=write,
                 opencve_url=env("OPENCVE_URL"),
+                fixes=fixes,
             )
         )
     )
     return 0
+
+
+def _fix_paths(dt: DependencyTrack) -> Callable[[Any], list[str]]:
+    """For a fix: the files on disk of its components (dependency fixes only), as `where`."""
+    from .where import paths_of
+
+    def paths(g: Any) -> list[str]:
+        if g.kind != "dependency":
+            return []
+        out: list[str] = []
+        for uuid in sorted({r.component_uuid for r in g.rows if r.component_uuid}):
+            try:
+                out += [p for p in paths_of(dt.component_properties(uuid)) if p not in out]
+            except Exception as e:  # a missing path must not stop the list
+                logging.getLogger(__name__).warning("paths of component %s: %s", uuid, e)
+        return out
+
+    return paths
+
+
+def _fixes(a: argparse.Namespace, inv: Inventory) -> int:
+    """`fixes`: open findings grouped by what to change (vulnflow/fixes.py)."""
+    from .debian import DebianTracker
+    from .findrows import load_findings
+    from .fixes import FixLookup, group_fixes, text_lines
+    from .ranking import VECTOR_FILE, VectorCache
+
+    if a.team and a.team not in inv.teams:
+        print(f"  error unknown team {a.team!r}; choose from {sorted(inv.teams)}", file=sys.stderr)
+        return 2
+    dt = _dtrack(required=True)
+    if dt is None:  # unreachable: required=True exits first
+        return 2
+    errors: list[str] = []
+    kev = _kev_index(Path(a.data_dir))
+    vectors = VectorCache(dt, Path(a.data_dir) / VECTOR_FILE)
+    rows = load_findings(inv, dt, kev, errors, vectors, load_machines(a.machines, inv.teams))
+    rows = [r for r in rows if not a.team or r.team == a.team]
+    lookup = FixLookup(dt, DebianTracker(Path(a.data_dir)), OSV() if a.osv else None)
+    fx = group_fixes(rows, lookup, lambda r: r.kev)
+    fx.errors[:0] = errors
+    if a.json:
+        out = fx.to_json()
+        out["fixes"] = out["fixes"][: a.top] if a.top else out["fixes"]
+        print(json.dumps(out, indent=2))
+    else:
+        for line in text_lines(fx, a.top, _fix_paths(dt) if a.paths else None):
+            print(line)
+    return 1 if fx.errors else 0
+
+
+def _fixes_section(a: argparse.Namespace, dt: DependencyTrack, current: dict, kev: dict) -> Any:
+    """The report's Fixes section. The Debian tracker is refreshed like everywhere else (at
+    most once a day, falling back to the old copy), and a failure is an error line, not a
+    missing report."""
+    from . import report as rp
+    from .debian import DebianTracker
+    from .fixes import FixLookup, group_fixes
+
+    tracker = DebianTracker(Path(a.data_dir))
+    try:
+        fx = group_fixes(current.values(), FixLookup(dt, tracker), lambda f: f.vuln_id.upper() in kev)
+    except Exception as e:  # a report must still go out
+        return rp.error_section("Fixes", str(e))
+    return rp.fixes_section(fx, tracker.age_days)
 
 
 def _context_sections(inv: Inventory, a: argparse.Namespace, dt: DependencyTrack, current: dict) -> list:
@@ -1305,6 +1378,7 @@ def _report(a: argparse.Namespace, inv: Inventory) -> int:
                 except Exception:  # a missing path must not stop the report
                     return []
 
+            sections.append(_fixes_section(a, dt, current, kev))
             sections.append(
                 rp.findings_section(
                     mine.get("findings"),
@@ -1527,6 +1601,23 @@ def build_parser() -> argparse.ArgumentParser:
     pt.add_argument("--team", default=None, help="only this team (default: all)")
     pt.add_argument("--json", action="store_true")
     pt.add_argument(
+        "--osv",
+        action="store_true",
+        help="also ask osv.dev (sends package URLs of findings DT has no fix for to api.osv.dev)",
+    )
+
+    fx = sub.add_parser(
+        "fixes",
+        help="open Dependency-Track findings grouped by what to change (a package, an image, a "
+        "dependency) and what that closes; the rest counted as waiting (#208)",
+    )
+    fx.add_argument("--team", default=None, help="only this team (default: all)")
+    fx.add_argument("--top", type=int, default=0, metavar="N", help="list only the first N fixes")
+    fx.add_argument("--json", action="store_true")
+    fx.add_argument(
+        "--paths", action="store_true", help="where each dependency fix is on disk (as `where`)"
+    )
+    fx.add_argument(
         "--osv",
         action="store_true",
         help="also ask osv.dev (sends package URLs of findings DT has no fix for to api.osv.dev)",
@@ -2080,6 +2171,8 @@ def main(argv: list[str] | None = None) -> int:
         chans = list(fw_machines.chat_channels.values())
         return _finding_watch(inv, ranked, data_dir, a.dry_run, chans) or (1 if errors else 0)
 
+    if a.cmd == "fixes":
+        return _fixes(a, inv)
     if a.cmd == "patches":
         from .patches import patched_findings
 

@@ -89,6 +89,11 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   and the rest are suppressed with state NOT_SET and a "Duplicate of" comment. Groups
   somebody triaged are left alone; `data/duplicates.json` records what vulnflow suppressed.
   `stats` counts per alias group via the same `alias_groups`.
+- Fixes (#208, `vulnflow/fixes.py`, `vulnflow fixes`, the report's first findings section and
+  the TUI's tab 5): open findings grouped by the change that closes them (Debian package on
+  hosts, container image, dependency version), the rest counted. It works on any row with
+  purl/source/tier (`findrows.FindingRow`, `report.OpenFinding`); osv.dev only with `--osv`.
+  Never add a per-product upstream release lookup (it would show what we run).
 - DT metrics: DT 5.2.2 recalculates a project's metrics about once a day (the hourly task
   skips projects with a row for today), so a `dt2dojo` round that wrote analyses (prune,
   triage rules, duplicates) ends with `jobs.refresh_metrics` (maintenance key,

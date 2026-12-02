@@ -1,6 +1,6 @@
 """Terminal UI: `vulnflow tui` (`./vulnflow.sh tui` passes the receiver's alert log in).
 
-Four tabs, read from the same places as the reports:
+Five tabs, read from the same places as the reports:
 
     1 Findings   open Dependency-Track findings of every team (active projects,
                  unsuppressed), with KEV marks; filter by team, severity and text;
@@ -13,6 +13,8 @@ Four tabs, read from the same places as the reports:
                  (reasons, scores, products, description, OpenCVE link)
     3 Hosts      own machines and their last SBOM upload
     4 Updates    check-updates (asks GitHub, so only when the tab is opened)
+    5 Fixes      the open findings grouped by what to change and what that closes
+                 (`vulnflow fixes`, vulnflow/fixes.py), from the Findings tab's rows
 
 Triage (`m` on a finding, or on the findings selected with space) writes the same
 Dependency-Track analysis as `vulnflow ignore`, through `triage.apply_ignores`: Not
@@ -52,19 +54,19 @@ from .net import Http
 from .triage import ACCEPT_RESPONSES, apply_ignores, refresh_touched_metrics
 from .where import paths_of
 
-TABS = ("Findings", "Alerts", "Hosts", "Updates")
+TABS = ("Findings", "Alerts", "Hosts", "Updates", "Fixes")
 ESC = 27
 ENTER_KEYS = (10, 13, curses.KEY_ENTER)
 HELP = (
-    "1-4 tabs  j/k move  / text  t team  s severity  p tier  g groups  space select  "
+    "1-5 tabs  j/k move  / text  t team  s severity  p tier  g groups  space select  "
     "Enter show (J/K next/prev)  m mark  R rule  r reload  q quit"
 )
 GROUP_HELP = (
-    "1-4 tabs  j/k move  / text  t team  s severity  p tier  g list  Enter open group  "
+    "1-5 tabs  j/k move  / text  t team  s severity  p tier  g list  Enter open group  "
     "m mark the group  R rule  r reload  q quit"
 )
 ALERT_HELP = (
-    "1-4 tabs  j/k move  / text  t team  p tier  e KEV only  n all/notified  "
+    "1-5 tabs  j/k move  / text  t team  p tier  e KEV only  n all/notified  "
     "Enter show (J/K next/prev)  r reload  q quit"
 )
 # receiver.Alert.notify, shortened for the list; "" = logged only
@@ -351,6 +353,8 @@ class Sources:
     # (status line, keys now suppressed in that state); None: read-only
     write: Callable[[list[FindingRow], Decision], tuple[str, set[tuple[str, str, str]]]] | None
     opencve_url: str = ""  # browser-facing, for the link in an alert's details
+    # Fixes tab: the findings' rows and the width -> lines (fixes.text_lines); None: off
+    fixes: Callable[[list[FindingRow], int], list[str]] | None = None
 
 
 @dataclass
@@ -426,6 +430,9 @@ class App:
         if self.tab not in self.cache:
             if self.tab == 2:
                 self.cache[2] = self.src.hosts(width)
+            elif self.tab == 4:
+                lines = self.src.fixes(self.rows, width) if self.src.fixes else ["(not available)"]
+                self.cache[4] = [line[:width] for line in lines]
             else:
                 self.cache[3] = [line[:width] for line in self.src.updates()]
         return self.cache[self.tab]
@@ -510,8 +517,8 @@ class App:
         self.status = ""
         if k in (ord("q"), ord("Q")):
             return False
-        scroll = self.tab >= 2  # Hosts and Updates scroll; Findings and Alerts move a cursor
-        if ord("1") <= k <= ord("4"):
+        scroll = self.tab >= 2  # Hosts, Updates, Fixes scroll; Findings and Alerts move a cursor
+        if ord("1") <= k <= ord(str(len(TABS))):
             self.tab, self.pos, self.top = k - ord("1"), 0, 0
         elif k in (ord("j"), curses.KEY_DOWN):
             self.pos += 1
@@ -831,7 +838,7 @@ def fix_lines(r: FindingRow, dt: DependencyTrack | None, tracker: Any = None) ->
     OSV; NVD records have none), with the one for the installed branch. Nothing is sent to
     an outside service here."""
     from .debian import fix_action, installed_version, parse_deb_purl
-    from .patches import cve_id, is_debian_package
+    from .patches import cve_id, dt_fixed_versions, is_debian_package
     from .versions import recommend
 
     if is_debian_package(r.purl):
@@ -874,7 +881,7 @@ def fix_lines(r: FindingRow, dt: DependencyTrack | None, tracker: Any = None) ->
         rec = dt.vulnerability(r.source, r.vuln_id) or {}
     except Exception as e:
         return [f"{FIX_LABEL}unknown (could not read the vulnerability: {e})"]
-    patched = [x.strip() for x in str(rec.get("patchedVersions") or "").split(",") if x.strip()]
+    patched = dt_fixed_versions(rec, r.purl)
     if not patched:
         return [
             f"{FIX_LABEL}unknown: {r.source} records no fixed version"

@@ -8607,6 +8607,315 @@ def test_chat_hooks_reach_mattermost_from_the_host_network(monkeypatch):
     )
 
 
+def _fix_rows():
+    from vulnflow.findrows import FindingRow
+
+    def row(project, component, version, vuln, purl="", source="GITHUB", tier=0, kev=False):
+        name, _, pv = project.partition("@")
+        return FindingRow(
+            team="sysadm" if name.startswith("host:") else "dev",
+            project=name,
+            project_version=pv,
+            project_uuid=f"p-{project}",
+            component=component,
+            version=version,
+            component_uuid=f"c-{project}-{component}",
+            vuln_id=vuln,
+            vuln_uuid=f"v-{vuln}",
+            severity="HIGH",
+            source=source,
+            purl=purl,
+            tier=tier,
+            kev=kev,
+        )
+
+    def deb(project, name, version, vuln):
+        purl = f"pkg:deb/debian/{name}@{version}?arch=amd64&distro=debian-13"
+        return row(project, name, version, vuln, purl, "OSV")
+
+    jose = "github.com/go-jose/go-jose/v4"
+    return [
+        # one Debian update on two hosts: one package fix
+        deb("host:web1", "libxml2", "2.9.13-1", "DEBIAN-CVE-2026-1"),
+        deb("host:web2", "libxml2", "2.9.13-1", "DEBIAN-CVE-2026-1"),
+        # waiting / nothing to do: counted only
+        deb("host:web1", "libxml2", "2.9.13-1", "DEBIAN-CVE-2026-2"),
+        deb("host:web1", "coreutils", "9.7-3", "DEBIAN-CVE-2026-3"),
+        deb("host:web1", "dash", "0.5-1", "DEBIAN-CVE-2026-4"),
+        row("host:web1", "thing", "1.0", "CVE-2026-9", "pkg:generic/thing@1.0", "NVD"),
+        # an image: its Debian package and two npm fixes are one action
+        row("container:app@1", "undici", "6.0.0", "GHSA-a", "pkg:npm/undici@6.0.0"),
+        row("container:app@1", "brace-expansion", "5.0.0", "GHSA-b", "pkg:npm/brace-expansion@5.0.0"),
+        deb("container:app@1", "libxml2", "2.9.13-1", "DEBIAN-CVE-2026-1"),
+        # a Go module in a binary on two hosts, KEV on one: listed first
+        row("host:web1", jose, "v4.1.5", "GHSA-c", f"pkg:golang/{jose}@v4.1.5", tier=2, kev=True),
+        row("host:web2", jose, "v4.1.5", "GHSA-c", f"pkg:golang/{jose}@v4.1.5", tier=3),
+    ]
+
+
+def _patched_versions(m, url, h, b):
+    """DT 5.2.2's vulnerability record for _fix_rows: fixes as affectedComponents ranges
+    (what DT fills in), one as the older free-text patchedVersions."""
+
+    def rng(identity, end="", **kw):
+        return {"identityType": "PURL", "identity": identity, "versionType": "RANGE",
+                **({"versionEndExcluding": end} if end else {}), **kw}  # fmt: skip
+
+    jose = "pkg:golang/github.com/go-jose/go-jose/v4"
+    records = {
+        "GHSA-a": {
+            "affectedComponents": [rng("pkg:npm/undici", "6.1.0"), rng("pkg:npm/other", "9.9.9")]
+        },
+        "GHSA-b": {"patchedVersions": "5.0.1, 6.0.1"},
+        "GHSA-c": {"affectedComponents": [rng(jose, "4.1.6"), rng(jose, versionEndIncluding="3.0.5")]},
+    }
+    vid = url.rsplit("/", 1)[1]
+    return Response(200, json.dumps(records.get(vid, {"patchedVersions": None})).encode(), {})
+
+
+def test_dt_fixed_versions_reads_affected_component_ranges():
+    """DT 5.2.2 leaves patchedVersions null and keeps the fix as versionEndExcluding of the
+    package's range (seen live 2026-12-02); `patches` and the TUI's Fix line read it too."""
+    from vulnflow.patches import dt_fixed_versions, purl_base
+
+    assert purl_base("pkg:golang/stdlib@go1.24.6?type=module#x") == "pkg:golang/stdlib"
+    assert purl_base("pkg:npm/%40scope/a@1.0") == "pkg:npm/%40scope/a"
+    rec = {
+        "affectedComponents": [
+            {"identityType": "PURL", "identity": "pkg:golang/stdlib", "versionEndExcluding": "1.24.7"},
+            {"identityType": "PURL", "identity": "pkg:golang/stdlib", "versionEndExcluding": "1.25.1"},
+            {"identityType": "PURL", "identity": "pkg:golang/stdlib", "versionEndIncluding": "1.23.0"},
+            {"identityType": "PURL", "identity": "pkg:golang/other", "versionEndExcluding": "9"},
+            {"identityType": "CPE", "identity": "cpe:2.3:a:golang:go", "versionEndExcluding": "8"},
+        ],
+        "patchedVersions": "1.25.1, 2.0",
+    }
+    assert dt_fixed_versions(rec, "pkg:golang/stdlib@go1.24.6") == ["1.24.7", "1.25.1", "2.0"]
+    assert dt_fixed_versions({"patchedVersions": None}, "pkg:npm/x@1") == []
+
+
+class _FakeTracker:
+    age_days = 3.0
+
+    def lookup(self, cve, packages, release):
+        from vulnflow.debian import DebianInfo
+
+        assert release == "trixie"
+        table = {
+            "CVE-2026-1": ("resolved", "2.9.14-1"),  # update
+            "CVE-2026-2": ("open", ""),  # no fix yet
+            "CVE-2026-3": ("resolved", "9.5-1"),  # already fixed in what runs
+        }
+        if cve not in table:
+            return None  # no tracker entry: not classified
+        status, fixed = table[cve]
+        return DebianInfo(sorted(packages)[0], release, status, "medium", fixed)
+
+
+def test_fixes_group_open_findings_by_what_to_change():
+    """#208: one change per Debian package on hosts, per image, per dependency fix; the
+    rest counted; each vulnerability's fixed versions read once."""
+    from vulnflow.fixes import (
+        ALREADY_FIXED,
+        NO_FIX,
+        NOT_CLASSIFIED,
+        NOT_RECORDED,
+        FixLookup,
+        group_fixes,
+        text_lines,
+    )
+
+    t = FakeTransport({"GET /api/v1/vulnerability/source/": _patched_versions})
+    dt = DependencyTrack("http://dt", "k", transport=t)
+    fx = group_fixes(_fix_rows(), FixLookup(dt, _FakeTracker()), lambda r: r.kev)
+
+    assert [(g.kind, g.title, g.findings) for g in fx.groups] == [
+        ("dependency", "github.com/go-jose/go-jose/v4 v4.1.5 -> 4.1.6", 2),  # KEV first
+        ("image", "container:app@1: update or rebuild the image", 3),
+        ("package", "libxml2 (trixie) -> 2.9.14-1", 2),
+    ]
+    jose, image, pkg = fx.groups
+    assert jose.kev and jose.tier == 2 and jose.projects == ["host:web1", "host:web2"]
+    assert image.changes == {
+        "brace-expansion 5.0.0": "5.0.1",  # the fix for the installed branch
+        "libxml2 2.9.13-1": "2.9.14-1",
+        "undici 6.0.0": "6.1.0",
+    }
+    assert pkg.teams == ["sysadm"] and not pkg.kev
+    assert fx.buckets == {NO_FIX: 1, ALREADY_FIXED: 1, NOT_RECORDED: 1, NOT_CLASSIFIED: 1}
+    assert fx.total == 11 and fx.errors == []
+    # DT read once per vulnerability, Debian findings never
+    looked_up = sorted(c[1].rsplit("/", 1)[1] for c in t.calls)
+    assert looked_up == ["CVE-2026-9", "GHSA-a", "GHSA-b", "GHSA-c"]
+
+    text = "\n".join(text_lines(fx, top=2))
+    assert text.startswith("3 fix(es) close 7 of 11 open finding(s); 4 have nothing to do yet")
+    assert "P2 KEV     2 finding(s)  dependency" in text
+    assert "undici 6.0.0 -> 6.1.0" in text and "in host:web1, host:web2 (team sysadm)" in text
+    assert "libxml2 (trixie)" not in text and "... 1 more fix(es); --top 0 lists all" in text
+    assert f"      1  {NO_FIX}" in text
+    j = fx.to_json()
+    assert j["fixes"][0]["vulnerabilities"] == ["GHSA-c"] and j["waiting"][NOT_RECORDED] == 1
+
+
+def test_fixes_one_change_per_component_version_to_the_highest_fix():
+    """Seen live: stdlib go1.24.4 in one binary listed once per advisory (-> 1.24.8,
+    -> 1.25.10, -> 1.26.9). One update closes them all; commit-built Go modules match
+    every advisory and are only counted."""
+    from vulnflow.findrows import FindingRow
+    from vulnflow.fixes import PSEUDO, FixLookup, group_fixes
+
+    def row(project, version, vuln, name="stdlib"):
+        return FindingRow(
+            team="sysadm", project=project, project_version="", project_uuid=project,
+            component=name, version=version, component_uuid="c", vuln_id=vuln,
+            vuln_uuid=vuln, severity="HIGH", source="OSV", purl=f"pkg:golang/{name}@{version}",
+        )  # fmt: skip
+
+    fixed = {"GO-1": "1.24.8", "GO-2": "1.26.9", "GO-3": "1.25.10"}
+
+    def record(m, url, h, b):
+        vid = url.rsplit("/", 1)[1]
+        ac = [
+            {"identityType": "PURL", "identity": "pkg:golang/stdlib", "versionEndExcluding": fixed[vid]}
+        ]
+        return Response(200, json.dumps({"affectedComponents": ac}).encode(), {})
+
+    dt = DependencyTrack(
+        "http://dt", "k", transport=FakeTransport({"GET /api/v1/vulnerability/": record})
+    )
+    rows = [row("host:a", "go1.24.4", v) for v in fixed] + [
+        row("container:img", "go1.24.4", v) for v in fixed
+    ]
+    rows.append(row("host:a", "v0.0.0-20261105150651-e2e28adeee2c", "GO-1", "github.com/x/y"))
+    fx = group_fixes(rows, FixLookup(dt), lambda r: False)
+    assert [(g.title, g.findings) for g in fx.groups] == [  # a tie: by title
+        ("container:img: update or rebuild the image", 3),
+        ("stdlib go1.24.4 -> 1.26.9", 3),
+    ]
+    assert fx.groups[0].changes == {"stdlib go1.24.4": "1.26.9"}
+    assert fx.buckets == {PSEUDO: 1}
+
+
+def test_fixes_osv_is_opt_in_and_skips_unversioned_and_debian_failures():
+    from vulnflow.fixes import NOT_CLASSIFIED, NOT_RECORDED, FixLookup, group_fixes
+
+    rows = [r for r in _fix_rows() if r.vuln_id in ("CVE-2026-9", "DEBIAN-CVE-2026-1")]
+    t = FakeTransport({"GET /api/v1/vulnerability/source/": {}})
+    dt = DependencyTrack("http://dt", "k", transport=t)
+
+    class Broken:
+        def lookup(self, *a):
+            raise OSError("no tracker file")
+
+    fx = group_fixes(rows, FixLookup(dt, Broken()), lambda r: False)
+    assert fx.groups == [] and fx.buckets == {NOT_RECORDED: 1, NOT_CLASSIFIED: 3}
+    assert fx.errors == ["Debian tracker: no tracker file"]  # reported once, then skipped
+
+    events = [{"introduced": "0"}, {"fixed": "1.2"}]
+    affected = [{"package": {"name": "thing"}, "ranges": [{"events": events}]}]
+    osv_t = FakeTransport({"POST /v1/query": {"vulns": [{"id": "CVE-2026-9", "affected": affected}]}})
+    from vulnflow.clients import OSV
+
+    nvd = [r for r in rows if r.vuln_id == "CVE-2026-9"]  # NVD records carry no fix
+    fx = group_fixes(nvd, FixLookup(dt, None, OSV(transport=osv_t)), lambda r: False)
+    assert [g.title for g in fx.groups] == ["thing 1.0 -> 1.2"]
+
+
+def test_fixes_command_json(tmp_path, monkeypatch, capsys):
+    from vulnflow.__main__ import main
+
+    vuln = {"uuid": "V-1", "vulnId": "GHSA-x", "source": "GITHUB", "severity": "HIGH"}
+    comp = {"uuid": "c1", "name": "undici", "version": "6.0.0", "purl": "pkg:npm/undici@6.0.0"}
+    project = {"uuid": "p1", "name": "container:app", "version": "1", "active": True,
+               "tags": [{"name": "team-dev"}]}  # fmt: skip
+    fake = FakePortfolio([project], {"p1": [{"component": comp, "vulnerability": vuln, "analysis": {}}]})
+
+    def dt_transport(method, url, headers, body, timeout):
+        if "/api/v1/vulnerability/source/GITHUB/vuln/GHSA-x" in url:
+            return Response(200, json.dumps({"patchedVersions": "6.1.0"}).encode(), {})
+        return fake(method, url, headers, body, timeout)
+
+    monkeypatch.setattr(
+        "vulnflow.__main__._dtrack",
+        lambda required=False: DependencyTrack("http://dt", "k", transport=dt_transport),
+    )
+    env_file = tmp_path / ".env"
+    env_file.write_text("")
+    args = ["--env-file", str(env_file), "--inventory", str(INV), "--data-dir", str(tmp_path)]
+    assert main([*args, "fixes", "--team", "nobody"]) == 2
+    capsys.readouterr()
+    assert main([*args, "fixes", "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["fixes"] == [
+        {
+            "kind": "image",
+            "fix": "container:app@1: update or rebuild the image",
+            "changes": ["undici 6.0.0 -> 6.1.0"],
+            "findings": 1,
+            "projects": ["container:app@1"],
+            "teams": ["dev"],
+            "tier": out["fixes"][0]["tier"],
+            "kev": False,
+            "vulnerabilities": ["GHSA-x"],
+        }
+    ]
+    assert out["waiting"] == {} and out["errors"] == []
+
+
+def test_report_lists_fixes_before_findings():
+    from vulnflow import report as rp
+    from vulnflow.fixes import FixLookup, group_fixes
+
+    t = FakeTransport({"GET /api/v1/vulnerability/source/": _patched_versions})
+    fx = group_fixes(
+        _fix_rows(),
+        FixLookup(DependencyTrack("http://dt", "k", transport=t), _FakeTracker()),
+        lambda r: r.kev,
+    )
+    s = rp.fixes_section(fx, tracker_age=3.0)
+    text = s.text()
+    assert s.title == "Fixes" and not s.notable
+    assert "**3** fix(es) close **7** of 11 open findings" in text
+    assert "**P2** | KEV | 2 | `github.com/go-jose/go-jose/v4 v4.1.5 -> 4.1.6` | 2 | sysadm" in text
+    assert "container:app@1 | dev" in text  # one project: named, not counted
+    assert "1 Debian has no fix yet" in text and "Debian tracker data is 3 days old." in text
+
+
+def test_tui_fixes_tab(inv, tmp_path):
+    from vulnflow import tui
+
+    seen = []
+
+    def fixes(rows, width):
+        seen.append(len(rows))
+        return ["2 fix(es) close 3 of 3 open finding(s)", "x" * 300]
+
+    app = tui.App(
+        tui.Sources(
+            findings=lambda: (_fix_rows(), []),
+            alerts=lambda: [],
+            hosts=lambda w: [],
+            updates=lambda: [],
+            details=lambda r: [],
+            write=None,
+            fixes=fixes,
+        )
+    )
+    app.reload()
+    scr = FakeScreen(["5"])
+    assert app.handle(scr, scr.getch())
+    app.draw(scr)
+    assert "[5 Fixes]" in scr.lines[0] and scr.lines[1].startswith("2 fix(es) close")
+    assert len(scr.lines[2]) <= 120 and seen == [11]
+    app.draw(scr)
+    assert seen == [11]  # computed once, until `r`
+    app.src.fixes = None
+    app.cache.clear()
+    app.draw(scr)
+    assert scr.lines[1] == "(not available)"
+
+
 def test_manual_triage_recalculates_metrics_of_touched_projects_only():
     """ignore/unignore/TUI writes: DT 5.2.2 would show them only after its daily run."""
     from vulnflow.net import Http

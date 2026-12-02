@@ -57,6 +57,7 @@ from urllib.parse import quote
 
 from .clients import DependencyTrack, DTProject, project_label
 from .config import AssetContext, Inventory, Machines
+from .fixes import Fixes
 from .machines import host_scans, project_name
 from .patches import open_findings
 from .ranking import VectorCache, rank_finding
@@ -139,6 +140,8 @@ class OpenFinding:
     tier: int = 0  # 1-4 from ranking.py; 0 = not ranked
     reasons: list[str] = field(default_factory=list)
     component_uuid: str = ""  # for the paths on disk and the Dependency-Track link
+    purl: str = ""  # for the fixes section (Debian packages, fix lookups)
+    source: str = ""  # the vulnerability's source in DT (its fixed versions)
     exposure: str = ""  # the asset's context when ranked ("" = unknown)
     criticality: str = ""
     attributed: float = 0.0  # when DT first matched it (epoch s; earliest over versions); 0 = ?
@@ -364,6 +367,8 @@ def collect_findings(
             tier=tier,
             reasons=reasons,
             component_uuid=str(comp.get("uuid", "")),
+            purl=str(comp.get("purl", "")),
+            source=str(vuln.get("source", "")),
             exposure=exposure,
             criticality=criticality,
             attributed=_attributed(f),
@@ -510,6 +515,50 @@ def findings_section(
                 ],
             )
         )
+    return s
+
+
+# ---- fixes (#208) ---------------------------------------------------------------------
+
+FIXES_MAX = 15  # fixes listed in the report; `vulnflow fixes` lists all
+
+
+def fixes_section(fx: Fixes, tracker_age: float | None = None) -> Section:
+    """What to change and what it closes, before the per-finding changes: the open findings
+    come down to these actions, the rest is counted as waiting. Not `notable`: the list is
+    standing, and new P1/P2 findings make the report go out on their own."""
+    s = Section("Fixes")
+    listed = sum(g.findings for g in fx.groups)
+    s.blocks.append(
+        Para(
+            f"**{len(fx.groups)}** fix(es) close **{listed}** of {fx.total} open findings; "
+            f"{fx.total - listed} have nothing to do yet. `vulnflow fixes` lists them all."
+        )
+    )
+    rows = []
+    for g in fx.groups[:FIXES_MAX]:
+        changes = "; ".join(f"{c} → {v}" for c, v in sorted(g.changes.items()))
+        projects = g.projects
+        rows.append(
+            [
+                f"**P{g.tier}**" if g.tier else "",
+                "KEV" if g.kev else "",
+                str(g.findings),
+                code(g.title) + (f": {changes}" if changes else ""),
+                str(len(projects)) if len(projects) > 1 else projects[0] if projects else "",
+                ", ".join(g.teams),
+            ]
+        )
+    if rows:
+        s.blocks.append(Table(["Tier", "KEV", "Closes", "Fix", "Projects", "Team"], rows))
+        if len(fx.groups) > FIXES_MAX:
+            s.blocks.append(Para(f"... and {len(fx.groups) - FIXES_MAX} more."))
+    if fx.buckets:
+        s.blocks.append(Items([f"{n} {name}" for name, n in fx.buckets.items()]))
+    if tracker_age is not None and tracker_age >= 2:
+        s.blocks.append(Para(f"Debian tracker data is {int(tracker_age)} days old."))
+    if fx.errors:
+        s.blocks.append(Para(f"Errors: {'; '.join(fx.errors[:3])[:300]}"))
     return s
 
 

@@ -126,6 +126,7 @@ new critical/high/KEV findings, hosts that stopped uploading, and versions to de
 | Does a team have no SBOM at all yet? | `python3 -m vulnflow sync --dry-run` |
 | How serious is CVE-X right now? | `python3 -m vulnflow enrich CVE-X` ([Look up a CVE](#look-up-a-cve)) |
 | Where on disk is component X? | `python3 -m vulnflow where <name> [--version V]` |
+| What do I change to close the most findings? | `python3 -m vulnflow fixes [--team T] [--top N] [--paths] [--json] [--osv]`, or tab 5 in the TUI ([What to fix first](#what-to-fix-first)) |
 | Where do most findings come from? | `python3 -m vulnflow stats [--team T] [--top N] [--json]`: per project kind, project, component, ecosystem and advisory source; findings DT knows are aliases count once |
 | Why is one vulnerability listed twice (GHSA and PYSEC)? | It isn't any more: each `dt2dojo` round keeps one finding per alias group open and suppresses the rest with a "Duplicate of …" comment (`python3 -m vulnflow duplicates` shows what it would do). A decision on one id of a group (Not Affected, False Positive, an accepted risk) is copied to the others. Unsuppress a duplicate, or triage any finding of the group, and vulnflow leaves that group to you |
 | How do I close a finding for good, everywhere it shows up? | A `[triage.<name>]` rule in `machines.toml` (see `machines.example.toml`): every `dt2dojo` round applies it to matching open findings, with your reason and a review date; `python3 -m vulnflow triage-rules` shows what it would do. The daily report lists what rules closed and which rules are past their review date |
@@ -139,7 +140,7 @@ The same data without a browser, on the server (over ssh):
 
 | Key | Does |
 | --- | --- |
-| `1`-`4` | tabs: Findings, Alerts (the receiver's log, newest first), Hosts (last SBOM upload), Updates (`check-updates`) |
+| `1`-`5` | tabs: Findings, Alerts (the receiver's log, newest first), Hosts (last SBOM upload), Updates (`check-updates`), Fixes (`vulnflow fixes` for the findings loaded) |
 | `j`/`k`, arrows, PgUp/PgDn | move |
 | `/`, `t`, `s`, `p` | filter findings by text (CVE, component, project), team, minimum severity, tier (P1, P1-P2, P1-P3, all; threat and asset context, [Step 2](exposure.md#step-2-in-use)) |
 | Enter | the finding: project, component, purl, description, KEV, where on disk |
@@ -302,12 +303,34 @@ a newer one is uploaded and the old one no longer is.
 ### What to fix first
 
 ```bash
+python3 -m vulnflow fixes                            # what to change, and how many findings each change closes
 python3 -m vulnflow priorities --tier 2              # P1 and P2 findings, every team, with reasons
 python3 -m vulnflow priorities --team sysadm --json  # one team, for scripts
 ```
 
 The tier combines the threat (KEV, EPSS, CVSS) with the project's exposure and criticality
 from `machines.toml` ([Exposure and criticality](exposure.md#step-2-in-use)).
+
+The open findings grow with the number of machines; the work grows with the number of
+distinct changes. `fixes` groups the open findings into those changes, KEV first, then by
+tier, then by how many findings each closes:
+
+| Kind | One line per | Change |
+| --- | --- | --- |
+| package | Debian package, release and fixed version, across hosts | update the package (Debian tracker, as `vulnflow debian`) |
+| image | container image | update or rebuild the image; its fixes are listed under it, Debian packages included (nothing is patched inside an image) |
+| dependency | component version and fix, across hosts (a Go module in a binary, a Python package) | update whatever carries it; `--paths` shows the files, like `where` |
+
+What has no change to make is only counted: Debian has no fix yet, Debian says already
+fixed (`debian-auto` closes those every round), no fixed version recorded (NVD never has
+one), Debian findings the tracker can't classify, and Go modules built from a commit
+(a pseudo-version sorts before every release, so every advisory matches; check the commit
+date instead). Each change goes to the highest fixed version its findings need, so one
+line closes every advisory on that component version. Fixed versions come from
+Dependency-Track's record of each vulnerability (GitHub, OSV); `--osv` also asks osv.dev
+for the ones DT has none for, which sends those package URLs to osv.dev. Whether a newer
+upstream release already contains a fix (a binary that still bundles an old module) is not
+checked. The daily and weekly reports open with the first 15 fixes.
 
 ### A finding in a dependency
 
@@ -482,7 +505,7 @@ show the one they can.
 
 | Report | When | Sent | Contents |
 | --- | --- | --- | --- |
-| daily | 06:30 | only when something needs action | upstream updates to deploy, new P1/P2 alerts from OpenCVE, new CISA KEV entries that hit a finding or a followed vendor, new critical/high/KEV findings in Dependency-Track, hosts that stopped pushing |
+| daily | 06:30 | only when something needs action | the [fixes](#what-to-fix-first) that close the most findings, upstream updates to deploy, new P1/P2 alerts from OpenCVE, new CISA KEV entries that hit a finding or a followed vendor, new critical/high/KEV findings in Dependency-Track, hosts that stopped pushing |
 | weekly | Monday 06:45 | always | the same, plus all of the week's new and resolved findings, open findings per team and severity, accepted risks (`eol`/`certified` projects and their review dates), vendor systems (open findings and how long the oldest has waited), projects without asset context, every upstream version |
 
 Set the recipient and install the timers once, as the user that runs `./vulnflow.sh`:

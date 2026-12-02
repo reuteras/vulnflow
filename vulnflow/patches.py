@@ -104,6 +104,35 @@ def is_debian_package(purl: str) -> bool:
     return purl.startswith("pkg:deb/debian/")
 
 
+def purl_base(purl: str) -> str:
+    """pkg:type/namespace/name without version, qualifiers and subpath, lowercased."""
+    base = purl.split("#", 1)[0].split("?", 1)[0]
+    at = base.rfind("@")
+    return (base[:at] if at > base.rfind("/") else base).lower()
+
+
+def dt_fixed_versions(rec: dict[str, Any], purl: str) -> list[str]:
+    """The fixed versions Dependency-Track has for this component's package. DT 5.2.2 keeps
+    them as ranges in `affectedComponents` (identityType PURL, the package URL without a
+    version, versionEndExcluding = first fixed version; seen live 2026-12-02 for GITHUB and
+    OSV records) and leaves `patchedVersions` empty; that free-text field is still read,
+    for records that carry it. A range that ends inclusively, or not at all, has no fix."""
+    out: list[str] = []
+    base = purl_base(purl) if purl else ""
+    for ac in rec.get("affectedComponents") or []:
+        if not isinstance(ac, dict) or ac.get("identityType") != "PURL":
+            continue
+        if base and purl_base(str(ac.get("identity") or "")) != base:
+            continue
+        fixed = str(ac.get("versionEndExcluding") or "").strip()
+        if fixed and fixed not in out:
+            out.append(fixed)
+    for x in str(rec.get("patchedVersions") or "").split(","):
+        if x.strip() and x.strip() not in out:
+            out.append(x.strip())
+    return out
+
+
 def patched_findings(
     inv: Inventory, dt: DependencyTrack, team: str | None = None, osv: OSV | None = None
 ) -> tuple[list[PatchedFinding], int, int, int, int, list[str]]:
@@ -116,7 +145,7 @@ def patched_findings(
     unversioned = 0
     pseudo = 0
     debian = 0
-    cache: dict[tuple[str, str], str] = {}
+    cache: dict[tuple[str, str], dict[str, Any]] = {}
     osv_cache: dict[str, list[dict[str, Any]] | None] = {}
     for key, proj, f in open_findings(inv, dt, team, errors):
         v: dict[str, Any] = f.get("vulnerability") or {}
@@ -134,8 +163,8 @@ def patched_findings(
             except Exception as e:
                 errors.append(f"{src}/{vid}: {e}")
                 rec = {}
-            cache[(src, vid)] = str(rec.get("patchedVersions") or "").strip()
-        patched = cache[(src, vid)]
+            cache[(src, vid)] = rec
+        patched = ", ".join(dt_fixed_versions(cache[(src, vid)], purl))
         recommended = ""
         via = "dt"
         version = str(c.get("version") or "")
