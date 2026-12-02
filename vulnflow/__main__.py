@@ -1224,6 +1224,88 @@ def _tui(a: argparse.Namespace, inv: Inventory) -> int:
     return 0
 
 
+def _vex(a: argparse.Namespace, inv: Inventory, data_dir: Path) -> int:
+    """`vex export|import` (vulnflow/vex.py)."""
+    from . import vex
+
+    if a.vex_cmd == "export":
+        if a.team and a.team not in inv.teams:
+            print(f"  error unknown team {a.team!r}; choose from {sorted(inv.teams)}", file=sys.stderr)
+            return 2
+        dt = _dtrack(required=True)
+        if dt is None:  # unreachable: required=True exits first
+            return 2
+        found = vex.find_projects(inv, dt, a.project, a.team or "")
+        if not found:
+            print(f"  error no active project {a.project or ''!r}", file=sys.stderr)
+            return 2
+        if len(found) > 1 and a.out is None:
+            names = ", ".join(project_label(p.name, p.version) for _, p in found[:5])
+            print(f"  error {len(found)} projects ({names}, ...): use --out DIR", file=sys.stderr)
+            return 2
+        stamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        failed = 0
+        for _, p in found:
+            try:
+                doc = vex.export_project(dt, p, stamp)
+            except Exception as e:
+                print(f"  error {project_label(p.name, p.version)}: {e}", file=sys.stderr)
+                failed += 1
+                continue
+            text = json.dumps(doc, indent=2) + "\n"
+            if a.out is None:
+                sys.stdout.write(text)
+                continue
+            a.out.mkdir(parents=True, exist_ok=True)
+            target = a.out / vex.export_file_name(p)
+            target.write_text(text, encoding="utf-8")
+            print(f"  wrote {target}: {len(doc['vulnerabilities'])} decision(s)", file=sys.stderr)
+        return 1 if failed else 0
+
+    try:
+        vdoc = vex.parse(a.file.read_bytes())
+    except (OSError, vex.VexError) as e:
+        print(f"  error {a.file}: {e}", file=sys.stderr)
+        return 2
+    maint = _maintenance_dt()
+    if maint is None:
+        print(
+            "  error DT_MAINTENANCE_API_KEY not set; ./vulnflow.sh dt-bootstrap creates team "
+            "vulnflow-maintenance and its key",
+            file=sys.stderr,
+        )
+        return 2
+    found = vex.find_projects(inv, maint, a.project)
+    if len(found) != 1:
+        names = ", ".join(project_label(p.name, p.version) for _, p in found[:5])
+        why = f"{len(found)} projects match ({names}); add @VERSION" if found else "no active project"
+        print(f"  error {a.project!r}: {why}", file=sys.stderr)
+        return 2
+    team, p = found[0]
+    rep = vex.import_vex(
+        maint, team, p, vdoc, a.file.name, apply=a.apply, ledger=data_dir / "ignored.jsonl"
+    )
+    for line in rep.written:
+        print(f"  {'write' if a.apply else 'would'}  {line}")
+    for line in rep.refused:
+        print(f"  skip  {line}")
+    for err in rep.errors:
+        print(f"  error {err}", file=sys.stderr)
+    print(
+        f"  {len(rep.written)} finding(s) {'written' if a.apply else 'to write'}, {rep.already} "
+        f"already done, {rep.kept} triaged by somebody else, {len(rep.refused)} statement(s) "
+        f"not imported, {rep.unmatched} matched no open finding"
+        + ("" if a.apply else "; dry run, add --apply"),
+        file=sys.stderr,
+    )
+    if rep.written and a.apply:
+        from .triage import refresh_touched_metrics
+
+        for err in refresh_touched_metrics(maint.http, [p.uuid]):
+            print(f"  warn  metrics: {err}", file=sys.stderr)
+    return 1 if rep.errors else 0
+
+
 def _fix_paths(dt: DependencyTrack) -> Callable[[Any], list[str]]:
     """For a fix: the files on disk of its components (dependency fixes only), as `where`."""
     from .where import paths_of
@@ -1753,6 +1835,24 @@ def build_parser() -> argparse.ArgumentParser:
         "in every dt2dojo round with VULNFLOW_GO_REACH=1; dry run unless --apply",
     )
     gr.add_argument("--apply", action="store_true", help="write (DT_MAINTENANCE_API_KEY)")
+    vx = sub.add_parser(
+        "vex",
+        help="our triage decisions as CycloneDX VEX (export), or a VEX file's not_affected "
+        "statements into ours (import, dry run unless --apply); docs/operations.md",
+    )
+    vxs = vx.add_subparsers(dest="vex_cmd", required=True)
+    vxe = vxs.add_parser("export", help="one CycloneDX VEX document per project")
+    vxe.add_argument("--team", help="only this team's projects")
+    vxe.add_argument("--project", default="", help="NAME or NAME@VERSION (default: all)")
+    vxe.add_argument(
+        "--out", type=Path, help="write <project>.vex.cdx.json here (needed for more than one)"
+    )
+    vxi = vxs.add_parser(
+        "import", help="apply a CycloneDX VEX or OpenVEX file's not_affected statements"
+    )
+    vxi.add_argument("file", type=Path)
+    vxi.add_argument("--project", required=True, help="NAME or NAME@VERSION it is about")
+    vxi.add_argument("--apply", action="store_true", help="write (DT_MAINTENANCE_API_KEY)")
 
     du = sub.add_parser(
         "duplicates",
@@ -2478,6 +2578,9 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1 if gr.errors else 0
+
+    if a.cmd == "vex":
+        return _vex(a, inv, data_dir)
 
     if a.cmd == "triage-rules":
         from .rules import apply_rules

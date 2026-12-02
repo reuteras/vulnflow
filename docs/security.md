@@ -129,8 +129,8 @@ The `enrich` command uses the same three enrichment sources as the receiver.
 
 ### On-demand triage commands
 
-These run only when you start them; the email reports do not run them. `ignore`/`unignore` only talk to
-Dependency-Track.
+These run only when you start them; the email reports do not run them. `ignore`/`unignore`,
+and `vex export`/`vex import` (which reads a local file), only talk to Dependency-Track.
 
 | Command | Server | What leaves the machine |
 | --- | --- | --- |
