@@ -196,6 +196,7 @@ To see what's worth following, let the agents' SBOMs answer:
 ```bash
 python3 -m vulnflow suggest-subscriptions   # --top N, --libraries
 python3 -m vulnflow patches                 # open DT findings with a patched release (--team, --json, --osv)
+python3 -m vulnflow fixes                   # open findings grouped by what to change and what it closes (--team, --top, --paths, --json, --osv)
 python3 -m vulnflow debian                  # Debian tracker: urgency, update available or already fixed (--action update|fixed, --release, --ignorable)
 python3 -m vulnflow vendor --ubuntu --redhat  # Ubuntu / Red Hat verdicts; asks ubuntu.com / access.redhat.com per CVE id (--action update|fixed|wontfix, --json)
 python3 -m vulnflow disputed                 # CVEs NVD tags disputed / unsupported-when-assigned, rejected, or lists for every version (--team, --json, --no-nvd, --any-version-years)
