@@ -8937,6 +8937,8 @@ class _FakeTracker:
 def test_fixes_group_open_findings_by_what_to_change():
     """#208: one change per Debian package on hosts, per image, per dependency fix; the
     rest counted; each vulnerability's fixed versions read once."""
+    import datetime as dt_
+
     from vulnflow.fixes import (
         ALREADY_FIXED,
         NO_FIX,
@@ -8947,7 +8949,22 @@ def test_fixes_group_open_findings_by_what_to_change():
         text_lines,
     )
 
-    t = FakeTransport({"GET /api/v1/vulnerability/source/": _patched_versions})
+    today = dt_.date.today().isoformat()
+    carriers = {  # the agent's vulnflow:carrier (#217): a newer containerd.io on web1 only
+        "web1": f"apt containerd.io 2.4.2-4 -> 2.4.3-1 {today}",
+        "web2": f"apt containerd.io 2.4.2-4 current {today}",
+    }
+
+    def props(m, url, h, b):
+        host = next((k for k in carriers if f"host:{k}-" in url), "")
+        body = (
+            [{"groupName": "vulnflow", "propertyName": "carrier", "propertyValue": carriers[host]}]
+            if host
+            else []
+        )
+        return Response(200, json.dumps(body).encode(), {})
+
+    t = FakeTransport({"GET /api/v1/vulnerability/source/": _patched_versions, "GET /property": props})
     dt = DependencyTrack("http://dt", "k", transport=t)
     fx = group_fixes(_fix_rows(), FixLookup(dt, _FakeTracker()), lambda r: r.kev)
 
@@ -8957,6 +8974,8 @@ def test_fixes_group_open_findings_by_what_to_change():
         ("package", "libxml2 (trixie) -> 2.9.14-1", 2),
     ]
     jose, image, pkg = fx.groups
+    assert jose.carrier == "update containerd.io 2.4.2-4 -> 2.4.3-1 (may contain the fix)"
+    assert image.carrier == "" and pkg.carrier == ""
     assert jose.kev and jose.tier == 2 and jose.projects == ["host:web1", "host:web2"]
     assert image.changes == {
         "brace-expansion 5.0.0": "5.0.1",  # the fix for the installed branch
@@ -8967,12 +8986,18 @@ def test_fixes_group_open_findings_by_what_to_change():
     assert fx.buckets == {NO_FIX: 1, ALREADY_FIXED: 1, NOT_RECORDED: 1, NOT_CLASSIFIED: 1}
     assert fx.total == 11 and fx.errors == []
     # DT read once per vulnerability, Debian findings never
-    looked_up = sorted(c[1].rsplit("/", 1)[1] for c in t.calls)
+    looked_up = sorted(c[1].rsplit("/", 1)[1] for c in t.calls if "/vulnerability/" in c[1])
     assert looked_up == ["CVE-2026-9", "GHSA-a", "GHSA-b", "GHSA-c"]
+    # carriers only for dependency fixes, once per component
+    assert sorted(c[1].split("/component/")[1] for c in t.calls if c[1].endswith("/property")) == [
+        "c-host:web1-github.com/go-jose/go-jose/v4/property",
+        "c-host:web2-github.com/go-jose/go-jose/v4/property",
+    ]
 
     text = "\n".join(text_lines(fx, top=2))
     assert text.startswith("3 fix(es) close 7 of 11 open finding(s); 4 have nothing to do yet")
     assert "P2 KEV     2 finding(s)  dependency" in text
+    assert "              update containerd.io 2.4.2-4 -> 2.4.3-1 (may contain the fix)" in text
     assert "undici 6.0.0 -> 6.1.0" in text and "in host:web1, host:web2 (team sysadm)" in text
     assert "libxml2 (trixie)" not in text and "... 1 more fix(es); --top 0 lists all" in text
     assert f"      1  {NO_FIX}" in text
@@ -9080,6 +9105,7 @@ def test_fixes_command_json(tmp_path, monkeypatch, capsys):
             "tier": out["fixes"][0]["tier"],
             "kev": False,
             "vulnerabilities": ["GHSA-x"],
+            "carrier": "",
         }
     ]
     assert out["waiting"] == {} and out["errors"] == []
@@ -10606,8 +10632,8 @@ def test_patch_speed_ages_fixes_and_times_kev_findings():
     assert s.title == "Patch speed" and "since 2026-12-01" in s.text()
     table = next(b for b in s.blocks if isinstance(b, rp.Table))
     assert table.rows == [
-        ["dev", "7 d", "0 of 1", "0", "-", "0", "0", "0"],
-        ["sysadm", "7 d", "0 of 2", "1 (oldest 7 d)", "1: median 7 d, max 7 d", "1", "1", "0"],
+        ["dev", "7 d", "0 of 1", "0", "-", "0", "0", "0", "0"],
+        ["sysadm", "7 d", "0 of 2", "1 (oldest 7 d)", "1: median 7 d, max 7 d", "1", "1", "0", "0"],
     ]
     # a lookup that failed keeps the fixes it didn't see (their ages don't restart)
     partial = rp.Fixes(fx.groups[:1], {}, ["GITHUB/GHSA-a: 500"])
@@ -11600,6 +11626,7 @@ def test_fixes_file_is_written_per_team_and_reads_records_from_the_cache(inv, tm
         "kev": False,
         "needs_action": False,
         "vulnerabilities": ["GHSA-fix"],
+        "carrier": "",
         "teams": {"sysadm": {"findings": 1, "projects": ["container:db@1"]}},
     }
     assert doc["without_fix"] == [
@@ -11699,3 +11726,169 @@ def test_fixed_from_ranges_agrees_with_the_record():
     for purl in ("pkg:golang/x/net@v0.30.0", "pkg:golang/other@1", ""):
         want = dt_fixed_versions(rec, purl)
         assert fixed_from_ranges(compact_ranges(rec), patched, purl) == want
+
+
+# ---- carriers: update available or waiting on upstream (#217) ------------------------------
+
+APT_POLICY = """containerd.io:
+  Installed: 2.4.2-4~debian.13~trixie
+  Candidate: 2.4.2-4~debian.13~trixie
+  Version table:
+ *** 2.4.2-4~debian.13~trixie 500
+        500 https://download.docker.com/linux/debian trixie/stable amd64 Packages
+        100 /var/lib/dpkg/status
+docker-ce:
+  Installed: 5:29.10.1-1~debian.13~trixie
+  Candidate: 5:29.10.2-1~debian.13~trixie
+  Version table:
+libc6:
+  Installed: 2.41-12+deb13u5
+  Candidate: 2.41-12+deb13u5
+gone:
+  Installed: (none)
+  Candidate: (none)
+"""
+
+
+def test_agent_parses_apt_policy_and_dpkg_owners(tmp_path):
+    agent = load_agent()
+    assert agent.parse_apt_policy(APT_POLICY) == {
+        "containerd.io": ("2.4.2-4~debian.13~trixie", "2.4.2-4~debian.13~trixie"),
+        "docker-ce": ("5:29.10.1-1~debian.13~trixie", "5:29.10.2-1~debian.13~trixie"),
+        "libc6": ("2.41-12+deb13u5", "2.41-12+deb13u5"),
+        "gone": ("(none)", "(none)"),
+    }
+    (tmp_path / "containerd.io.list").write_text("/.\n/usr\n/usr/bin\n/usr/bin/containerd\n")
+    (tmp_path / "libc6:amd64.list").write_text("/lib/x86_64-linux-gnu/libc.so.6\n")  # usrmerge
+    owners = agent.dpkg_owners(
+        {"/usr/bin/containerd", "/usr/lib/x86_64-linux-gnu/libc.so.6", "/opt/x"}, tmp_path
+    )
+    assert owners == {
+        "/usr/bin/containerd": "containerd.io",
+        "/usr/lib/x86_64-linux-gnu/libc.so.6": "libc6:amd64",
+    }
+
+
+def test_agent_carriers_from_apt_and_homebrew():
+    agent = load_agent()
+
+    def mod(name, *paths, purl=None):
+        props = [{"name": f"syft:location:{i}:path", "value": p} for i, p in enumerate(paths)]
+        return {
+            "name": name,
+            "version": "v1",
+            "purl": purl or f"pkg:golang/{name}@v1",
+            "properties": props,
+        }
+
+    cellar = "/home/linuxbrew/.linuxbrew/Cellar"
+    sbom = {
+        "components": [
+            mod("jose", "/usr/bin/containerd"),
+            mod("archive", "/usr/bin/dockerd", "/usr/bin/containerd"),
+            mod("cobra", f"{cellar}/gh/2.60.0/bin/gh"),
+            mod("stdlib", "/usr/bin/containerd", "/home/me/bin/tool"),  # one file unowned
+            mod("libc6", "/usr/lib/libc.so.6", purl="pkg:deb/debian/libc6@2.41"),  # itself a package
+            {"name": "gh", "version": "2.60.0", "purl": "pkg:generic/gh@2.60.0",
+             "properties": [{"name": "vulnflow:source", "value": "homebrew"},
+                            {"name": agent.BREW_LATEST, "value": "2.61.0"}]},
+            {"type": "data", "name": agent.CLIENT_STATUS,
+             "properties": [{"name": agent.BREW_INDEX, "value": "2026-12-01"}]},
+        ]
+    }  # fmt: skip
+    asked: list[set[str]] = []
+
+    def owners(paths):
+        asked.append(set(paths))
+        return {"/usr/bin/containerd": "containerd.io", "/usr/bin/dockerd": "docker-ce"}
+
+    def policy(pkgs):
+        asked.append(set(pkgs))
+        return {k: v for k, v in agent.parse_apt_policy(APT_POLICY).items() if k in pkgs}
+
+    assert agent.add_carriers(sbom, owners, policy, "2026-12-02") == 3
+    got = {c["name"]: agent._prop(c, agent.CARRIER) for c in sbom["components"]}
+    assert got == {
+        "jose": "apt containerd.io 2.4.2-4~debian.13~trixie current 2026-12-02",
+        "archive": "apt containerd.io 2.4.2-4~debian.13~trixie current 2026-12-02; "
+        "apt docker-ce 5:29.10.1-1~debian.13~trixie -> 5:29.10.2-1~debian.13~trixie 2026-12-02",
+        "cobra": "brew gh 2.60.0 -> 2.61.0 2026-12-01",
+        "stdlib": "",
+        "libc6": "",
+        "gh": "",
+        agent.CLIENT_STATUS: "",
+    }
+    # dpkg is asked only about binaries outside the Cellar; apt only about their owners
+    assert asked == [
+        {"/usr/bin/containerd", "/usr/bin/dockerd", "/home/me/bin/tool"},
+        {"containerd.io", "docker-ce"},
+    ]
+
+
+def test_agent_brew_marks_outdated_formulae_and_index_day():
+    agent = load_agent()
+
+    def formula(name, outdated, installed, stable):
+        return {"name": name, "outdated": outdated, "versions": {"stable": stable},
+                "installed": [{"version": installed}]}  # fmt: skip
+
+    info = {
+        "formulae": [formula("gh", True, "2.60.0", "2.61.0"), formula("jq", False, "1.8", "1.8")],
+        "casks": [],
+    }
+    comps = agent.brew_bom(info, {}, None, "2026-12-01")["components"]
+    by = {c["name"]: c for c in comps}
+    assert agent._prop(by["gh"], agent.BREW_LATEST) == "2.61.0"
+    assert agent._prop(by["jq"], agent.BREW_LATEST) == ""
+    assert agent._prop(by[agent.CLIENT_STATUS], agent.BREW_INDEX) == "2026-12-01"
+
+
+def test_parse_carrier_needs_a_fresh_complete_answer():
+    import datetime as dt_
+
+    from vulnflow.fixes import CARRIER_MAX_AGE, parse_carrier
+
+    today = dt_.date(2026, 12, 2)
+    assert parse_carrier("apt containerd.io 2.4.2-4 current 2026-12-02", today) == ("current", [])
+    up = "apt containerd.io 2.4.2-4 current 2026-12-02; apt docker-ce 5:29.1 -> 5:29.2 2026-12-01"
+    assert parse_carrier(up, today) == ("upgrade", ["docker-ce 5:29.1 -> 5:29.2"])
+    old = (today - dt_.timedelta(days=CARRIER_MAX_AGE + 1)).isoformat()
+    assert parse_carrier(f"apt containerd.io 2.4.2-4 current {old}", today) == ("unknown", [])
+    assert parse_carrier("brew gh 2.60.0 current ?", today) == ("unknown", [])
+    assert parse_carrier("", today) == ("unknown", [])
+    assert parse_carrier("apt containerd.io weird", today) == ("unknown", [])
+
+
+def test_fixes_wait_for_upstream_when_every_carrier_is_current():
+    import datetime as dt_
+
+    from vulnflow.fixes import WAITING_RELEASE, FixLookup, group_fixes
+
+    today = dt_.date.today().isoformat()
+    rows = [r for r in _fix_rows() if "go-jose" in r.component]  # web1 (KEV) and web2
+
+    def lookup_with(carriers):
+        def props(m, url, h, b):
+            host = next((k for k in carriers if f"host:{k}-" in url), "")
+            value = carriers.get(host, "")
+            body = (
+                [{"groupName": "vulnflow", "propertyName": "carrier", "propertyValue": value}]
+                if value
+                else []
+            )
+            return Response(200, json.dumps(body).encode(), {})
+
+        t = FakeTransport(
+            {"GET /api/v1/vulnerability/source/": _patched_versions, "GET /property": props}
+        )
+        return FixLookup(DependencyTrack("http://dt", "k", transport=t))
+
+    current = f"apt containerd.io 2.4.2-4 current {today}"
+    fx = group_fixes(rows, lookup_with({"web1": current, "web2": current}), lambda r: r.kev)
+    assert fx.groups == [] and fx.buckets == {WAITING_RELEASE: 2}
+    # the KEV one is still listed as needing a mitigation (no fix to apply)
+    assert [r.project for r in fx.urgent_without_fix(lambda r: r.kev)] == ["host:web1"]
+    # one host without the property (an older agent): not known, the fix stays
+    fx = group_fixes(rows, lookup_with({"web1": current}), lambda r: r.kev)
+    assert [g.title for g in fx.groups] == ["github.com/go-jose/go-jose/v4 v4.1.5 -> 4.1.6"]
+    assert fx.groups[0].carrier == ""

@@ -27,6 +27,7 @@ class FixItem:
     projects: list[str]
     teams: list[str]
     vulnerabilities: list[str]
+    carrier: str = ""  # "update containerd.io ... (may contain the fix)" (#217)
 
 
 @dataclass
@@ -93,6 +94,7 @@ def build(doc: dict[str, Any], teams: set[str], team: str = "", now: datetime | 
             projects=sorted({x for p in per.values() for x in _strs(p.get("projects"))}),
             teams=sorted(per),
             vulnerabilities=_strs(f.get("vulnerabilities")),
+            carrier=str(f.get("carrier") or ""),
         )
         (v.urgent if f.get("needs_action") else rest).append(item)
     v.rest, v.rest_more = rest[:LONG_TAIL_MAX], max(0, len(rest) - LONG_TAIL_MAX)

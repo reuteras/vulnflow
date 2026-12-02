@@ -558,7 +558,9 @@ def _fix_rows(groups: list[Fix]) -> list[list[str]]:
                 f"**P{g.tier}**" if g.tier else "",
                 "KEV" if g.kev else "",
                 str(g.findings),
-                code(g.title) + (f": {changes}" if changes else ""),
+                code(g.title)
+                + (f": {changes}" if changes else "")
+                + (f" ({g.carrier})" if g.carrier else ""),
                 str(len(projects)) if len(projects) > 1 else projects[0] if projects else "",
                 ", ".join(g.teams),
             ]
@@ -801,6 +803,7 @@ def cadence_section(
                     "Waiting: Debian",
                     "No fix recorded",
                     "Go pseudo-version",
+                    "Waiting: upstream release",
                 ],
                 rows,
             )

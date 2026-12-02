@@ -23,12 +23,20 @@ What needs action (#209) is a fix that closes a P1/P2 or KEV finding (`needs_act
 a P1/P2 or KEV finding that has no fix (`urgent_without_fix`: a mitigation or an accepted
 risk). The rest is the long tail: listed by `vulnflow fixes`, counted in the reports.
 
+A dependency bundled in a binary (#217: go-jose inside /usr/bin/containerd) is fixed when
+the package that carries the binary ships a release with the fix. The agent records, per
+component, which packages carry it and whether apt or Homebrew has a newer version
+(`vulnflow:carrier`, from the host's own package index). A dependency fix whose carriers are
+all current (and whose index is at most CARRIER_MAX_AGE days old) is not an action: it
+waits for upstream (WAITING_RELEASE). With a newer carrier the fix says which update to
+install, which may contain the fix. Without the property nothing changes.
+
 Fix versions come from Dependency-Track's record of the vulnerability (the ranges of its
 affected packages, `patches.dt_fixed_versions`; GitHub and OSV have them, NVD has none),
 and with `osv` from osv.dev by package URL like `patches --osv`, which sends package URLs
 to an outside service and is therefore opt-in. Whether a newer upstream release already
-contains the fix (a binary that still bundles an old module) is not checked: that would
-need a request per product.
+contains the fix is never asked upstream (a request per product); only the host's package
+index says whether a newer carrier exists (above). Images: no local answer, not checked.
 """
 
 from __future__ import annotations
@@ -36,6 +44,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Any, Protocol
 
 from . import debver
@@ -53,9 +62,12 @@ ALREADY_FIXED = "Debian says already fixed (debian-auto closes them)"
 NOT_RECORDED = "no fixed version recorded"
 NOT_CLASSIFIED = "Debian package the tracker couldn't classify"
 PSEUDO = "Go module built from a commit (pseudo-version): every advisory matches, check its date"
-BUCKETS = (NO_FIX, ALREADY_FIXED, NOT_RECORDED, NOT_CLASSIFIED, PSEUDO)
+WAITING_RELEASE = "bundled in a package with no newer release yet (apt/Homebrew on the host)"
+BUCKETS = (NO_FIX, ALREADY_FIXED, NOT_RECORDED, NOT_CLASSIFIED, PSEUDO, WAITING_RELEASE)
 # waiting for somebody else to ship a fix (the reports' patch-speed table counts these)
-UPSTREAM = (NO_FIX, NOT_RECORDED, PSEUDO)
+UPSTREAM = (NO_FIX, NOT_RECORDED, PSEUDO, WAITING_RELEASE)
+CARRIER = "vulnflow:carrier"  # the agent's property (scripts/vulnflow-agent.py, add_carriers)
+CARRIER_MAX_AGE = 7  # days: an older package index can't say "nothing newer"
 ACTION_TIER = 2  # P1/P2 (and KEV) need action; P3/P4 are the long tail
 
 
@@ -92,6 +104,7 @@ class Fix:
     changes: dict[str, str] = field(default_factory=dict)  # "component version" -> fix (images)
     kev: bool = False
     key: str = ""  # kind|what it changes, without the fix version: stays while the fix waits
+    carrier: str = ""  # a dependency's carrying packages with a newer version (#217)
 
     @property
     def findings(self) -> int:
@@ -129,7 +142,32 @@ class Fix:
             "tier": self.tier,
             "kev": self.kev,
             "vulnerabilities": sorted({r.vuln_id for r in self.rows}),
+            "carrier": self.carrier,
         }
+
+
+def parse_carrier(value: str, today: date) -> tuple[str, list[str]]:
+    """The agent's `vulnflow:carrier` -> ("upgrade", ["pkg installed -> candidate", ...]),
+    ("current", []) or ("unknown", []) (no value, unreadable, or an index older than
+    CARRIER_MAX_AGE days: a stale index can't say "nothing newer")."""
+    upgrades: list[str] = []
+    entries = [e.split() for e in value.split(";") if e.strip()]
+    if not entries:
+        return "unknown", []
+    for parts in entries:
+        if len(parts) == 5 and parts[3] == "current":
+            day = parts[4]
+        elif len(parts) == 6 and parts[3] == "->":
+            day = parts[5]
+            upgrades.append(f"{parts[1]} {parts[2]} -> {parts[4]}")
+        else:
+            return "unknown", []
+        try:
+            if (today - date.fromisoformat(day)).days > CARRIER_MAX_AGE:
+                return "unknown", []
+        except ValueError:
+            return "unknown", []
+    return ("upgrade", upgrades) if upgrades else ("current", [])
 
 
 @dataclass
@@ -196,6 +234,8 @@ class FixLookup:
         """`records`: read the vulnerability records through ranking's cache on disk
         (dt2dojo's fixes file, #216) instead of once per run from DT."""
         self.dt, self.tracker, self.osv, self.records = dt, tracker, osv, records
+        self.today = date.today()
+        self._carriers: dict[str, str] = {}  # component uuid -> vulnflow:carrier
         self.errors: list[str] = []
         self._records: dict[tuple[str, str], dict[str, Any]] = {}
         self._osv: dict[str, list[dict[str, Any]]] = {}
@@ -227,6 +267,21 @@ class FixLookup:
         if not patched:
             return ""
         return recommend(r.version, patched) or ", ".join(patched)
+
+    def carrier(self, r: Row) -> tuple[str, list[str]]:
+        """parse_carrier of the finding's component (one DT request per component)."""
+        uuid = str(getattr(r, "component_uuid", "") or "")
+        if self.dt is None or not uuid:
+            return "unknown", []
+        if uuid not in self._carriers:
+            from .brewfix import prop
+
+            try:
+                self._carriers[uuid] = prop(self.dt.component_properties(uuid), CARRIER)
+            except Exception as e:
+                self.errors.append(f"properties of {r.component} {r.version}: {e}")
+                self._carriers[uuid] = ""
+        return parse_carrier(self._carriers[uuid], self.today)
 
     def _dt_patched(self, r: Row) -> list[str]:
         if not r.source or not r.vuln_id:
@@ -304,6 +359,17 @@ def group_fixes(rows: Iterable[Row], lookup: FixLookup, is_kev: Callable[[Any], 
         g.changes[what] = _higher(g.changes.get(what, ""), change, debian)
         g.rows.append(r)
         g.kev = g.kev or is_kev(r)
+    for gkey, g in list(groups.items()):  # bundled in a package with nothing newer (#217)
+        if g.kind != "dependency":
+            continue
+        states = [lookup.carrier(r) for r in g.rows]
+        if all(s == "current" for s, _ in states):
+            waiting[WAITING_RELEASE] += g.rows
+            del groups[gkey]
+            continue
+        ups = sorted({u for s, us in states if s == "upgrade" for u in us})
+        if ups:
+            g.carrier = f"update {', '.join(ups)} (may contain the fix)"
     for g in groups.values():  # a host fix's title is its one change
         if g.kind != "image":
             ((what, change),) = g.changes.items()
@@ -330,6 +396,8 @@ def text_lines(fx: Fixes, top: int = 0, paths: Callable[[Fix], list[str]] | None
         tier = f"P{g.tier}" if g.tier else "  "
         kev = " KEV" if g.kev else ""
         out.append(f"{tier}{kev}  {g.findings:4} finding(s)  {g.kind:10} {g.title}")
+        if g.carrier:
+            out.append(f"              {g.carrier}")
         for c, v in sorted(g.changes.items()):
             out.append(f"              {c} -> {v}")
         projects = g.projects
