@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from .clients import DependencyTrack
+from .compliance import is_hidden
 from .config import Machines
 from .findrows import (  # re-exported: the TUI's names before #198 moved them
     JUSTIFICATIONS,
@@ -58,12 +59,12 @@ TABS = ("Findings", "Alerts", "Hosts", "Updates", "Fixes")
 ESC = 27
 ENTER_KEYS = (10, 13, curses.KEY_ENTER)
 HELP = (
-    "1-5 tabs  j/k move  / text  t team  s severity  p tier  g groups  space select  "
-    "Enter show (J/K next/prev)  m mark  R rule  r reload  q quit"
+    "1-5 tabs  j/k move  / text  t team  s severity  p tier  c clients  g groups  "
+    "space select  Enter show (J/K next/prev)  m mark  R rule  r reload  q quit"
 )
 GROUP_HELP = (
-    "1-5 tabs  j/k move  / text  t team  s severity  p tier  g list  Enter open group  "
-    "m mark the group  R rule  r reload  q quit"
+    "1-5 tabs  j/k move  / text  t team  s severity  p tier  c clients  g list  "
+    "Enter open group  m mark the group  R rule  r reload  q quit"
 )
 ALERT_HELP = (
     "1-5 tabs  j/k move  / text  t team  p tier  e KEV only  n all/notified  "
@@ -355,6 +356,9 @@ class Sources:
     opencve_url: str = ""  # browser-facing, for the link in an alert's details
     # Fixes tab: the findings' rows and the width -> lines (fixes.text_lines); None: off
     fixes: Callable[[list[FindingRow], int], list[str]] | None = None
+    # host projects of clients (#213, compliance.client_projects): their findings show
+    # only when KEV or P1, unless `c` shows them all
+    clients: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -367,6 +371,7 @@ class App:
     min_sev: str = ""
     # Findings: opens on what needs action, P1-P2 (#209); `p` steps through P1-P3, all, P1
     max_tier: int = 2
+    show_clients: bool = False  # `c`: also clients' findings that are neither KEV nor P1
     text: str = ""
     pos: int = 0
     top: int = 0
@@ -396,14 +401,22 @@ class App:
             f"; {len(errors)} error(s): {errors[0]}" if errors else ""
         )
 
+    def triaged_rows(self) -> list[FindingRow]:
+        """The findings without the clients' hidden ones (compliance.is_hidden)."""
+        if self.show_clients or not self.src.clients:
+            return self.rows
+        return [r for r in self.rows if not is_hidden(r.project, r.tier, r.kev, self.src.clients)]
+
     def visible(self) -> list[FindingRow]:
-        rows = filter_rows(self.rows, self.team, self.min_sev, self.text, self.max_tier)
+        rows = filter_rows(self.triaged_rows(), self.team, self.min_sev, self.text, self.max_tier)
         if self.group is not None:
             rows = [r for r in rows if group_key(r) == self.group]
         return rows
 
     def visible_groups(self) -> list[Group]:
-        return group_rows(filter_rows(self.rows, self.team, self.min_sev, self.text, self.max_tier))
+        return group_rows(
+            filter_rows(self.triaged_rows(), self.team, self.min_sev, self.text, self.max_tier)
+        )
 
     @property
     def showing_groups(self) -> bool:
@@ -432,7 +445,8 @@ class App:
             if self.tab == 2:
                 self.cache[2] = self.src.hosts(width)
             elif self.tab == 4:
-                lines = self.src.fixes(self.rows, width) if self.src.fixes else ["(not available)"]
+                rows = self.triaged_rows()
+                lines = self.src.fixes(rows, width) if self.src.fixes else ["(not available)"]
                 self.cache[4] = [line[:width] for line in lines]
             else:
                 self.cache[3] = [line[:width] for line in self.src.updates()]
@@ -476,6 +490,8 @@ class App:
                 f"team={self.team or 'all'} tier={tier} severity>={self.min_sev or 'any'} "
                 f"text={self.text or '-'}"
             )
+            if self.src.clients:
+                filt += " clients=" + ("all" if self.show_clients else "KEV/P1 (c: all)")
             if self.showing_groups:
                 groups = self.visible_groups()
                 self._follow(len(groups), body)
@@ -638,6 +654,10 @@ class App:
             self.pos = self.top = 0
         elif k == ord("p"):
             self.max_tier = TIER_LIMITS[(TIER_LIMITS.index(self.max_tier) + 1) % len(TIER_LIMITS)]
+            self.pos = self.top = 0
+        elif k == ord("c"):
+            self.show_clients = not self.show_clients
+            self.cache.clear()  # the Fixes tab follows
             self.pos = self.top = 0
         elif k == ord(" "):
             r = self.current()

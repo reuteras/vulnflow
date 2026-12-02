@@ -321,6 +321,9 @@ def dt_to_dojo(
             rep.done += [f"{tag}context: {line}" for line in cx.changed]
             rep.errors += [f"context: {e}" for e in cx.errors]
     inactive = 0
+    from .compliance import client_fpf, client_projects
+
+    clients = client_projects(machines)
     for team in inv.teams.values():
         try:
             projects = dtrack.projects_by_tag(team.dtrack_tag)
@@ -346,17 +349,26 @@ def dt_to_dojo(
                 continue
             try:
                 fpf = dtrack.export_fpf(p.uuid)
+                left_out = ""
+                ranked_for = team.key
+                if ranker is not None and p.name in clients:
+                    # a client (#213): only KEV and P1 go to DefectDojo; ranked here once
+                    fpf, hidden = client_fpf(fpf, p, ranker, team.key)
+                    ranked_for = ""
+                    if hidden:
+                        left_out = f", {hidden} client finding(s) neither KEV nor P1 left out"
                 res = reimport_project(dojo, team, p, fpf, engagement)
                 stats = res.get("statistics", {}).get("after", {}).get("total", {})
                 tiers = ""
                 test_id = res.get("test_id") or res.get("test")
                 if ranker is not None and test_id:
                     try:
-                        updated, ranked = apply_tiers(dojo, int(test_id), p, fpf, ranker, team.key)
+                        updated, ranked = apply_tiers(dojo, int(test_id), p, fpf, ranker, ranked_for)
                         tiers = f", tiers: {updated} of {ranked} updated" if updated else ""
                     except Exception as e:  # the import itself worked
                         rep.errors.append(f"{label}: tiers in DefectDojo: {e}")
-                rep.done.append(f"{label} (active findings: {stats.get('active', '?')}{tiers})")
+                active = stats.get("active", "?")
+                rep.done.append(f"{label} (active findings: {active}{tiers}{left_out})")
             except Exception as e:
                 rep.errors.append(f"{label}: {e}")
     if inactive:
