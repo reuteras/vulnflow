@@ -37,6 +37,8 @@
 #   dt-acl            DT portfolio access control: each agent/CI team writes only its own
 #                     projects (container projects: every agent with the containers scan)
 #   completion        print bash/zsh tab completion: source <(./vulnflow.sh completion)
+#   cli ARGS          the Python CLI (python3 -m vulnflow ARGS) with .env and the host's chat
+#                     address, e.g. ./vulnflow.sh cli dt2dojo
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -1382,6 +1384,10 @@ case "${1:-}" in
   up) cmd_up ;;
   down) cmd_down ;;
   destroy) cmd_destroy "${2:-}" ;;
+  cli)
+    shift
+    load_env && vulnflow "$@"
+    ;;
   # stdout only: no logs, no .env needed
   completion) python3 -m vulnflow --env-file /nonexistent completion --script "$ROOT/vulnflow.sh" ;;
   *)

@@ -8939,6 +8939,8 @@ def test_completion_covers_script_and_cli_and_completes_in_bash(tmp_path, monkey
     assert complete("./vulnflow.sh", "rep") == "report"
     assert complete("./vulnflow.sh", "upgrade", "d") == "dojo dtrack"
     assert complete("./vulnflow.sh", "report", "daily", "--") == "--always"
+    assert complete("./vulnflow.sh", "cli", "kev-") == "kev-watch"
+    assert complete("./vulnflow.sh", "cli", "kev-watch", "") == ""
     assert complete("vulnflow", "agent-") == "agent-bundle agent-revoke"
     assert complete("vulnflow", "--env-file", "x", "kev") == "kev-watch"  # option value skipped
     assert complete("vulnflow", "ignore", "--state", "N") == "NOT_AFFECTED"

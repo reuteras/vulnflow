@@ -211,10 +211,16 @@ and `agent-revoke`. For the Python CLI, use a shell function named `vulnflow`; a
 doesn't work in zsh, which expands aliases before completing, so it would complete
 `python3` instead.
 
+Let the function call `./vulnflow.sh cli`, not `python3 -m vulnflow` directly: `cli` loads
+`.env` and sets `VULNFLOW_CHAT_HOOK_BASE` to Mattermost's port on 127.0.0.1. The webhook
+URLs in `.env` name `mattermost`, which resolves only on the Docker network, so a bare
+`python3 -m vulnflow dt2dojo` on the host fails every chat post with "Name or service not
+known".
+
 ```sh
 # ~/.zshrc or ~/.bashrc (path to your clone)
 source <(~/vulnflow/vulnflow.sh completion)
-vulnflow() { (cd ~/vulnflow && python3 -m vulnflow "$@"); }
+vulnflow() { ~/vulnflow/vulnflow.sh cli "$@"; }
 ```
 
 Rerun the `source` line (or open a new shell) after pulling a version with new commands.
