@@ -68,6 +68,7 @@ def _fix(g: Fix) -> dict[str, Any]:
         "kev": g.kev,
         "needs_action": g.needs_action,
         "vulnerabilities": sorted({r.vuln_id for r in g.rows}),
+        "carrier": g.carrier,
         "teams": _team_places(g.rows),
     }
 

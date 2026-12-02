@@ -368,10 +368,23 @@ one), Debian findings the tracker can't classify, and Go modules built from a co
 date instead). Each change goes to the highest fixed version its findings need, so one
 line closes every advisory on that component version. Fixed versions come from
 Dependency-Track's record of each vulnerability (GitHub, OSV); `--osv` also asks osv.dev
-for the ones DT has none for, which sends those package URLs to osv.dev. Whether a newer
-upstream release already contains a fix (a binary that still bundles an old module) is not
-checked. The reports' "Needs action" lists the P1/P2 and KEV fixes; the weekly report also
-lists the first 15 of all fixes.
+for the ones DT has none for, which sends those package URLs to osv.dev. The reports'
+"Needs action" lists the P1/P2 and KEV fixes; the weekly report also lists the first 15 of
+all fixes.
+
+A dependency bundled in a binary (go-jose inside `/usr/bin/containerd`) is fixed when the
+package that carries the binary ships a release with the fix. The agent finds that package
+(dpkg's file lists, or the Homebrew Cellar path) and asks the host's own package index
+whether a newer version exists (`apt-cache policy`, Homebrew's `outdated`; nothing is
+fetched). If every host's carrier is current, the fix is not an action but counted as
+"bundled in a package with no newer release yet", and the weekly's patch speed shows it as
+waiting for upstream; P1/P2 and KEV findings among them are still listed as having no fix,
+so a mitigation or an accepted risk is decided. If a carrier has a newer version, the fix
+says which update to install ("update containerd.io 2.4.2-4 -> 2.4.3-1 (may contain the
+fix)"): whether that release contains the fixed module isn't known without asking upstream
+per product, which vulnflow doesn't. A binary no package owns, or a package index older
+than 7 days, changes nothing. Container images are not covered: nothing local says whether
+a newer tag exists.
 
 ### A finding in a dependency
 

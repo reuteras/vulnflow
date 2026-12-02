@@ -52,6 +52,13 @@ What Homebrew itself says is out of date (`outdated` and the newest version in t
 `brew info` output) goes into one `data` component, vulnflow-client-status, for the
 weekly report's patch compliance of clients (#213).
 
+Carriers (#217): a component found inside a binary (a Go module in /usr/bin/containerd) gets
+`vulnflow:carrier`, the packages that carry its files and whether the host's package index
+has a newer version: "apt containerd.io 2.4.2-4 current 2026-12-02" (dpkg's file lists and
+`apt-cache policy`; the date is the last `apt update`) or "brew gh 2.60.0 -> 2.61.0
+2026-12-01" (the Cellar path and Homebrew's `outdated`). Nothing is fetched; a component
+with any file no package owns gets none.
+
 Go reachability (#211, off unless the host's config names a govulncheck binary): each Go
 binary the host scans found is checked with `govulncheck -mode=binary -json` against a
 local copy of the whole Go vulnerability database (vuln.go.dev/vulndb.zip, fetched at most
@@ -88,6 +95,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -749,7 +757,7 @@ CLIENT_STATUS = "vulnflow-client-status"  # the DATA component with what is out 
 OUTDATED_MAX = 1000  # characters of the list; DT 5.2.2 keeps 1024 per property value
 
 
-def brew_status(info: Doc) -> Doc | None:
+def brew_status(info: Doc, index: str = "") -> Doc | None:
     """A CycloneDX `data` component with what Homebrew says is out of date: its own
     `outdated` flags and newest versions from `brew info` (the local index as of the last
     `brew update`; nothing is fetched). The vulnflow server reads it for the weekly report's
@@ -774,10 +782,154 @@ def brew_status(info: Doc) -> Doc | None:
     props = [{"name": "vulnflow:client:brew-outdated", "value": str(len(out))}]
     if listing:
         props.append({"name": "vulnflow:client:brew-outdated-list", "value": listing})
+    if index:  # when Homebrew's index was last updated (carriers, #217)
+        props.append({"name": BREW_INDEX, "value": index})
     return {"type": "data", "bom-ref": CLIENT_STATUS, "name": CLIENT_STATUS, "properties": props}
 
 
-def brew_bom(info: Doc, cpe_map: dict[str, str], cellar: Path | None = None) -> Doc:
+# ---------------------------------------------------------------- carriers (#217)
+# A bundled dependency (a Go module in /usr/bin/containerd) is fixed when the package that
+# carries the binary ships a release with the fix. Whether the package manager has a newer
+# version of that package is known locally: dpkg's file lists and `apt-cache policy` (as of
+# the host's last `apt update`), Homebrew's `outdated` (as of its last index update).
+CARRIER = "vulnflow:carrier"
+CARRIER_MAX = 1000  # DT 5.2.2 keeps 1024 characters per property value
+BREW_LATEST = "vulnflow:homebrew:latest"  # on an outdated formula: the newest version
+BREW_INDEX = "vulnflow:client:brew-index"  # on vulnflow-client-status: the index's date
+DPKG_INFO = Path("/var/lib/dpkg/info")
+# apt update rewrites lists/partial every run; update-stamp comes with apt's periodic jobs
+APT_STAMPS = (Path("/var/lib/apt/lists/partial"), Path("/var/lib/apt/periodic/update-stamp"))
+CELLAR_RE = re.compile(r"/(?:Cellar|Caskroom)/([^/]+)/")
+USRMERGE = ("/bin/", "/sbin/", "/lib/", "/lib32/", "/lib64/", "/libx32/")
+
+
+def newest_day(paths: list[Path]) -> str:
+    """The newest mtime of these files or directories (and a directory's entries, one
+    level down) as a UTC date; "" when none exists."""
+    best = 0.0
+    for p in paths:
+        try:
+            best = max(best, p.stat().st_mtime)
+            if p.is_dir():
+                for q in p.iterdir():
+                    best = max(best, q.stat().st_mtime)
+        except OSError:
+            continue
+    return time.strftime("%Y-%m-%d", time.gmtime(best)) if best else ""
+
+
+def _usr(path: str) -> str:
+    """usrmerge: dpkg may list /bin/x for what syft finds at /usr/bin/x."""
+    return "/usr" + path if path.startswith(USRMERGE) else path
+
+
+def dpkg_owners(paths: set[str], info_dir: Path = DPKG_INFO) -> dict[str, str]:
+    """path -> the Debian package whose file list has it (`pkg` or `pkg:arch`)."""
+    want: dict[str, list[str]] = {}
+    for path in paths:
+        want.setdefault(_usr(path), []).append(path)
+    out: dict[str, str] = {}
+    try:
+        lists = sorted(info_dir.glob("*.list"))
+    except OSError:
+        return out
+    for f in lists:
+        try:
+            text = f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            for orig in want.get(_usr(line.strip()), ()):
+                out.setdefault(orig, f.name[: -len(".list")])
+    return out
+
+
+def parse_apt_policy(text: str) -> dict[str, tuple[str, str]]:
+    """`LC_ALL=C apt-cache policy <pkgs>`: name (without :arch) -> (installed, candidate)."""
+    out: dict[str, tuple[str, str]] = {}
+    name, installed = "", ""
+    for line in text.splitlines():
+        if line and not line[0].isspace() and line.endswith(":"):
+            name, installed = line[:-1].split(":")[0], ""
+        elif line.strip().startswith("Installed:"):
+            installed = line.split(":", 1)[1].strip()
+        elif line.strip().startswith("Candidate:") and name:
+            out[name] = (installed, line.split(":", 1)[1].strip())
+    return out
+
+
+def apt_policy(pkgs: set[str]) -> dict[str, tuple[str, str]]:
+    if not pkgs or not which("apt-cache"):
+        return {}
+    env = {**os.environ, "PATH": search_path(), "LC_ALL": "C"}
+    code, out, _ = run(["apt-cache", "policy", *sorted(pkgs)], timeout=120, env=env)
+    return parse_apt_policy(out) if code == 0 else {}
+
+
+def _prop(c: Doc, name: str) -> str:
+    props = c.get("properties") or []
+    return next((str(p.get("value", "")) for p in props if p.get("name") == name), "")
+
+
+def add_carriers(
+    sbom: Doc,
+    owners: Callable[[set[str]], dict[str, str]] = dpkg_owners,
+    policy: Callable[[set[str]], dict[str, tuple[str, str]]] = apt_policy,
+    apt_day: str | None = None,
+) -> int:
+    """`vulnflow:carrier` on each component found inside binaries (not itself a Debian or
+    Homebrew package): one entry per package that carries one of its files, e.g.
+    "apt containerd.io 2.4.2-4 current 2026-12-02" or "brew gh 2.60.0 -> 2.61.0 2026-12-01"
+    (the date: the package index's last update). Left out when any of its files has no
+    known owner: only a complete answer may say "nothing newer". Returns how many."""
+    paths_of: dict[int, list[str]] = {}
+    for i, c in enumerate(sbom.get("components") or []):
+        purl = str(c.get("purl") or "")
+        if purl.startswith("pkg:deb/") or _prop(c, "vulnflow:source"):
+            continue
+        paths = _go_paths(c)
+        if paths:
+            paths_of[i] = paths
+    if not paths_of:
+        return 0
+    comps = sbom["components"]
+    brew_sources = ("homebrew", "homebrew-cask")
+    formulae = {str(c.get("name")): c for c in comps if _prop(c, "vulnflow:source") in brew_sources}
+    status = next((c for c in comps if c.get("name") == CLIENT_STATUS), {})
+    brew_day = _prop(status, BREW_INDEX) or "?"
+    deb_paths = {p for ps in paths_of.values() for p in ps if not CELLAR_RE.search(p)}
+    owner = owners(deb_paths) if deb_paths else {}
+    apt = policy({o.split(":")[0] for o in owner.values()})
+    day = apt_day if apt_day is not None else (newest_day(list(APT_STAMPS)) or "?")
+    n = 0
+    for i, paths in paths_of.items():
+        entries: set[str] = set()
+        for path in paths:
+            m = CELLAR_RE.search(path)
+            if m:
+                f = formulae.get(m.group(1))
+                if f is None:
+                    break
+                latest = _prop(f, BREW_LATEST)
+                state = f"-> {latest}" if latest else "current"
+                entries.add(f"brew {m.group(1)} {f.get('version')} {state} {brew_day}")
+                continue
+            pkg = owner.get(path, "").split(":")[0]
+            installed, candidate = apt.get(pkg, ("", ""))
+            if not pkg or installed in ("", "(none)") or candidate in ("", "(none)"):
+                break
+            state = "current" if candidate == installed else f"-> {candidate}"
+            entries.add(f"apt {pkg} {installed} {state} {day}")
+        else:
+            value = "; ".join(sorted(entries))
+            if value and len(value) <= CARRIER_MAX:
+                props = [*(comps[i].get("properties") or []), {"name": CARRIER, "value": value}]
+                comps[i]["properties"] = props
+                n += 1
+    return n
+
+
+def brew_bom(info: Doc, cpe_map: dict[str, str], cellar: Path | None = None, index: str = "") -> Doc:
     """SBOM from `brew info --json=v2 --installed`. With the Cellar, each formula also
     carries its bottle revision and the advisories its patches resolve (properties
     vulnflow:homebrew:revision / vulnflow:homebrew:resolves): the version stays without
@@ -802,6 +954,9 @@ def brew_bom(info: Doc, cpe_map: dict[str, str], cellar: Path | None = None) -> 
                     comp["properties"].append(
                         {"name": "vulnflow:homebrew:resolves", "value": ",".join(ids)}
                     )
+                latest = str((f.get("versions") or {}).get("stable") or "")
+                if f.get("outdated") and latest:
+                    comp["properties"].append({"name": BREW_LATEST, "value": latest})
                 comps.append(comp)
     for c in info.get("casks") or []:
         token = str(c["token"])
@@ -811,7 +966,7 @@ def brew_bom(info: Doc, cpe_map: dict[str, str], cellar: Path | None = None) -> 
             comps.append(
                 component(token, ver, "homebrew-cask", resolve_cpe([token], (token, token), cpe_map))
             )
-    status = brew_status(info)
+    status = brew_status(info, index)
     if status is not None:
         comps.append(status)
     return bom(comps)
@@ -963,7 +1118,9 @@ def scan_brew(cfg: Doc) -> list[Doc]:
         raise ScanError("brew info printed nothing")
     code, out, _ = run([brew, "--cellar"], timeout=60, env=env, **kw)
     cellar = Path(out.strip()) if code == 0 and out.strip().startswith("/") else None
-    return [brew_bom(docs[0], cfg.get("cpe_map") or {}, cellar)]
+    code, out, _ = run([brew, "--cache"], timeout=60, env=env, **kw)
+    index = newest_day([Path(out.strip()) / "api"]) if code == 0 and out.strip().startswith("/") else ""
+    return [brew_bom(docs[0], cfg.get("cpe_map") or {}, cellar, index)]
 
 
 def read_app_plists() -> list[Doc]:
@@ -1261,6 +1418,10 @@ def collect_host(cfg: Doc) -> Result | None:
     notes = [f"skipped {s}" for s in skipped]
     if cfg.get("govulncheck"):
         notes += go_check(cfg, docs, sbom)
+    try:
+        notes.append(f"carriers: {add_carriers(sbom)} bundled component(s) traced to a package")
+    except ScanError as e:  # never a failed upload
+        notes.append(f"carriers: {e}")
     r = Result(hp["name"], hp.get("version") or os_version(), sbom, hp["tags"], done)
     r.notes = notes
     return r

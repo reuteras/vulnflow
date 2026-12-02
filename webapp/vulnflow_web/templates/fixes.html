@@ -25,6 +25,7 @@
   <span>{% if f.tier %}<span class="badge p{{ f.tier }}">P{{ f.tier }}</span>{% endif %}{% if f.kev %}<span class="badge kev">KEV</span>{% endif %}<span class="badge">{{ f.kind }}</span><span class="badge">{{ f.findings }} finding(s)</span></span>
   <strong>{{ f.fix }}</strong>
   {% for c in f.changes %}<span>{{ c }}</span>{% endfor %}
+  {% if f.carrier %}<span>{{ f.carrier }}</span>{% endif %}
   <span class="url">{{ f.teams|join(", ") }} · {{ f.projects[:6]|join(", ") }}{% if f.projects|length > 6 %} and {{ f.projects|length - 6 }} more{% endif %}</span>
   <span class="url">{{ f.vulnerabilities[:5]|join(", ") }}{% if f.vulnerabilities|length > 5 %} and {{ f.vulnerabilities|length - 5 }} more{% endif %}</span>
 </div></li>

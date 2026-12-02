@@ -93,7 +93,11 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   the TUI's tab 5): open findings grouped by the change that closes them (Debian package on
   hosts, container image, dependency version), the rest counted. It works on any row with
   purl/source/tier (`findrows.FindingRow`, `report.OpenFinding`); osv.dev only with `--osv`.
-  Never add a per-product upstream release lookup (it would show what we run).
+  Never add a per-product upstream release lookup (it would show what we run). Carriers
+  (#217): the agent's `add_carriers` records which apt/Homebrew package carries a bundled
+  component and whether the host's own index has a newer version (`vulnflow:carrier`);
+  `fixes.parse_carrier` moves a dependency fix to WAITING_RELEASE only when every row's
+  carriers are known, current and from an index at most 7 days old.
   The start page's `/fixes` (#216, `webapp/vulnflow_web/fixes_view.py`) reads
   `data/fixes.json`, which every `dt2dojo` round writes (`vulnflow/fixfile.py`, findings as
   the reports, the round's Debian tracker, records through `ranking.VectorCache`); per team,
