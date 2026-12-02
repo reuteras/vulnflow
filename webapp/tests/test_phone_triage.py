@@ -158,7 +158,7 @@ def test_viewer_sees_a_finding_but_cannot_decide(files, monkeypatch):
 def test_triager_queues_a_decision(files, monkeypatch):
     c = client(files, monkeypatch, ["vulnflow-ops-triager"])
     form = c.get(url("p1", "openssl", "CVE-2026-0001")).data.decode()
-    assert 'action="/triage/decide"' in form and "all 2 open findings" in form
+    assert 'action="/triage/decide"' in form and "Other hosts (1): web2@debian-13" in form
     r = decide(c)
     assert r.status_code == 302 and "/triage/requests" in r.headers["Location"]
     (req,) = triagequeue.pending(files["queue"])
@@ -175,7 +175,7 @@ def test_triager_queues_a_decision(files, monkeypatch):
 
 def test_one_decision_for_every_host(files, monkeypatch):
     c = client(files, monkeypatch, ["vulnflow-ops-admin"])
-    assert decide(c, scope="all").status_code == 302
+    assert decide(c, also="host").status_code == 302
     assert sorted(r.project_uuid for r in triagequeue.pending(files["queue"])) == ["p1", "p2"]
 
 
@@ -247,7 +247,7 @@ def test_header_counts_queued_decisions(files, monkeypatch):
     assert 'href="/triage/requests" title="decisions waiting for the next dt2dojo round">0 queued' in (
         c.get("/").data.decode()
     )
-    assert decide(c, scope="all").status_code == 302
+    assert decide(c, also="host").status_code == 302
     page = c.get("/triage").data.decode()
     assert 'class="queued waiting"' in page and ">2 queued</a>" in page
     (first, _) = triagequeue.pending(files["queue"])
@@ -261,3 +261,43 @@ def test_header_counts_queued_decisions(files, monkeypatch):
 def test_no_counter_without_a_queue(files, monkeypatch):
     c = client(files, monkeypatch, ["vulnflow-admin"], queue=False)
     assert "queued</a>" not in c.get("/").data.decode()
+
+
+def test_same_decision_elsewhere_by_kind(files, monkeypatch):
+    fake = FakeDT()
+    now = time.time()
+    for uuid, name in (("p4", "container:nginx"), ("p5", "container:redis"), ("p6", "net:fw1")):
+        fake.projects["team-ops"].append(DTProject(uuid, name, "1", True, ["team-ops"], now))
+        fake.found[uuid] = [finding("openssl", "CVE-2026-0001")]
+    fake.projects["team-dev"].append(DTProject("p7", "container:dev", "1", True, ["team-dev"], now))
+    fake.found["p7"] = [finding("openssl", "CVE-2026-0001")]
+    c = client(files, monkeypatch, ["vulnflow-ops-triager"], fake=fake)
+    page = c.get(url("p1", "openssl", "CVE-2026-0001")).data.decode()
+    assert (
+        page.index("Other hosts (1): web2@debian-13")
+        < page.index("Other containers (2): nginx@1, redis@1")
+        < page.index("Other network devices (1): fw1@1")
+    )
+    assert "dev@1" not in page  # another team's: not offered
+    assert decide(c, also="container").status_code == 302
+    assert sorted(r.project_uuid for r in triagequeue.pending(files["queue"])) == ["p1", "p4", "p5"]
+    # a kind that isn't on the form adds nothing
+    assert decide(c, p="p2", also="bogus").status_code == 302
+    assert sorted(r.project_uuid for r in triagequeue.pending(files["queue"])) == [
+        "p1",
+        "p2",
+        "p4",
+        "p5",
+    ]
+
+
+def test_other_group_names_are_shortened():
+    from vulnflow.findrows import FindingRow
+
+    rows = [
+        FindingRow("ops", f"host:h{i}", "", f"p{i}", "openssl", "3", "c", "CVE-1", "v", "HIGH")
+        for i in range(8)
+    ]
+    (g,) = triage_view.other_groups(rows, rows[0], {"ops"})
+    assert g.label == "Other hosts" and g.names == "h1, h2, h3, h4, h5 and 2 more"
+    assert triage_view.kind_of("svc") == "" and triage_view.kind_of("repo:x") == ""

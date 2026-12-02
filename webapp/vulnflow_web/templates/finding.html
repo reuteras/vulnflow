@@ -33,8 +33,11 @@
 <textarea id="reason" name="reason" rows="3" maxlength="500" required>{{ form.reason }}</textarea>
 <label for="review_by">Review by (needed for an accepted risk; afterwards the finding opens again)</label>
 <input id="review_by" type="date" name="review_by" value="{{ form.review_by }}" min="{{ today }}" max="{{ max_review }}">
-{% if others|length > 1 %}
-<label class="choice"><input type="checkbox" name="scope" value="all"{% if form.scope == "all" %} checked{% endif %}> all {{ others|length }} open findings of {{ r.vuln_id }} on {{ r.component }} {{ r.version }} you may triage ({{ others|map(attribute="where")|unique|join(", ") }})</label>
+{% if others %}
+<p class="also">Same decision for {{ r.vuln_id }} on {{ r.component }} {{ r.version }} in:</p>
+{% for g in others %}
+<label class="choice"><input type="checkbox" name="also" value="{{ g.kind }}"{% if g.kind in also %} checked{% endif %}> {{ g.label }} ({{ g.rows|length }}): {{ g.names }}</label>
+{% endfor %}
 {% endif %}
 <button type="submit">Queue the decision</button>
 <p>dt2dojo writes it at its next round with your name in the comment; <code>vulnflow unignore</code> takes it back. A finding somebody triaged in the meantime is left alone.</p>

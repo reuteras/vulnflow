@@ -95,6 +95,7 @@ ul.plain { display: block; list-style: disc; padding-left: 1.2rem; }
   font-size: 16px; padding: .45rem; }
 .decide button { width: 100%; font-size: 17px; padding: .75rem; margin: 1rem 0; }
 .pager { margin-top: 1rem; }
+.decide p.also { margin: 1rem 0 .25rem; font-size: 14px; }
 """
 
 
@@ -561,7 +562,11 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
         )
 
     def finding_page(
-        u: dict[str, Any], key: tuple[str, str, str], form: dict[str, str], errors: list[str]
+        u: dict[str, Any],
+        key: tuple[str, str, str],
+        form: dict[str, str],
+        errors: list[str],
+        also: list[str] | None = None,
     ) -> Any:
         from datetime import date, timedelta
 
@@ -586,11 +591,12 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
             queued=[s for s in queue_statuses() if not s.outcome and s.request.key == r.key],
             can_decide=queue is not None and r.team in deciders,
             queue=queue is not None,
-            others=triage_view.siblings(loaded.rows, r, deciders),
+            others=triage_view.other_groups(loaded.rows, r, deciders),
             choices=list(triage_view.CHOICE_LABELS.items()),
             justifications=JUSTIFICATIONS,
             form={"review_by": triage_view.default_review(today), **form},
             errors=errors,
+            also=also or [],
             today=(today + timedelta(days=1)).isoformat(),
             max_review=(today + timedelta(days=MAX_REVIEW_DAYS)).isoformat(),
         ), (400 if errors else 200)
@@ -610,8 +616,9 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
         key = triage_view.parse_key(request.form)
         form = {
             k: request.form.get(k, "").strip()
-            for k in ("decision", "justification", "reason", "review_by", "scope")
+            for k in ("decision", "justification", "reason", "review_by")
         }
+        also = [k for k in request.form.getlist("also") if k in (*triage_view.KINDS, "")]
         if findings is None or queue is None:
             abort(404)
         _, deciders = roles(u)
@@ -622,11 +629,12 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
             abort(403, "deciding needs a triager or admin role for the finding's team")
         state, response = triage_view.CHOICES.get(form["decision"], ("", ""))
         if not state:
-            return finding_page(u, key, form, ["choose a decision"])
+            return finding_page(u, key, form, ["choose a decision"], also)
         justification = form["justification"] if state == "NOT_AFFECTED" else ""
         targets = [r]
-        if form["scope"] == "all":
-            targets = triage_view.siblings(findings.get().rows, r, deciders) or [r]
+        for g in triage_view.other_groups(findings.get().rows, r, deciders):
+            if g.kind in also:
+                targets += g.rows
         waiting = {s.request.key for s in queue_statuses() if not s.outcome}
         reqs = [
             tq.Request(
@@ -653,10 +661,10 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
             if x.key not in waiting
         ]
         if not reqs:
-            return finding_page(u, key, form, ["already queued; wait for the next dt2dojo round"])
+            return finding_page(u, key, form, ["already queued; wait for the next dt2dojo round"], also)
         problems = tq.problems(reqs[0], team_names(), date.today())
         if problems:
-            return finding_page(u, key, form, problems)
+            return finding_page(u, key, form, problems, also)
         for req in reqs:
             if tq.problems(req, team_names(), date.today()):  # another team's: not queued
                 continue

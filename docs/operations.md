@@ -181,8 +181,9 @@ finding for its details, links to Dependency-Track, OpenCVE and DefectDojo, and,
 triager or admin role for its team (`[access.<team>]` `triager`/`admin`, or
 `[access.admin]`), a decision form: Not affected (with a justification), False positive,
 or an accepted risk (Will Not Fix / Can Not Fix, with a review date). A reason is required.
-"All N open findings of this CVE on this component version" decides it for every host at
-once.
+The same CVE on the same component version elsewhere is offered as one checkbox per kind of
+place ("Other hosts", "Other containers", "Other code projects", "Other network devices"),
+each naming the places, so one decision can cover, say, every container but not the hosts.
 
 The page never writes to Dependency-Track (its key is read-only). It queues the decision in
 `data/triage-requests.jsonl`, and the next `dt2dojo` round (every 30 minutes) checks it
