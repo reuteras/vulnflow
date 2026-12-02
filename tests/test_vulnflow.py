@@ -11509,3 +11509,193 @@ def test_priorities_and_tui_hide_client_findings(tmp_path, monkeypatch, capsys):
     assert "clients=KEV/P1 (c: all)" in scr.lines[1]
     app.handle(scr, ord("c"))
     assert sorted(r.vuln_id for r in app.visible()) == ["CVE-2", "CVE-3", "CVE-K"]
+
+
+# ---- the fixes file for the start page (#216) ----------------------------------------------
+
+
+def _fix_portfolio() -> tuple[Any, list[str]]:
+    """FakePortfolio plus DT's vulnerability records; the reads are counted."""
+
+    def f(proj, comp, version, vuln, severity="HIGH"):
+        return {
+            "component": {"uuid": f"{proj}-{comp}", "name": comp, "version": version,
+                          "purl": f"pkg:npm/{comp}@{version}"},
+            "vulnerability": {"uuid": f"V-{vuln}", "vulnId": vuln, "source": "GITHUB",
+                              "severity": severity, "cvssV3BaseScore": 9.8},
+            "analysis": {},
+        }  # fmt: skip
+
+    def proj(uuid, name, team):
+        return {
+            "uuid": uuid,
+            "name": name,
+            "version": "1",
+            "active": True,
+            "tags": [{"name": f"team-{team}"}],
+        }
+
+    portfolio = FakePortfolio(
+        [
+            proj("a", "container:web", "dev"),
+            proj("b", "container:api", "dev"),
+            proj("c", "container:db", "sysadm"),
+        ],
+        {
+            "a": [f("a", "undici", "6.0.0", "GHSA-fix"), f("a", "lodash", "4.0.0", "GHSA-kev")],
+            "b": [f("b", "undici", "6.0.0", "GHSA-fix")],
+            "c": [f("c", "undici", "6.0.0", "GHSA-fix")],
+        },
+    )
+    records = {
+        "GHSA-fix": {"affectedComponents": [
+            {"identityType": "PURL", "identity": "pkg:npm/undici", "versionEndExcluding": "6.21.2"}]},
+        "GHSA-kev": {"affectedComponents": [], "patchedVersions": ""},
+    }  # fmt: skip
+    reads: list[str] = []
+
+    def transport(method, url, headers, body, timeout):
+        if "/api/v1/vulnerability/source/" in url:
+            vid = url.rsplit("/", 1)[1]
+            reads.append(vid)
+            return Response(200, json.dumps(records[vid]).encode(), {})
+        return portfolio(method, url, headers, body, timeout)
+
+    return transport, reads
+
+
+def test_fixes_file_is_written_per_team_and_reads_records_from_the_cache(inv, tmp_path):
+    from datetime import UTC, datetime
+
+    from vulnflow import fixfile
+    from vulnflow.ranking import Ranker, VectorCache
+
+    transport, reads = _fix_portfolio()
+    dt = DependencyTrack("http://dt", "k", transport=transport)
+    path = tmp_path / fixfile.FILE
+    path.write_text("")  # vulnflow.sh creates it empty
+    inode = path.stat().st_ino
+
+    def ranker():
+        return Ranker(inv.rules, {"GHSA-KEV": {}}, VectorCache(dt, tmp_path / "cvss-vectors.json"))
+
+    at = datetime(2026, 12, 2, 10, 30, tzinfo=UTC)
+    written, errors = fixfile.update(inv, dt, tmp_path, None, ranker(), None, at)
+    assert (written, errors) == (True, [])
+    assert path.stat().st_ino == inode  # in place: the bind mounts pin the inode
+    doc = json.loads(path.read_text())
+    assert doc["at"] == "2026-12-02T10:30:00+00:00" and doc["format"] == 1
+    assert doc["tracker_age_days"] is None and doc["errors"] == []
+    images = {f["fix"]: f for f in doc["fixes"]}
+    assert set(images) == {
+        "container:web@1: update or rebuild the image",
+        "container:api@1: update or rebuild the image",
+        "container:db@1: update or rebuild the image",
+    }
+    assert images["container:db@1: update or rebuild the image"] == {
+        "kind": "image",
+        "fix": "container:db@1: update or rebuild the image",
+        "changes": ["undici 6.0.0 -> 6.21.2"],
+        "tier": 3,  # an image without asset context: P3, the long tail
+        "kev": False,
+        "needs_action": False,
+        "vulnerabilities": ["GHSA-fix"],
+        "teams": {"sysadm": {"findings": 1, "projects": ["container:db@1"]}},
+    }
+    assert doc["without_fix"] == [
+        {
+            "vuln_id": "GHSA-kev",
+            "component": "lodash",
+            "version": "4.0.0",
+            "tier": 1,
+            "kev": True,
+            "why": "no fixed version recorded",
+            "teams": {"dev": ["container:web@1"]},
+        }
+    ]
+    assert doc["waiting"] == {"no fixed version recorded": {"dev": 1}}
+    assert sorted(reads) == ["GHSA-fix", "GHSA-kev"]
+    # the next round: records from the cache on disk, the one without a fix only after a day
+    fixfile.update(inv, dt, tmp_path, None, ranker(), None, at)
+    assert sorted(reads) == ["GHSA-fix", "GHSA-kev"]
+
+
+def test_fixes_file_not_touched_when_findings_are_incomplete(inv, tmp_path):
+    from vulnflow import fixfile
+    from vulnflow.ranking import Ranker
+
+    path = tmp_path / fixfile.FILE
+    path.write_text('{"format": 1}\n')
+    dt = DependencyTrack("http://dt", "k", transport=FakeTransport({}))  # every request 404
+    written, errors = fixfile.update(inv, dt, tmp_path, None, Ranker(inv.rules, {}), None)
+    assert not written and errors[0].startswith("findings incomplete, not updated")
+    assert path.read_text() == '{"format": 1}\n'
+
+
+def test_fixes_file_write_in_place_and_read(tmp_path):
+    from vulnflow import fixfile
+
+    path = tmp_path / "fixes.json"
+    assert fixfile.read(path)[1].startswith("cannot read")
+    path.write_text("")
+    assert fixfile.read(path) == (None, "no dt2dojo round has written the fixes yet")
+    fixfile.write(path, {"format": 1, "fixes": ["x" * 100]})
+    inode = path.stat().st_ino
+    fixfile.write(path, {"format": 1, "fixes": []})  # shorter: the rest is cut off
+    assert path.stat().st_ino == inode
+    assert fixfile.read(path) == ({"format": 1, "fixes": []}, "")
+    path.write_text('{"format": 1, "fix')  # caught mid-write
+    slept: list[float] = []
+    assert fixfile.read(path, slept.append) == (
+        None,
+        "the fixes file is being written; reload in a moment",
+    )
+    assert len(slept) == fixfile.READ_TRIES - 1
+    path.write_text('{"format": 2}')
+    assert "unknown format" in fixfile.read(path)[1]
+
+
+def test_record_cache_rechecks_a_missing_fix_after_a_day(tmp_path):
+    from vulnflow.ranking import NO_FIX_TTL, VECTOR_TTL, VectorCache
+
+    rec = {"affectedComponents": [
+        {"identityType": "PURL", "identity": "pkg:npm/undici", "versionEndExcluding": "6.21.2"},
+        {"identityType": "PURL", "identity": "pkg:npm/other", "versionEndExcluding": "9"}],
+        "patchedVersions": "7.0.1"}  # fmt: skip
+    served = [{"affectedComponents": []}, rec]
+    t = FakeTransport({"GET /api/v1/vulnerability/source/GITHUB/vuln/GHSA-1": lambda *a: Response(
+        200, json.dumps(served.pop(0) if len(served) > 1 else served[0]).encode(), {})})  # fmt: skip
+    clock = [1_800_000_000.0]
+    cache = VectorCache(
+        DependencyTrack("http://dt", "k", transport=t), tmp_path / "v.json", lambda: clock[0]
+    )
+    purl = "pkg:npm/undici@6.0.0"
+    assert cache.fixed_versions("GITHUB", "GHSA-1", purl) == []
+    clock[0] += NO_FIX_TTL / 2
+    assert cache.fixed_versions("GITHUB", "GHSA-1", purl) == []
+    assert len(t.calls) == 1  # no fix, but younger than a day
+    clock[0] += NO_FIX_TTL
+    assert cache.fixed_versions("GITHUB", "GHSA-1", purl) == ["6.21.2", "7.0.1"]
+    clock[0] += VECTOR_TTL / 2
+    assert cache.fixed_versions("GITHUB", "GHSA-1", purl) == ["6.21.2", "7.0.1"]
+    assert len(t.calls) == 2
+    # an entry from before #216 has no patchedVersions: read once more
+    cache.data["GITHUB/GHSA-1"].pop("p")
+    cache.fixed_versions("GITHUB", "GHSA-1", purl)
+    assert len(t.calls) == 3
+
+
+def test_fixed_from_ranges_agrees_with_the_record():
+    from vulnflow.gomap import compact_ranges
+    from vulnflow.patches import dt_fixed_versions, fixed_from_ranges
+
+    rec = {"affectedComponents": [
+        {"identityType": "PURL", "identity": "pkg:golang/x/net", "versionEndExcluding": "0.36.0"},
+        {"identityType": "PURL", "identity": "pkg:golang/x/net", "versionEndIncluding": "0.1.0"},
+        {"identityType": "CPE", "identity": "cpe:2.3:a:x:net", "versionEndExcluding": "9"},
+        {"identityType": "PURL", "identity": "pkg:golang/x/net", "versionEndExcluding": "0.38.0"}],
+        "patchedVersions": "0.40.0, 0.36.0"}  # fmt: skip
+    patched = "0.40.0, 0.36.0"
+    for purl in ("pkg:golang/x/net@v0.30.0", "pkg:golang/other@1", ""):
+        want = dt_fixed_versions(rec, purl)
+        assert fixed_from_ranges(compact_ranges(rec), patched, purl) == want

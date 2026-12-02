@@ -201,6 +201,17 @@ The list is cached for ten minutes ("reload" fetches it again, at most once a mi
 a finding decided elsewhere can show for a while. finding-watch's chat lines link to the
 view, filtered to the vulnerability, when `VULNFLOW_WEB_URL` is set.
 
+### Fixes on the start page
+
+`https://<VULNFLOW_TS_HOST>/fixes` shows [what to fix first](#what-to-fix-first) for your
+teams: the fixes that close a P1/P2 or KEV finding, the P1/P2 or KEV findings no fix
+closes, the lower-priority fixes (up to 50; `python3 -m vulnflow fixes` lists all) and how
+many findings wait for somebody else. A fix shared with another team shows only your
+team's places and findings. The list is what the last `dt2dojo` round wrote to
+`data/fixes.json` ("as of …"), so it is at most 30 minutes old; older than two hours, the
+page asks whether `dt2dojo` is running. Clients' findings that are neither KEV nor P1 are
+left out, as in the reports. `dt2dojo --no-fixes-file` skips writing it.
+
 ## Tab completion
 
 `./vulnflow.sh completion` prints a completion script for bash and zsh (zsh through its

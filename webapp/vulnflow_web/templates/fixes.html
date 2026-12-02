@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}vulnflow: fixes{% endblock %}
+{% block content %}
+<nav><a href="/">Services</a> · <a href="/triage">Open findings</a></nav>
+<h2>Fixes</h2>
+{% if not available %}
+<p>Not available: the start page has no fixes file (VULNFLOW_FIXES_FILE; <code>./vulnflow.sh glue-up</code> mounts <code>data/fixes.json</code>).</p>
+{% elif problem %}
+<p class="err">{{ problem }}</p>
+{% else %}
+<form class="filters" method="get" action="/fixes">
+  <select name="team" aria-label="team"><option value="">all my teams</option>{% for t in teams %}<option{% if t == team %} selected{% endif %}>{{ t }}</option>{% endfor %}</select>
+  <button type="submit">Show</button>
+</form>
+<p>As of {{ v.at }}{% if v.age_hours is not none %} ({{ "%.1f"|format(v.age_hours) }} h ago){% endif %}, from the last dt2dojo round{% if v.tracker_age_days is not none %}; Debian tracker {{ "%.1f"|format(v.tracker_age_days) }} days old{% endif %}.</p>
+{% if v.stale %}<p class="err">Older than {{ stale_hours|int }} hours: is dt2dojo running?</p>{% endif %}
+{% for e in v.errors %}<p class="err">{{ e }}</p>{% endfor %}
+
+<h3>Needs action ({{ v.urgent|length }})</h3>
+<p class="url">Fixes that close a P1/P2 or KEV finding.</p>
+{% macro fixlist(items) %}
+<ul class="findings">
+{% for f in items %}
+<li><div class="card">
+  <span>{% if f.tier %}<span class="badge p{{ f.tier }}">P{{ f.tier }}</span>{% endif %}{% if f.kev %}<span class="badge kev">KEV</span>{% endif %}<span class="badge">{{ f.kind }}</span><span class="badge">{{ f.findings }} finding(s)</span></span>
+  <strong>{{ f.fix }}</strong>
+  {% for c in f.changes %}<span>{{ c }}</span>{% endfor %}
+  <span class="url">{{ f.teams|join(", ") }} · {{ f.projects[:6]|join(", ") }}{% if f.projects|length > 6 %} and {{ f.projects|length - 6 }} more{% endif %}</span>
+  <span class="url">{{ f.vulnerabilities[:5]|join(", ") }}{% if f.vulnerabilities|length > 5 %} and {{ f.vulnerabilities|length - 5 }} more{% endif %}</span>
+</div></li>
+{% else %}
+<li>None.</li>
+{% endfor %}
+</ul>
+{% endmacro %}
+{{ fixlist(v.urgent) }}
+
+{% if v.without_fix %}
+<h3>P1/P2 or KEV without a fix ({{ v.without_fix|length }})</h3>
+<p class="url">A mitigation, or an accepted risk on the finding.</p>
+<ul class="findings">
+{% for w in v.without_fix %}
+<li><div class="card">
+  <span>{% if w.tier %}<span class="badge p{{ w.tier }}">P{{ w.tier }}</span>{% endif %}{% if w.kev %}<span class="badge kev">KEV</span>{% endif %}</span>
+  <strong>{{ w.vuln_id }}</strong>
+  <span>{{ w.component }} {{ w.version }}{% if w.why %} · {{ w.why }}{% endif %}</span>
+  <span class="url">{{ w.projects[:6]|join(", ") }}{% if w.projects|length > 6 %} and {{ w.projects|length - 6 }} more{% endif %}</span>
+</div></li>
+{% endfor %}
+</ul>
+{% endif %}
+
+<h3>Lower priority ({{ v.rest|length + v.rest_more }})</h3>
+{{ fixlist(v.rest) }}
+{% if v.rest_more %}<p>… and {{ v.rest_more }} more: <code>python3 -m vulnflow fixes</code> lists all.</p>{% endif %}
+
+{% if v.waiting %}
+<h3>Nothing to do yet</h3>
+<ul>{% for name, n in v.waiting %}<li>{{ n }}: {{ name }}</li>{% endfor %}</ul>
+{% endif %}
+{% endif %}
+{% endblock %}

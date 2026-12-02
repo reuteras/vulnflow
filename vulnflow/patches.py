@@ -133,6 +133,23 @@ def dt_fixed_versions(rec: dict[str, Any], purl: str) -> list[str]:
     return out
 
 
+def fixed_from_ranges(ranges: list[list[str]], patched: str, purl: str) -> list[str]:
+    """dt_fixed_versions from a record as ranking.VectorCache keeps it: its PURL ranges
+    (gomap.compact_ranges: base, start incl./excl., end incl./excl.) and patchedVersions."""
+    out: list[str] = []
+    base = purl_base(purl) if purl else ""
+    for r in ranges:
+        if len(r) != 5 or (base and r[0] != base):
+            continue
+        fixed = str(r[4]).strip()
+        if fixed and fixed not in out:
+            out.append(fixed)
+    for x in patched.split(","):
+        if x.strip() and x.strip() not in out:
+            out.append(x.strip())
+    return out
+
+
 def patched_findings(
     inv: Inventory, dt: DependencyTrack, team: str | None = None, osv: OSV | None = None
 ) -> tuple[list[PatchedFinding], int, int, int, int, list[str]]:

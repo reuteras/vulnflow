@@ -1608,6 +1608,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="skip `prune` at the start of each round (it runs when DT_MAINTENANCE_API_KEY is set)",
     )
     d.add_argument(
+        "--no-fixes-file",
+        action="store_true",
+        help="skip writing data/fixes.json for the start page's fixes view (#216)",
+    )
+    d.add_argument(
         "--no-kev-watch",
         action="store_true",
         help="skip `kev-watch` at the end of each round (new KEV entries to chat)",
@@ -2246,6 +2251,9 @@ def main(argv: list[str] | None = None) -> int:
             ranker = _ranker(inv, dt, data_dir, machines)
             if not a.no_finding_watch:
                 ranker.record = []
+            from .debian import DebianTracker
+
+            tracker = DebianTracker(data_dir)  # one per round: debian-auto and the fixes file
             rep = dt_to_dojo(
                 inv,
                 dt,
@@ -2256,7 +2264,18 @@ def main(argv: list[str] | None = None) -> int:
                 ranker=ranker,
                 data_dir=data_dir,
                 go_reach=env_flag("VULNFLOW_GO_REACH"),
+                tracker=tracker,
             )
+            if not a.dry_run and not a.no_fixes_file:
+                from .fixfile import FILE, update
+
+                try:
+                    written, fix_errors = update(inv, dt, data_dir, machines, ranker, tracker)
+                    if written:
+                        rep.done.append(f"fixes: {FILE} written for the start page")
+                except Exception as err:  # the round's other work is done
+                    fix_errors = [f"{type(err).__name__}: {err}"]
+                rep.errors += [f"fixes file: {msg}" for msg in fix_errors]
             if ranker.vectors is not None:
                 ranker.vectors.save()
             rep.print()

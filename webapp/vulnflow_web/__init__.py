@@ -22,6 +22,7 @@ Settings (environment, from the compose file; never the whole .env):
   VULNFLOW_INVENTORY         inventory.toml (mounted read-only)
   VULNFLOW_CONFIG_HISTORY    earlier versions and the audit log (store.py)
   VULNFLOW_TRIAGE_QUEUE      decisions from /triage, applied by dt2dojo (triage_view.py)
+  VULNFLOW_FIXES_FILE        the fixes every dt2dojo round writes, read-only (fixes_view.py)
 Without the OIDC settings the page shows only the service links, as before.
 """
 
@@ -41,6 +42,7 @@ from flask import Flask, abort, redirect, render_template, request, session, url
 
 from vulnflow_web import (
     checks,
+    fixes_view,
     forms_access,
     forms_chat,
     forms_machines,
@@ -211,6 +213,8 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
     dt = checks.client(env)  # read-only DT key for the dry runs (phase 3), or None
     queue_env = env.get("VULNFLOW_TRIAGE_QUEUE", "")
     queue = Path(queue_env) if queue_env else None  # decisions from /triage (#198)
+    fixes_env = env.get("VULNFLOW_FIXES_FILE", "")
+    fixes_file = Path(fixes_env) if fixes_env else None  # written by dt2dojo (#216)
     findings = (
         triage_view.FindingsCache(triage_view.loader(dt, inventory, machines))
         if dt is not None
@@ -284,6 +288,16 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
                     "name": "Triage",
                     "url": "/triage",
                     "description": "Open findings, most urgent first; decide from a phone",
+                    "login": "",
+                },
+            )
+        if sso and fixes_file is not None:
+            cards.insert(
+                1 if findings is not None else 0,
+                {
+                    "name": "Fixes",
+                    "url": "/fixes",
+                    "description": "What to update, and how many findings each change closes",
                     "login": "",
                 },
             )
@@ -692,6 +706,27 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
             "requests.html",
             statuses=list(reversed(statuses))[:100],
             new=new if new.isdigit() else "",
+        )
+
+    @app.get("/fixes")
+    def fixes() -> Any:
+        from vulnflow.fixfile import read
+
+        u = need_role()
+        if fixes_file is None:
+            return render_template("fixes.html", available=False)
+        visible, _ = roles(u)
+        team = request.args.get("team", "")
+        team = team if team in visible else ""
+        doc, problem = read(fixes_file)
+        return render_template(
+            "fixes.html",
+            available=True,
+            problem=problem,
+            v=fixes_view.build(doc, visible, team) if doc is not None else None,
+            teams=sorted(visible),
+            team=team,
+            stale_hours=fixes_view.STALE_HOURS,
         )
 
     @app.post("/logout")

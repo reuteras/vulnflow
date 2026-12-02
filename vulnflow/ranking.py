@@ -55,6 +55,8 @@ from .priority import Verdict, assess
 
 VECTOR_FILE = "cvss-vectors.json"
 VECTOR_TTL = 30 * 86400
+# a record without a fix for the package is read again after a day: fixes arrive later
+NO_FIX_TTL = 86400.0
 # a stand-in score when a finding has no CVSS v3 score (only HIGH and up can change a tier)
 SEVERITY_SCORES = {"CRITICAL": 9.0, "HIGH": 7.5}
 
@@ -124,14 +126,16 @@ class VectorCache:
         except (OSError, ValueError):
             self.data = {}
 
-    def _entry(self, source: str, vuln_id: str, need: str) -> dict[str, Any] | None:
+    def _entry(
+        self, source: str, vuln_id: str, need: str, ttl: float = VECTOR_TTL
+    ) -> dict[str, Any] | None:
         """The cached entry, read from DT when missing, older than VECTOR_TTL or without
         `need` (entries written before ranges were kept have none); the stale one, or None,
         when DT can't be asked."""
         key = f"{source}/{vuln_id}"
         hit = self.data.get(key)
         hit = hit if isinstance(hit, dict) else None
-        if hit is not None and need in hit and self.now() - float(hit.get("at", 0)) < VECTOR_TTL:
+        if hit is not None and need in hit and self.now() - float(hit.get("at", 0)) < ttl:
             return hit
         if self.dt is None or not source or not vuln_id:
             return hit
@@ -144,6 +148,7 @@ class VectorCache:
         entry = {
             "v": str((rec or {}).get("cvssV3Vector") or ""),
             "r": compact_ranges(rec) if rec is not None else None,
+            "p": str((rec or {}).get("patchedVersions") or ""),
             "at": self.now(),
         }
         self.data[key] = entry
@@ -159,6 +164,20 @@ class VectorCache:
         entry = self._entry(source, vuln_id, "r")
         r = entry.get("r") if entry else None
         return r if isinstance(r, list) else None
+
+    def fixed_versions(self, source: str, vuln_id: str, purl: str) -> list[str]:
+        """The record's fixed versions for this package (patches.dt_fixed_versions), from
+        the cache: refreshed after VECTOR_TTL, or after NO_FIX_TTL while it has none."""
+        from .patches import fixed_from_ranges
+
+        def fixed(entry: dict[str, Any] | None) -> list[str]:
+            r = entry.get("r") if entry else None
+            return fixed_from_ranges(
+                r if isinstance(r, list) else [], str((entry or {}).get("p", "")), purl
+            )
+
+        out = fixed(self._entry(source, vuln_id, "p"))
+        return out or fixed(self._entry(source, vuln_id, "p", NO_FIX_TTL))
 
     def save(self) -> None:
         if not self._dirty:
