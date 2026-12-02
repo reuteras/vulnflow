@@ -117,6 +117,7 @@ SBOM into Dependency-Track (an SBOM without the vulnerable component closes its 
 identity; a missing, bad or foreign signature means no upload and an error. See
 [SBOMs](sboms.md#verifying-the-signature-cosign).
 | the feeds in `[news.feeds.*]` (`machines.toml`) | `newsletter` (daily, weekly, `alert`) | nothing about you: each feed is downloaded whole and filtered on the server, never searched per keyword or CVE | remove or `enabled = false` the feed, or point `url` at an internal mirror |
+| `vuln.go.dev` | the agent on hosts with `govulncheck` in `machines.toml`: the whole Go vulnerability database (`vulndb.zip`, at most once a day, [Go reachability](reachability.md)) | nothing about your stack: one file download from the host; govulncheck itself runs offline against it | remove `govulncheck` from the host |
 | `api.first.org` | receiver enrichment: EPSS score | the CVE ids it alerts on | `VULNFLOW_ENRICH_EPSS=0` |
 | `vulnerability.circl.lu` (`CIRCL_URL`) | receiver enrichment: sightings | the CVE ids it alerts on | `VULNFLOW_ENRICH_CIRCL=0`, or your own instance |
 | your chat server | receiver alerts, `kev-watch` and `finding-watch` (`VULNFLOW_CHAT_WEBHOOK`, `VULNFLOW_SOC_WEBHOOK`, `VULNFLOW_KEV_WEBHOOK_*`) | the message text: CVE, tier, team, links; findings also name the project (host, image), component and version | leave them empty, or use the local Mattermost |

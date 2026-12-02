@@ -76,6 +76,11 @@
             ],
             "description": "Owner of the container projects (default dev)."
           },
+          "govulncheck": {
+            "type": "string",
+            "pattern": "^/",
+            "description": "Absolute path of govulncheck on the host: the agent checks which Go vulnerabilities its binaries can reach (docs/reachability.md). Off when unset."
+          },
           "hosts": {
             "type": "array",
             "items": {
@@ -156,6 +161,11 @@
               "workplace"
             ],
             "description": "Owner of the container projects (default dev)."
+          },
+          "govulncheck": {
+            "type": "string",
+            "pattern": "^/",
+            "description": "Absolute path of govulncheck on the host: the agent checks which Go vulnerabilities its binaries can reach (docs/reachability.md). Off when unset."
           },
           "exposure": {
             "type": "string",

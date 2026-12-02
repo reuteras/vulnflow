@@ -1746,6 +1746,13 @@ def build_parser() -> argparse.ArgumentParser:
         "affected; runs in every dt2dojo round; dry run unless --apply",
     )
     bb.add_argument("--apply", action="store_true", help="write (DT_MAINTENANCE_API_KEY)")
+    gr = sub.add_parser(
+        "go-reach",
+        help="Go findings govulncheck says the binary can't reach (the agent's "
+        "vulnflow:govulncheck:* properties) -> not affected, and back when reachable again; "
+        "in every dt2dojo round with VULNFLOW_GO_REACH=1; dry run unless --apply",
+    )
+    gr.add_argument("--apply", action="store_true", help="write (DT_MAINTENANCE_API_KEY)")
 
     du = sub.add_parser(
         "duplicates",
@@ -2106,6 +2113,7 @@ def main(argv: list[str] | None = None) -> int:
                 machines=machines,
                 ranker=ranker,
                 data_dir=data_dir,
+                go_reach=env_flag("VULNFLOW_GO_REACH"),
             )
             if ranker.vectors is not None:
                 ranker.vectors.save()
@@ -2446,6 +2454,30 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1 if br.errors else 0
+
+    if a.cmd == "go-reach":
+        from .goreach import reach
+
+        maint = _maintenance_dt()
+        if maint is None:
+            print(
+                "  error DT_MAINTENANCE_API_KEY not set; ./vulnflow.sh dt-bootstrap creates team "
+                "vulnflow-maintenance and its key",
+                file=sys.stderr,
+            )
+            return 2
+        gr = reach(inv, maint, apply=a.apply, ledger=data_dir / "ignored.jsonl")
+        for line in [*gr.written, *gr.reopened]:
+            print(f"  {'write' if a.apply else 'would'}  {line}")
+        for e in gr.errors:
+            print(f"  error {e}", file=sys.stderr)
+        print(
+            f"  {len(gr.written)} closed, {len(gr.reopened)} reopened"
+            f"{'' if a.apply else ' (to write)'}, {gr.already} already done, {gr.kept} triaged "
+            "by somebody else" + ("" if a.apply else "; dry run, add --apply"),
+            file=sys.stderr,
+        )
+        return 1 if gr.errors else 0
 
     if a.cmd == "triage-rules":
         from .rules import apply_rules

@@ -25,6 +25,9 @@
 #                    rootless podman); Linux only
 #   language_paths   directories under $HOME for the languages scan (default: uv tools,
 #                    pipx venvs, ~/.cargo/bin, plus `npm root -g`)
+#   govulncheck      absolute path of a pinned govulncheck on the host: the agent checks
+#                    which Go vulnerabilities its binaries can reach and `go-reach` closes
+#                    the rest (docs/reachability.md); off when unset
 [groups.servers]
 team  = "sysadm"
 kind  = "linux"

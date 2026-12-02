@@ -21,6 +21,7 @@ Three-layer vulnerability tracking, all self-hosted:
 | [Teams, tiers and where things live](docs/concepts.md) | How teams map onto the three tools, priority tiers P1-P4, where status and comments are kept |
 | [Exposure and criticality](docs/exposure.md) | Proposal: ranking by exposure (network and untrusted input), criticality and patchability, for large organisations |
 | [Security](docs/security.md) | OPSEC notes, licences, every external server contacted |
+| [Go reachability](docs/reachability.md) | Design: govulncheck on hosts closes Go findings the binary can't reach (opt-in) |
 | [Development](docs/development.md) | Tests and checks, what is verified against upstream and what is assumed |
 
 ## How it fits together

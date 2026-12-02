@@ -183,6 +183,7 @@ def dt_to_dojo(
     machines: Machines | None = None,
     ranker: Ranker | None = None,
     data_dir: Path | None = None,
+    go_reach: bool = False,
 ) -> Report:
     """Copy findings per DT project into DefectDojo, routed to the owning team's product type.
 
@@ -191,7 +192,8 @@ def dt_to_dojo(
     With a `maintenance` client (DT_MAINTENANCE_API_KEY) each round starts with `prune`:
     decisions carried to new versions, stale versions deactivated and closed in DefectDojo,
     then the Debian tracker's verdicts on new package versions (`debauto.auto_triage`, with
-    `data_dir`) and the fixes Homebrew backported (`brewfix.backports`), then machines.toml's
+    `data_dir`) and the fixes Homebrew backported (`brewfix.backports`), with `go_reach`
+    the Go findings govulncheck says aren't reachable (`goreach.reach`), then machines.toml's
     [triage.*] rules (`apply_rules`, ledger in `data_dir`), then the decisions queued on
     the start page (`triagequeue.apply_requests`, `data_dir`/triage-requests.jsonl), then
     `suppress_duplicates`: one finding per alias group stays open, decisions are copied to
@@ -237,6 +239,18 @@ def dt_to_dojo(
         deb_writes = [*deb_writes, *bf.written]
         rep.done += [f"{tag}homebrew: {line}" for line in bf.written]
         rep.errors += [f"homebrew: {e}" for e in bf.errors]
+        if go_reach:  # Go findings the binary can't reach (#211): the agent's govulncheck
+            from .goreach import reach
+
+            gr = reach(
+                inv,
+                maintenance,
+                apply=not dry_run,
+                ledger=data_dir / "ignored.jsonl" if data_dir is not None else None,
+            )
+            deb_writes = [*deb_writes, *gr.written, *gr.reopened]
+            rep.done += [f"{tag}go-reach: {line}" for line in [*gr.written, *gr.reopened]]
+            rep.errors += [f"go-reach: {e}" for e in gr.errors]
         rule_writes: list[str] = []
         if machines is not None and machines.triage_rules:
             from .rules import apply_rules
