@@ -10877,3 +10877,311 @@ def test_go_reach_closes_unreachable_and_reopens_when_reachable(inv, tmp_path):
     assert not b["isSuppressed"]
     assert fake.analyses[("p1", uid(text), "v-GO-2020-0015")]["isSuppressed"]  # untouched
     assert reach(inv, dt, apply=True, ledger=ledger, today=today).reopened == []  # done once
+
+
+# ---- VEX (#212) ------------------------------------------------------------------------------
+
+
+def _vex_portfolio():
+    """One image project with three decided findings (one by vulnflow's own ledger comment,
+    one accepted risk, one false positive), one open, one in another project."""
+
+    def f(comp, version, purl, vid, source="GITHUB", aliases=()):
+        return {
+            "component": {"uuid": f"c-{comp}", "name": comp, "version": version, "purl": purl},
+            "vulnerability": {"uuid": f"v-{vid}", "vulnId": vid, "source": source,
+                              "aliases": [{"cveId": a} for a in aliases]},
+            "analysis": {},
+        }  # fmt: skip
+
+    text = "golang.org/x/text"
+    projects = [
+        {
+            "uuid": "p1",
+            "name": "container:app",
+            "version": "1.2",
+            "active": True,
+            "tags": [{"name": "team-dev"}],
+        },
+        {
+            "uuid": "p2",
+            "name": "container:app",
+            "version": "1.1",
+            "active": True,
+            "tags": [{"name": "team-dev"}],
+        },
+    ]
+    findings = {
+        "p1": [
+            f(
+                text,
+                "v0.3.0",
+                f"pkg:golang/{text}@v0.3.0",
+                "GHSA-69ch-w2m2-3vjp",
+                aliases=["CVE-2022-32149"],
+            ),
+            f(
+                text,
+                "v0.3.0",
+                f"pkg:golang/{text}@v0.3.0",
+                "GO-2020-0015",
+                "OSV",
+                aliases=["CVE-2020-14040"],
+            ),
+            f("zstd-safe", "7.2.4", "pkg:cargo/zstd-safe@7.2.4", "RUSTSEC-2026-0001", "OSV"),
+            f(
+                "stdlib",
+                "go1.24.4",
+                "pkg:golang/stdlib@go1.24.4",
+                "GO-2025-3956",
+                "OSV",
+                aliases=["CVE-2025-47906"],
+            ),
+            f(
+                "libxml2",
+                "2.9.14",
+                "pkg:deb/debian/libxml2@2.9.14?distro=debian-13",
+                "CVE-2026-1",
+                "NVD",
+            ),
+        ],
+        "p2": [],
+    }
+    fake = FakePortfolio(projects, findings)
+    dt = DependencyTrack("http://dt", "k", transport=fake)
+
+    def decide(comp, vid, state, comments, justification=None, response=None):
+        fake.analyses[("p1", f"c-{comp}", f"v-{vid}")] = {
+            "analysisState": state,
+            "analysisJustification": justification,
+            "analysisResponse": response,
+            "isSuppressed": state != "EXPLOITABLE",
+            "analysisComments": [{"comment": c} for c in comments],
+        }
+        for x in findings["p1"]:
+            if (x["component"]["uuid"], x["vulnerability"]["uuid"]) == (f"c-{comp}", f"v-{vid}"):
+                x["analysis"] = {"state": state, "isSuppressed": state != "EXPLOITABLE"}
+
+    decide(
+        text, "GO-2020-0015", "NOT_AFFECTED",
+        ["Analysis: NOT_SET → NOT_AFFECTED",
+         "govulncheck v1.10.0 db 2026-11-24: GO-2020-0015 no vulnerable package of golang.org/x/text "
+         "is in the binary; automatic, dt2dojo; reviewed 2026-12-02 via vulnflow"],
+        "CODE_NOT_PRESENT",
+    )  # fmt: skip
+    decide(
+        "zstd-safe", "RUSTSEC-2026-0001", "EXPLOITABLE",
+        ["accepted: no fixed uv release yet; review by 2027-02-01; reviewed 2026-12-02 via vulnflow"],
+        response="CAN_NOT_FIX",
+    )  # fmt: skip
+    decide("libxml2", "CVE-2026-1", "FALSE_POSITIVE", ["  not the  libxml2 we ship  "])
+    return fake, dt
+
+
+def test_vex_export_writes_our_decisions_with_their_reasons(inv):
+    import uuid
+
+    from vulnflow import vex
+
+    fake, dt = _vex_portfolio()
+    found = vex.find_projects(inv, dt, "container:app@1.2")
+    assert [(t, p.uuid) for t, p in found] == [("dev", "p1")]
+    assert [p.uuid for _, p in vex.find_projects(inv, dt, "container:app")] == ["p1", "p2"]
+    doc = vex.export_project(dt, found[0][1], "2026-12-02T12:00:00Z")
+    serial = uuid.uuid5(uuid.NAMESPACE_URL, "vulnflow:vex:p1:2026-12-02T12:00:00Z")
+    project = {"type": "application", "bom-ref": "project", "name": "container:app", "version": "1.2"}
+    reason = (
+        "govulncheck v1.10.0 db 2026-11-24: GO-2020-0015 no vulnerable package of golang.org/x/text "
+        "is in the binary; automatic, dt2dojo; reviewed 2026-12-02 via vulnflow"
+    )
+    assert doc == {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.6",
+        "serialNumber": f"urn:uuid:{serial}",
+        "version": 1,
+        "metadata": {
+            "timestamp": "2026-12-02T12:00:00Z",
+            "tools": {"components": [{"type": "application", "name": "vulnflow"}]},
+            "component": project,
+        },
+        "components": [
+            {"type": "library", "bom-ref": "dt:c-golang.org/x/text", "name": "golang.org/x/text",
+             "version": "v0.3.0", "purl": "pkg:golang/golang.org/x/text@v0.3.0"},
+            {"type": "library", "bom-ref": "dt:c-libxml2", "name": "libxml2", "version": "2.9.14",
+             "purl": "pkg:deb/debian/libxml2@2.9.14?distro=debian-13"},
+            {"type": "library", "bom-ref": "dt:c-zstd-safe", "name": "zstd-safe", "version": "7.2.4",
+             "purl": "pkg:cargo/zstd-safe@7.2.4"},
+        ],
+        "vulnerabilities": [
+            {"id": "CVE-2026-1", "source": {"name": "NVD"},
+             "analysis": {"state": "false_positive", "detail": "not the libxml2 we ship"},
+             "affects": [{"ref": "dt:c-libxml2"}]},
+            {"id": "GO-2020-0015", "source": {"name": "OSV"},
+             "analysis": {"state": "not_affected", "justification": "code_not_present",
+                          "detail": reason},
+             "affects": [{"ref": "dt:c-golang.org/x/text"}]},
+            {"id": "RUSTSEC-2026-0001", "source": {"name": "OSV"},
+             "analysis": {"state": "exploitable", "response": ["can_not_fix"],
+                          "detail": "accepted: no fixed uv release yet; review by 2027-02-01; reviewed "
+                                    "2026-12-02 via vulnflow"},
+             "affects": [{"ref": "dt:c-zstd-safe"}]},
+        ],
+    }  # fmt: skip
+    # read-only: the findings, then one analysis per decided finding; never a write
+    assert {m for m, _ in fake.calls} == {"GET"}
+    assert sum(1 for _, path in fake.calls if path == "api/v1/analysis") == 3
+    assert vex.export_file_name(found[0][1]) == "container_app_1.2.vex.cdx.json"
+
+
+def test_vex_export_command(tmp_path, monkeypatch, capsys):
+    from vulnflow.__main__ import main
+
+    _, dt = _vex_portfolio()
+    monkeypatch.setattr("vulnflow.__main__._dtrack", lambda required=False: dt)
+    env_file = tmp_path / ".env"
+    env_file.write_text("")
+    args = ["--env-file", str(env_file), "--inventory", str(INV), "--data-dir", str(tmp_path)]
+    assert main([*args, "vex", "export", "--project", "container:app"]) == 2  # two versions
+    assert "use --out DIR" in capsys.readouterr().err
+    assert main([*args, "vex", "export", "--project", "container:app@1.2"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["metadata"]["component"]["version"] == "1.2" and len(doc["vulnerabilities"]) == 3
+    assert main([*args, "vex", "export", "--team", "dev", "--out", str(tmp_path / "vex")]) == 0
+    assert sorted(p.name for p in (tmp_path / "vex").iterdir()) == [
+        "container_app_1.1.vex.cdx.json",
+        "container_app_1.2.vex.cdx.json",
+    ]
+
+
+def _openvex(statements):
+    return json.dumps(
+        {
+            "@context": "https://openvex.dev/ns/v0.2.0",
+            "@id": "govulncheck/vex:x",
+            "author": "Unknown Author",
+            "timestamp": "2026-12-02T10:59:26Z",
+            "version": 1,
+            "statements": statements,
+        }
+    ).encode()
+
+
+def test_vex_import_applies_only_not_affected_through_the_ledger(inv, tmp_path):
+    """#212: govulncheck's OpenVEX (golang.org%2Fx%2Ftext, v1.24.4 for go1.24.4) and a
+    vendor's CycloneDX VEX; `affected` is never imported, triaged findings are kept."""
+    from datetime import date
+
+    from vulnflow import vex
+
+    fake, dt = _vex_portfolio()
+    text = "pkg:golang/golang.org%2Fx%2Ftext@v0.3.0"
+    na, absent = "not_affected", "vulnerable_code_not_present"
+
+    def st(name, aliases, purl, status, justification=None, product="Unknown Product"):
+        s = {
+            "vulnerability": {
+                "@id": f"https://pkg.go.dev/vuln/{name}",
+                "name": name,
+                "aliases": aliases,
+            },
+            "products": [{"@id": product, "subcomponents": [{"@id": purl}]}],
+            "status": status,
+        }
+        return s | ({"justification": justification} if justification else {})  # fmt: skip
+
+    doc = vex.parse(
+        _openvex(
+            [
+                # matches the GHSA finding by its CVE alias; package linked, not reachable
+                st("GO-2022-1059", ["CVE-2022-32149", "GHSA-69ch-w2m2-3vjp"], text, "not_affected",
+                   "vulnerable_code_not_in_execute_path"),
+                # already decided by govulncheck through go-reach: nothing to do
+                st("GO-2020-0015", ["CVE-2020-14040"], text, na, absent),
+                # the standard library under govulncheck's version spelling
+                st("GO-2025-3956", ["CVE-2025-47906"], "pkg:golang/stdlib@v1.24.4", na, absent),
+                st("GO-2021-0113", ["CVE-2021-38561"], text, "affected"),  # never imported
+                # another version of the module: not this finding
+                st("GO-2022-1059", ["CVE-2022-32149"], "pkg:golang/golang.org/x/text@v0.3.8", na),
+            ]
+        )
+    )  # fmt: skip
+    assert doc.kind == "OpenVEX" and doc.statements[0].justification == "CODE_NOT_REACHABLE"
+    p1 = vex.find_projects(inv, dt, "container:app@1.2")[0][1]
+    ledger = tmp_path / "ignored.jsonl"
+    today = date(2026, 12, 2)
+
+    dry = vex.import_vex(dt, "dev", p1, doc, "app.openvex.json", ledger=ledger, today=today)
+    where = "dev/container:app@1.2"
+    assert dry.written == [  # grouped by state and justification
+        f"{where}: stdlib GO-2025-3956 <- NOT_AFFECTED (CODE_NOT_PRESENT)",
+        f"{where}: golang.org/x/text GHSA-69ch-w2m2-3vjp <- NOT_AFFECTED (CODE_NOT_REACHABLE)",
+    ]
+    assert dry.refused == ["CVE-2021-38561: affected (only not_affected is imported)"]
+    assert dry.unmatched == 2  # GO-2020-0015 is suppressed (not open), and the v0.3.8 one
+    assert not ledger.exists() and {m for m, _ in fake.calls} == {"GET"}
+
+    rep = vex.import_vex(dt, "dev", p1, doc, "app.openvex.json", apply=True, ledger=ledger, today=today)
+    assert rep.errors == [] and len(rep.written) == 2
+    a = fake.analyses[("p1", "c-golang.org/x/text", "v-GHSA-69ch-w2m2-3vjp")]
+    assert (a["analysisState"], a["analysisJustification"], a["isSuppressed"]) == (
+        "NOT_AFFECTED",
+        "CODE_NOT_REACHABLE",
+        True,
+    )
+    assert a["analysisComments"][0]["comment"] == (
+        "OpenVEX VEX app.openvex.json by Unknown Author (2026-12-02): not_affected; imported via "
+        "vulnflow; reviewed 2026-12-02"
+    )
+    assert len(ledger.read_text().splitlines()) == 2  # `unignore` can take them back
+
+
+def test_vex_import_cyclonedx_whole_project_and_kept_decisions(inv, tmp_path):
+    from datetime import date
+
+    from vulnflow import vex
+
+    fake, dt = _vex_portfolio()
+    # somebody triaged the stdlib finding by hand: a vendor's VEX doesn't override it
+    fake.analyses[("p1", "c-stdlib", "v-GO-2025-3956")] = {
+        "analysisState": "IN_TRIAGE", "isSuppressed": False, "analysisComments": []}  # fmt: skip
+    cdx = {
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.6",
+        "metadata": {"timestamp": "2026-11-30T00:00:00Z", "authors": [{"name": "Vendor"}],
+                     "component": {"bom-ref": "img", "name": "app"}},
+        "components": [{"bom-ref": "x", "purl": "pkg:golang/golang.org/x/text@v0.3.0"}],
+        "vulnerabilities": [
+            {"id": "CVE-2025-47906",
+             "analysis": {"state": "not_affected", "justification": "requires_environment",
+                          "detail": "the image never runs LookPath"},
+             "affects": [{"ref": "img"}]},  # the whole image
+            {"id": "CVE-2022-32149", "analysis": {"state": "false_positive"}, "affects": [{"ref": "x"}]},
+            {"id": "CVE-2026-1", "analysis": {"state": "exploitable"}, "affects": [{"ref": "img"}]},
+            {"id": "CVE-2026-9", "analysis": {"state": "not_affected"}, "affects": [{"ref": "nowhere"}]},
+        ],
+    }  # fmt: skip
+    doc = vex.parse(json.dumps(cdx).encode())
+    assert doc.kind == "CycloneDX" and doc.author == "Vendor"
+    p1 = vex.find_projects(inv, dt, "container:app@1.2")[0][1]
+    rep = vex.import_vex(
+        dt,
+        "dev",
+        p1,
+        doc,
+        "vendor.cdx.json",
+        apply=True,
+        ledger=tmp_path / "l.jsonl",
+        today=date(2026, 12, 2),
+    )
+    assert rep.errors == [] and rep.kept == 1  # the stdlib finding somebody triaged
+    assert rep.written == [
+        "dev/container:app@1.2: golang.org/x/text GHSA-69ch-w2m2-3vjp <- FALSE_POSITIVE"
+    ]
+    assert rep.refused == ["CVE-2026-1: exploitable (only not_affected is imported)"]
+    assert rep.unmatched == 1
+    assert fake.analyses[("p1", "c-stdlib", "v-GO-2025-3956")]["analysisState"] == "IN_TRIAGE"
+
+    with pytest.raises(vex.VexError):
+        vex.parse(b'{"spdxVersion": "SPDX-2.3"}')
+    with pytest.raises(vex.VexError):
+        vex.parse(b"not json")

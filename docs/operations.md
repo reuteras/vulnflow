@@ -516,6 +516,31 @@ python3 -m vulnflow unignore --from fp.json --apply   # only these rows
 as vulnflow left it: a decision somebody made since stays. One finding at a time is also fine
 in Dependency-Track's UI (Audit Vulnerabilities, the finding, Analysis).
 
+### Sharing decisions as VEX
+
+```bash
+python3 -m vulnflow vex export --project container:app@1.2 > app.vex.cdx.json
+python3 -m vulnflow vex export --team dev --out vex/          # one file per project
+python3 -m vulnflow vex import vendor.vex.json --project container:app@1.2          # dry run
+python3 -m vulnflow vex import vendor.vex.json --project container:app@1.2 --apply
+```
+
+`vex export` writes a project's decisions as CycloneDX VEX: every finding somebody decided
+on, with its state, justification, response and, as `detail`, the latest comment (the
+reason, who decided, the review date). It needs only the read-only `DT_API_KEY`.
+Dependency-Track's own VEX export leaves the comments out.
+
+`vex import` reads a VEX document somebody gave you (a vendor's CycloneDX VEX, OpenVEX
+such as `govulncheck -format openvex`) from a file and applies only its `not_affected` and
+`false_positive` statements to the project's open findings, like `ignore`: the same ledger
+(`unignore` takes them back), the file and its author in the comment, and findings
+somebody already triaged are left alone. Statements that something *is* affected are
+listed and never imported. A statement matches by vulnerability id or alias and by
+package URL (any version when the statement gives none); one about the document's own
+product, with no package, covers the whole project. Nothing is fetched: download the
+file yourself. Don't use Dependency-Track's VEX upload for this: it overwrites any
+analysis, `affected` included, and keeps no ledger.
+
 ## Recommended routine
 
 | When | What |
