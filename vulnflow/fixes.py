@@ -19,6 +19,10 @@ What has no action is only counted: Debian `no-fix` (waiting for Debian), findin
 says are already fixed (`debian-auto` closes those), no fixed version recorded anywhere,
 and Debian findings the tracker couldn't classify.
 
+What needs action (#209) is a fix that closes a P1/P2 or KEV finding (`needs_action`), and
+a P1/P2 or KEV finding that has no fix (`urgent_without_fix`: a mitigation or an accepted
+risk). The rest is the long tail: listed by `vulnflow fixes`, counted in the reports.
+
 Fix versions come from Dependency-Track's record of the vulnerability (the ranges of its
 affected packages, `patches.dt_fixed_versions`; GitHub and OSV have them, NVD has none),
 and with `osv` from osv.dev by package URL like `patches --osv`, which sends package URLs
@@ -49,6 +53,9 @@ NOT_RECORDED = "no fixed version recorded"
 NOT_CLASSIFIED = "Debian package the tracker couldn't classify"
 PSEUDO = "Go module built from a commit (pseudo-version): every advisory matches, check its date"
 BUCKETS = (NO_FIX, ALREADY_FIXED, NOT_RECORDED, NOT_CLASSIFIED, PSEUDO)
+# waiting for somebody else to ship a fix (the reports' patch-speed table counts these)
+UPSTREAM = (NO_FIX, NOT_RECORDED, PSEUDO)
+ACTION_TIER = 2  # P1/P2 (and KEV) need action; P3/P4 are the long tail
 
 
 class Row(Protocol):
@@ -83,6 +90,7 @@ class Fix:
     rows: list[Any] = field(default_factory=list)
     changes: dict[str, str] = field(default_factory=dict)  # "component version" -> fix (images)
     kev: bool = False
+    key: str = ""  # kind|what it changes, without the fix version: stays while the fix waits
 
     @property
     def findings(self) -> int:
@@ -101,6 +109,10 @@ class Fix:
         """The most urgent tier among its findings; 0 when none is ranked."""
         tiers = [r.tier for r in self.rows if r.tier]
         return min(tiers) if tiers else 0
+
+    @property
+    def needs_action(self) -> bool:
+        return self.kev or 0 < self.tier <= ACTION_TIER
 
     def sort_key(self) -> tuple[bool, int, int, str]:
         return (not self.kev, self.tier or 9, -self.findings, self.title)
@@ -124,6 +136,7 @@ class Fixes:
     groups: list[Fix]
     buckets: dict[str, int]
     errors: list[str]
+    waiting: dict[str, list[Any]] = field(default_factory=dict)  # bucket -> its findings
 
     @property
     def total(self) -> int:
@@ -135,6 +148,30 @@ class Fixes:
             "waiting": dict(self.buckets),
             "errors": self.errors,
         }
+
+    def needs_action(self) -> list[Fix]:
+        """The fixes that close a P1/P2 or KEV finding, most urgent first."""
+        return [g for g in self.groups if g.needs_action]
+
+    def urgent_without_fix(self, is_kev: Callable[[Any], bool]) -> list[Any]:
+        """P1/P2 and KEV findings with no fix to apply (a mitigation or an accepted risk),
+        not counting those Debian says are fixed already (debian-auto closes them), and of
+        those waiting for Debian only the KEV ones: the rest have nothing to do until the
+        fix lands, and become a package fix then (#209, "Debian no-fix out of the
+        headline"; `urgent_waiting_for_debian` counts them)."""
+        return [
+            r
+            for name, rows in self.waiting.items()
+            if name != ALREADY_FIXED
+            for r in rows
+            if is_kev(r) or (name != NO_FIX and 0 < r.tier <= ACTION_TIER)
+        ]
+
+    def urgent_waiting_for_debian(self, is_kev: Callable[[Any], bool]) -> int:
+        """P1/P2 findings that wait for a Debian fix (not KEV: those are listed)."""
+        return sum(
+            1 for r in self.waiting.get(NO_FIX, []) if not is_kev(r) and 0 < r.tier <= ACTION_TIER
+        )
 
 
 def _where(r: Row) -> str:
@@ -222,38 +259,33 @@ def group_fixes(rows: Iterable[Row], lookup: FixLookup, is_kev: Callable[[Any], 
     per component version elsewhere; each change goes to the highest fixed version any of
     its findings needs."""
     groups: dict[tuple[str, ...], Fix] = {}
-    buckets = dict.fromkeys(BUCKETS, 0)
+    waiting: dict[str, list[Any]] = {name: [] for name in BUCKETS}
     for r in rows:
         debian = is_debian_package(r.purl)
         if debian:
             action, package, change = lookup.debian(r)
-            if action == "no-fix":
-                buckets[NO_FIX] += 1
-                continue
-            if action == "fixed":
-                buckets[ALREADY_FIXED] += 1
-                continue
             if action != "update":
-                buckets[NOT_CLASSIFIED] += 1
+                bucket = {"no-fix": NO_FIX, "fixed": ALREADY_FIXED}.get(action, NOT_CLASSIFIED)
+                waiting[bucket].append(r)
                 continue
         else:
             if is_go_pseudo_version(r.purl, r.version):
-                buckets[PSEUDO] += 1
+                waiting[PSEUDO].append(r)
                 continue
             change = lookup.other(r)
             if not change:
-                buckets[NOT_RECORDED] += 1
+                waiting[NOT_RECORDED].append(r)
                 continue
             package = f"{r.component} {r.version}"
         if _is_image(r):
-            g = groups.setdefault(
-                ("image", _where(r)), Fix("image", f"{_where(r)}: update or rebuild the image")
-            )
+            key = ("image", _where(r))
+            g = groups.setdefault(key, Fix("image", f"{_where(r)}: update or rebuild the image"))
             what = f"{r.component} {r.version}"
         else:
-            kind = "package" if debian else "dependency"
-            g = groups.setdefault((kind, package), Fix(kind, package))
+            key = ("package" if debian else "dependency", package)
+            g = groups.setdefault(key, Fix(key[0], package))
             what = package
+        g.key = "|".join(key)
         g.changes[what] = _higher(g.changes.get(what, ""), change, debian)
         g.rows.append(r)
         g.kev = g.kev or is_kev(r)
@@ -262,7 +294,8 @@ def group_fixes(rows: Iterable[Row], lookup: FixLookup, is_kev: Callable[[Any], 
             ((what, change),) = g.changes.items()
             g.title, g.changes = f"{what} -> {change}", {}
     ordered = sorted(groups.values(), key=Fix.sort_key)
-    return Fixes(ordered, {k: v for k, v in buckets.items() if v}, lookup.errors)
+    waiting = {k: v for k, v in waiting.items() if v}
+    return Fixes(ordered, {k: len(v) for k, v in waiting.items()}, lookup.errors, waiting)
 
 
 def text_lines(fx: Fixes, top: int = 0, paths: Callable[[Fix], list[str]] | None = None) -> list[str]:
@@ -273,7 +306,12 @@ def text_lines(fx: Fixes, top: int = 0, paths: Callable[[Fix], list[str]] | None
         f"{fx.total - listed} have nothing to do yet"
     ]
     shown = fx.groups[:top] if top else fx.groups
-    for g in shown:
+    urgent = sum(1 for g in fx.groups if g.needs_action)
+    for i, g in enumerate(shown):
+        if i == 0 and urgent:
+            out.append(f"Needs action ({urgent}: closes a P1/P2 or KEV finding):")
+        if i == urgent:
+            out.append("Lower priority (P3/P4):")
         tier = f"P{g.tier}" if g.tier else "  "
         kev = " KEV" if g.kev else ""
         out.append(f"{tier}{kev}  {g.findings:4} finding(s)  {g.kind:10} {g.title}")

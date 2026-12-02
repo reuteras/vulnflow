@@ -7742,6 +7742,7 @@ def test_report_command_saves_state_and_daily_is_quiet_without_news(tmp_path, mo
     assert oct(state_file.stat().st_mode & 0o777) == "0o600"
     state = json.loads(state_file.read_text())
     assert len(state["daily"]["findings"]) == 3 and "weekly" not in state
+    assert set(state["cadence"]) == {"since", "fixes", "kev_open", "kev_closed"}  # #209
 
     assert vf.main([*args, "daily", "--alerts", str(alerts), "--quiet"]) == 0
     assert capsys.readouterr().out == ""  # nothing new
@@ -7769,6 +7770,11 @@ def test_report_command_saves_state_and_daily_is_quiet_without_news(tmp_path, mo
     assert vf.main([*args, "weekly", "--alerts", str(tmp_path / "gone.jsonl")]) == 1
     out = capsys.readouterr().out
     assert "## OpenCVE alerts (ERROR)" in out and "baseline of 4 open findings" in out
+    # needs action comes first; the weekly adds the whole fixes list and patch speed (#209)
+    titles = [x for x in out.splitlines() if x.startswith("## ")]
+    found = titles.index("## Dependency-Track findings")
+    assert titles[found - 2 : found] == ["## Needs action", "## Fixes"]
+    assert "## Patch speed" in titles[found:]
 
 
 # ---- local chat (Mattermost) ---------------------------------------------------------------
@@ -8004,6 +8010,7 @@ def test_tui_marks_a_finding_false_positive_with_confirmation(inv, tmp_path):
             details=lambda r: tui.finding_details(r, None),
             write=writer,
         ),
+        max_tier=0,  # every tier: not about the default filter
         today=date(2026, 11, 25),
     )
     app.reload()
@@ -8085,6 +8092,7 @@ def test_tui_groups_findings_by_component_version(tmp_path):
             details=lambda r: [r.vuln_id],
             write=write,
         ),
+        max_tier=0,  # every tier: not about the default filter
         today=date(2026, 12, 1),
     )
     app.reload()
@@ -8163,6 +8171,7 @@ def test_tui_marks_from_the_details_view(inv, tmp_path):
                 lambda: Http("http://dt", transport=fake), ledger, lambda: date(2026, 12, 1)
             ),
         ),
+        max_tier=0,  # every tier: not about the default filter
         today=date(2026, 12, 1),
     )
     app.reload()
@@ -8206,6 +8215,7 @@ def test_tui_details_step_with_J_and_K(inv):
             details=details,
             write=None,
         ),
+        max_tier=0,  # every tier: not about the default filter
         today=date(2026, 11, 25),
     )
     app.reload()
@@ -10411,3 +10421,187 @@ def test_finding_watch_links_to_the_triage_view():
         " · [Triage](https://vf.example.ts.net/triage?q=GHSA-ab%2Fcd)"
     )
     assert ChatLinks().for_finding(r) == ""
+
+
+# ---- needs action and patch speed (#209) ------------------------------------------------------
+
+
+def _report_fixes(rows=None):
+    from vulnflow.fixes import FixLookup, group_fixes
+
+    t = FakeTransport({"GET /api/v1/vulnerability/source/": _patched_versions})
+    lookup = FixLookup(DependencyTrack("http://dt", "k", transport=t), _FakeTracker())
+    return group_fixes(_fix_rows() if rows is None else rows, lookup, lambda r: r.kev)
+
+
+def test_needs_action_section_lists_urgent_fixes_and_urgent_without_fix():
+    """#209: the report starts with the fixes that close a P1/P2 or KEV finding and the
+    P1/P2/KEV findings no fix closes; the long tail is one line each."""
+    from dataclasses import replace
+
+    from vulnflow import report as rp
+
+    rows = []
+    for r in _fix_rows():
+        if r.vuln_id == "DEBIAN-CVE-2026-2":
+            r = replace(r, tier=1)  # waits for Debian: counted, not listed
+        elif r.vuln_id == "DEBIAN-CVE-2026-4":
+            r = replace(r, tier=2)  # the tracker couldn't classify it: listed
+        elif r.vuln_id == "CVE-2026-9":
+            r = replace(r, kev=True)  # nothing recorded, but KEV
+        elif r.vuln_id == "DEBIAN-CVE-2026-3":
+            r = replace(r, tier=1)  # Debian says fixed: debian-auto closes it, not listed
+        rows.append(r)
+    fx = _report_fixes(rows)
+    assert [g.title for g in fx.needs_action()] == ["github.com/go-jose/go-jose/v4 v4.1.5 -> 4.1.6"]
+    unfixed = fx.urgent_without_fix(lambda r: r.kev)
+    assert sorted(r.vuln_id for r in unfixed) == ["CVE-2026-9", "DEBIAN-CVE-2026-4"]
+    assert fx.urgent_waiting_for_debian(lambda r: r.kev) == 1
+    kev_too = fx.urgent_without_fix(lambda r: r.kev or r.vuln_id == "DEBIAN-CVE-2026-2")
+    assert "DEBIAN-CVE-2026-2" in {r.vuln_id for r in kev_too}  # KEV: listed after all
+
+    s = rp.needs_action_section(fx, lambda r: r.kev, tracker_age=3.0)
+    text = s.text()
+    assert s.title == "Needs action" and not s.notable
+    assert text.startswith("**1** fix(es) close a P1/P2 or KEV finding; **2** P1/P2 or KEV")
+    assert "**P2** | KEV | 2 | `github.com/go-jose/go-jose/v4 v4.1.5 -> 4.1.6`" in text
+    assert "libxml2 (trixie)" not in text and "rebuild the image" not in text
+    lines = text.splitlines()
+    kev_row = next(i for i, x in enumerate(lines) if "`CVE-2026-9`" in x)
+    p1_row = next(i for i, x in enumerate(lines) if "`DEBIAN-CVE-2026-4`" in x)
+    assert kev_row < p1_row  # KEV first
+    assert "| KEV | `CVE-2026-9` | `thing` 1.0 | host:web1 | sysadm" in text
+    assert "5 finding(s) closed by 2 lower-priority fix(es) (`vulnflow fixes`)" in text
+    assert "1 Debian has no fix yet (1 P1/P2)" in text and "Debian tracker data is 3 days old." in text
+    assert "`DEBIAN-CVE-2026-2`" not in text
+
+    # `fixes` (CLI and TUI tab) heads the two parts
+    from vulnflow.fixes import text_lines
+
+    out = text_lines(fx)
+    assert out[1] == "Needs action (1: closes a P1/P2 or KEV finding):"
+    assert "Lower priority (P3/P4):" in out and out.index("Lower priority (P3/P4):") == 4
+
+
+def test_findings_section_counts_new_debian_no_fix_instead_of_listing():
+    from vulnflow import report as rp
+
+    def of(component, vuln, severity="HIGH"):
+        return rp.OpenFinding("sysadm", "host:web1", "", component, "1.0", vuln, severity)
+
+    current = {
+        f.key: f
+        for f in (of("libxml2", "CVE-2026-1"), of("sudo", "CVE-2026-2"), of("curl", "CVE-2026-3"))
+    }
+    quiet = {k for k, f in current.items() if f.component in ("libxml2", "curl")}
+    s = rp.findings_section({}, current, {"CVE-2026-3"}, weekly=False, quiet=quiet)
+    text = s.text()
+    assert (
+        "**2** new P1/P2, critical, high or KEV (and 1 that wait for a Debian fix, not listed)." in text
+    )
+    assert "`CVE-2026-2`" in text and "`CVE-2026-3`" in text  # KEV stays listed
+    assert "`CVE-2026-1`" not in text and s.notable
+    only_quiet = {k: f for k, f in current.items() if f.component == "libxml2"}
+    s = rp.findings_section({}, only_quiet, set(), weekly=False, quiet=quiet)
+    assert not s.notable  # a quiet daily isn't sent for it
+
+
+def test_patch_speed_ages_fixes_and_times_kev_findings():
+    from datetime import date, timedelta
+
+    from vulnflow import report as rp
+
+    fx = _report_fixes()
+    current = {
+        f.key: f
+        for f in (
+            rp.OpenFinding(
+                r.team, r.project, r.project_version, r.component, r.version, r.vuln_id, r.severity
+            )
+            for r in _fix_rows()
+        )
+    }
+    kev = {"GHSA-C"}
+    d1 = date(2026, 12, 1)
+    cad = rp.update_cadence(None, fx, current, kev, d1)
+    assert cad["since"] == "2026-12-01" and len(cad["fixes"]) == 3 and len(cad["kev_open"]) == 2
+    assert set(cad["fixes"]) == {
+        "dependency|github.com/go-jose/go-jose/v4 v4.1.5",
+        "image|container:app@1",
+        "package|libxml2 (trixie)",
+    }  # what it changes, not the fix version: a newer fix keeps the age
+
+    # a week later the KEV finding on web2 is gone (updated, or closed in triage)
+    d8 = d1 + timedelta(days=7)
+    gone = next(k for k in current if k.startswith("sysadm|host:web2|github.com/go-jose"))
+    later = {k: f for k, f in current.items() if k != gone}
+    cad = rp.update_cadence(json.loads(json.dumps(cad)), fx, later, kev, d8)
+    assert cad["since"] == "2026-12-01" and cad["fixes"]["image|container:app@1"] == "2026-12-01"
+    assert cad["kev_closed"] == [["sysadm", 7, "2026-12-08"]] and len(cad["kev_open"]) == 1
+
+    s = rp.cadence_section(cad, fx, later, d8)
+    assert s.title == "Patch speed" and "since 2026-12-01" in s.text()
+    table = next(b for b in s.blocks if isinstance(b, rp.Table))
+    assert table.rows == [
+        ["dev", "7 d", "0 of 1", "0", "-", "0", "0", "0"],
+        ["sysadm", "7 d", "0 of 2", "1 (oldest 7 d)", "1: median 7 d, max 7 d", "1", "1", "0"],
+    ]
+    # a lookup that failed keeps the fixes it didn't see (their ages don't restart)
+    partial = rp.Fixes(fx.groups[:1], {}, ["GITHUB/GHSA-a: 500"])
+    assert rp.update_cadence(cad, partial, later, kev, d8)["fixes"] == cad["fixes"]
+    assert set(rp.update_cadence(cad, rp.Fixes(fx.groups[:1], {}, []), later, kev, d8)["fixes"]) == {
+        fx.groups[0].key
+    }
+    # closed KEV findings older than the window drop out
+    cad = rp.update_cadence(cad, fx, later, kev, d8 + timedelta(days=rp.KEV_WINDOW_DAYS))
+    assert cad["kev_closed"] == []
+
+
+def test_priorities_defaults_to_what_needs_action(tmp_path, monkeypatch, capsys):
+    from vulnflow.__main__ import main
+
+    vuln = {"uuid": "V-1", "vulnId": "GHSA-x", "source": "GITHUB", "severity": "LOW"}
+    comp = {"uuid": "c1", "name": "undici", "version": "6.0.0", "purl": "pkg:npm/undici@6.0.0"}
+    project = {"uuid": "p1", "name": "container:app", "version": "1", "active": True,
+               "tags": [{"name": "team-dev"}]}  # fmt: skip
+    fake = FakePortfolio([project], {"p1": [{"component": comp, "vulnerability": vuln, "analysis": {}}]})
+    monkeypatch.setattr(
+        "vulnflow.__main__._dtrack",
+        lambda required=False: DependencyTrack("http://dt", "k", transport=fake),
+    )
+    env_file = tmp_path / ".env"
+    env_file.write_text("")
+    args = ["--env-file", str(env_file), "--inventory", str(INV), "--data-dir", str(tmp_path)]
+    assert main([*args, "priorities", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out) == []  # a low on an image: not P1/P2
+    assert main([*args, "priorities"]) == 0
+    assert "P3-P4 not shown: --all lists them" in capsys.readouterr().err
+    assert main([*args, "priorities", "--all", "--json"]) == 0
+    assert [r["vuln_id"] for r in json.loads(capsys.readouterr().out)] == ["GHSA-x"]
+
+
+def test_tui_opens_on_what_needs_action():
+    from vulnflow import tui
+
+    app = tui.App(
+        tui.Sources(
+            findings=lambda: (_fix_rows(), []),
+            alerts=lambda: [],
+            hosts=lambda w: [],
+            updates=lambda: [],
+            details=lambda r: [],
+            write=None,
+        )
+    )
+    app.reload()
+    assert app.max_tier == 2
+    shown = (
+        app.visible() if not app.showing_groups else [r for g in app.visible_groups() for r in g.rows]
+    )
+    assert [r.vuln_id for r in shown] == ["GHSA-c"]  # the P2 on web1; P3 and unranked wait
+    scr = FakeScreen([])
+    app.draw(scr)
+    assert "tier=<=P2 (p: more)" in scr.lines[1]
+    app.handle(scr, ord("p"))
+    app.handle(scr, ord("p"))
+    assert app.max_tier == 0
