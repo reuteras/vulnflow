@@ -150,6 +150,51 @@ def siblings(rows: list[FindingRow], r: FindingRow, teams: set[str]) -> list[Fin
     ]
 
 
+# project name prefixes (vulnflow/machines.py, devices.py) -> what the form calls them
+KINDS = {
+    "host": "hosts",
+    "container": "containers",
+    "code": "code projects",
+    "net": "network devices",
+}
+MAX_NAMES = 5  # places named in a checkbox's label; the rest are counted
+
+
+def kind_of(project: str) -> str:
+    """host, container, code, net, or "" for any other project name."""
+    prefix = project.partition(":")[0] if ":" in project else ""
+    return prefix if prefix in KINDS else ""
+
+
+@dataclass
+class OtherGroup:
+    """Other places with the same vulnerability on the same component version, of one kind:
+    one checkbox on the form."""
+
+    kind: str
+    rows: list[FindingRow]
+
+    @property
+    def label(self) -> str:
+        return f"Other {KINDS.get(self.kind, 'projects')}"
+
+    @property
+    def names(self) -> str:
+        places = sorted({r.where.partition(":")[2] if self.kind else r.where for r in self.rows})
+        more = len(places) - MAX_NAMES
+        return ", ".join(places[:MAX_NAMES]) + (f" and {more} more" if more > 0 else "")
+
+
+def other_groups(rows: list[FindingRow], r: FindingRow, teams: set[str]) -> list[OtherGroup]:
+    """`siblings` of `r` other than `r` itself, by kind of project, in KINDS' order."""
+    groups: dict[str, list[FindingRow]] = {}
+    for x in siblings(rows, r, teams):
+        if x.key != r.key:
+            groups.setdefault(kind_of(x.project), []).append(x)
+    order = [*KINDS, ""]
+    return [OtherGroup(k, groups[k]) for k in order if k in groups]
+
+
 def default_review(today: date) -> str:
     """Three months ahead, the form's suggestion (an accepted risk needs one)."""
     month = today.month + 3
