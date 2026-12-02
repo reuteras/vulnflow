@@ -13,16 +13,25 @@ import json
 from typing import Any
 
 from .config import (
+    _ACCESS_SOURCE_RE,
     _CPE_PAIR_RE,
     _CPE_PART_RE,
     _NAME_RE,
     _REPO_RE,
+    ACCESS_GLOBAL,
+    ACCESS_TEAM_ROLES,
+    CONTAINERS_AS,
     CRITICALITIES,
     EXPOSURES,
+    GITHUB_OIDC_ISSUER,
     INPUTS,
     MACHINE_KINDS,
     NEWS_KINDS,
     SCANS,
+    TRIAGE_JUSTIFICATIONS,
+    TRIAGE_MAX_DAYS,
+    TRIAGE_RESPONSES,
+    TRIAGE_STATES,
     Inventory,
 )
 
@@ -94,6 +103,13 @@ def machines_schema(inv: Inventory) -> dict[str, Any]:
             "description": "Extra language tool directories, relative to $HOME.",
         },
         "containers_team": {**team, "description": "Owner of the container projects (default dev)."},
+        "containers_as": {
+            "type": "string",
+            "enum": list(CONTAINERS_AS),
+            "description": "Who runs the containers scan: `user` (default, the agent's user: "
+            "docker through the docker group, its own podman) or `root` (a second agent "
+            "instance, containers only: root's and every user's rootless podman; Linux only).",
+        },
         "client": {
             "type": "boolean",
             "description": "A laptop or desktop: patch compliance in the weekly report, and its "
@@ -108,6 +124,37 @@ def machines_schema(inv: Inventory) -> dict[str, Any]:
         },
     }
     name = {"type": "object", "propertyNames": {"pattern": _NAME_RE.pattern}}
+    sources = {
+        "type": "array",
+        "items": {"type": "string", "pattern": _ACCESS_SOURCE_RE.pattern},
+        "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, "
+        "it-admin, network-admin) or a user login. No tags.",
+    }
+    access_global = {
+        "admin": "Administer every service (the local admin accounts stay as break-glass).",
+        "soc": "Read everything, every team.",
+        "config-admin": "Edit the configuration on the start page.",
+    }
+    access: dict[str, Any] = {
+        n: {
+            "type": "object",
+            "additionalProperties": False,
+            "description": access_global[n],
+            "properties": {"members": sources},
+        }
+        for n in ACCESS_GLOBAL
+    }
+    for t in teams:
+        access.setdefault(
+            t,
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "description": f"Roles in team {t}.",
+                "properties": {role: sources for role in ACCESS_TEAM_ROLES},
+            },
+        )
+    strings = {"type": "array", "items": {"type": "string", "minLength": 1}}
     name_str = {"type": "string", "pattern": _NAME_RE.pattern}
     cpe_str = {"type": "string", "pattern": _CPE_PART_RE.pattern}
     return {
@@ -186,6 +233,19 @@ def machines_schema(inv: Inventory) -> dict[str, Any]:
                         "repo": _s("owner/repo", pattern=_REPO_RE.pattern),
                         "asset": _s("Glob on the release assets (default *.cdx.json)."),
                         "team": team,
+                        "verify": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "required": ["identity"],
+                            "description": "Require a keyless cosign signature from this "
+                            "workflow (docs/sboms.md).",
+                            "properties": {
+                                "identity": _s("The signing workflow's identity (a glob)."),
+                                "issuer": _s(
+                                    f"OIDC issuer (default {GITHUB_OIDC_ISSUER}).", pattern="^https://"
+                                ),
+                            },
+                        },
                         **context,
                     },
                 },
@@ -296,6 +356,61 @@ def machines_schema(inv: Inventory) -> dict[str, Any]:
                         },
                     },
                 },
+            },
+            "triage": {
+                **name,
+                "description": "Reviewed decisions every dt2dojo round applies to matching open "
+                "findings (`vulnflow triage-rules` shows what it would do).",
+                "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["vulnerabilities", "component", "reason", "review_by"],
+                    "properties": {
+                        "vulnerabilities": {
+                            **strings,
+                            "minItems": 1,
+                            "description": "Vulnerability ids; a finding's DT aliases count too.",
+                        },
+                        "component": _s("Component name, case-insensitive."),
+                        "reason": _s("Why; becomes the analysis comment."),
+                        "review_by": {
+                            "type": "string",
+                            "format": "date",
+                            "description": f"A TOML date, at most {TRIAGE_MAX_DAYS} days ahead: "
+                            "then the rule stops and its findings show again.",
+                        },
+                        "state": {
+                            "type": "string",
+                            "enum": list(TRIAGE_STATES),
+                            "description": "Default NOT_AFFECTED; EXPLOITABLE (an accepted risk) "
+                            "needs response.",
+                        },
+                        "justification": {
+                            "type": "string",
+                            "enum": list(TRIAGE_JUSTIFICATIONS),
+                            "description": "Only with state NOT_AFFECTED.",
+                        },
+                        "response": {
+                            "type": "string",
+                            "enum": list(TRIAGE_RESPONSES),
+                            "description": "Only with state EXPLOITABLE, and required there.",
+                        },
+                        "versions": {**strings, "description": "Component versions."},
+                        "projects": {**strings, "description": "fnmatch on the project name."},
+                        "teams": {"type": "array", "items": {"type": "string", "enum": teams}},
+                        "allow_kev": {
+                            "type": "boolean",
+                            "description": "Also KEV-listed vulnerabilities (skipped by default).",
+                        },
+                    },
+                },
+            },
+            "access": {
+                "type": "object",
+                "description": "People's roles through tsidp (`vulnflow access-policy` prints the "
+                "tailnet grants): a team's viewer/triager/admin, or admin/soc/config-admin members.",
+                "additionalProperties": False,
+                "properties": access,
             },
             "cpe_map": {
                 "type": "object",

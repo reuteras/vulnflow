@@ -5109,6 +5109,64 @@ def test_machines_schema_is_up_to_date_and_matches_the_parser(inv):
     assert host["team"]["enum"] == sorted(inv.teams)
 
 
+def _schema_errors(value: Any, schema: dict[str, Any], where: str = "") -> list[str]:
+    """The checks an editor's TOML language server makes that matter here: unknown keys
+    (additionalProperties false, propertyNames enums) and enum values."""
+    errors: list[str] = []
+    if isinstance(value, dict):
+        props = schema.get("properties") or {}
+        extra = schema.get("additionalProperties", True)
+        names = (schema.get("propertyNames") or {}).get("enum")
+        for k, v in value.items():
+            at = f"{where}.{k}" if where else k
+            if names is not None and k not in names:
+                errors.append(f"{at}: not one of {names}")
+            if k in props:
+                errors += _schema_errors(v, props[k], at)
+            elif extra is False:
+                errors.append(f"{at}: not allowed")
+            elif isinstance(extra, dict):
+                errors += _schema_errors(v, extra, at)
+    elif isinstance(value, list) and isinstance(schema.get("items"), dict):
+        for i, v in enumerate(value):
+            errors += _schema_errors(v, schema["items"], f"{where}[{i}]")
+    elif "enum" in schema and value not in schema["enum"]:
+        errors.append(f"{where}: {value!r} not one of {schema['enum']}")
+    return errors
+
+
+def test_machines_schema_covers_every_key_the_parser_takes(inv):
+    """Editors flag what the schema doesn't know (#222: containers_as and [access.*] were
+    marked although the parser took them), so the schema follows the parser's key lists and
+    machines.example.toml passes it."""
+    import tomllib
+
+    from vulnflow.config import _MACHINE_KEYS, CONTEXT_KEYS, MACHINE_SECTIONS, TRIAGE_KEYS
+    from vulnflow.schema import machines_schema
+
+    schema = machines_schema(inv)
+    props = schema["properties"]
+    assert set(props) == MACHINE_SECTIONS
+    group = props["groups"]["additionalProperties"]["properties"]
+    assert set(group) == _MACHINE_KEYS | {"hosts"}
+    host = props["hosts"]["additionalProperties"]["properties"]
+    assert set(host) == _MACHINE_KEYS | CONTEXT_KEYS | {"group", "version", "images", "packages"}
+    github = props["github"]["additionalProperties"]["properties"]
+    assert set(github) == {"repo", "asset", "team", "verify"} | CONTEXT_KEYS
+    assert set(props["triage"]["additionalProperties"]["properties"]) == TRIAGE_KEYS
+    example = tomllib.loads(
+        (Path(__file__).resolve().parent.parent / "machines.example.toml").read_text()
+    )
+    assert {"access", "groups", "hosts"} <= set(example)
+    assert _schema_errors(example, schema) == []
+    bad = {"hosts": {"x": {"containers_as": "nobody", "colour": "red"}}, "access": {"ghosts": {}}}
+    assert _schema_errors(bad, schema) == [
+        "hosts.x.containers_as: 'nobody' not one of ['user', 'root']",
+        "hosts.x.colour: not allowed",
+        "access.ghosts: not allowed",
+    ]
+
+
 def test_assess_threat_times_context_matrix():
     from vulnflow.config import AssetContext as C
     from vulnflow.priority import assess

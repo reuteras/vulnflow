@@ -76,6 +76,14 @@
             ],
             "description": "Owner of the container projects (default dev)."
           },
+          "containers_as": {
+            "type": "string",
+            "enum": [
+              "user",
+              "root"
+            ],
+            "description": "Who runs the containers scan: `user` (default, the agent's user: docker through the docker group, its own podman) or `root` (a second agent instance, containers only: root's and every user's rootless podman; Linux only)."
+          },
           "client": {
             "type": "boolean",
             "description": "A laptop or desktop: patch compliance in the weekly report, and its findings only in DefectDojo and the default views when KEV or P1 (default: true for kind macos)."
@@ -165,6 +173,14 @@
               "workplace"
             ],
             "description": "Owner of the container projects (default dev)."
+          },
+          "containers_as": {
+            "type": "string",
+            "enum": [
+              "user",
+              "root"
+            ],
+            "description": "Who runs the containers scan: `user` (default, the agent's user: docker through the docker group, its own podman) or `root` (a second agent instance, containers only: root's and every user's rootless podman; Linux only)."
           },
           "client": {
             "type": "boolean",
@@ -487,6 +503,25 @@
             ],
             "description": "Owning team (inventory/inventory.toml)."
           },
+          "verify": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "identity"
+            ],
+            "description": "Require a keyless cosign signature from this workflow (docs/sboms.md).",
+            "properties": {
+              "identity": {
+                "type": "string",
+                "description": "The signing workflow's identity (a glob)."
+              },
+              "issuer": {
+                "type": "string",
+                "pattern": "^https://",
+                "description": "OIDC issuer (default https://token.actions.githubusercontent.com)."
+              }
+            }
+          },
           "exposure": {
             "type": "string",
             "enum": [
@@ -774,6 +809,479 @@
                 },
                 "description": "Extra words to match in feed items."
               }
+            }
+          }
+        }
+      }
+    },
+    "triage": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      },
+      "description": "Reviewed decisions every dt2dojo round applies to matching open findings (`vulnflow triage-rules` shows what it would do).",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "vulnerabilities",
+          "component",
+          "reason",
+          "review_by"
+        ],
+        "properties": {
+          "vulnerabilities": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "minItems": 1,
+            "description": "Vulnerability ids; a finding's DT aliases count too."
+          },
+          "component": {
+            "type": "string",
+            "description": "Component name, case-insensitive."
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why; becomes the analysis comment."
+          },
+          "review_by": {
+            "type": "string",
+            "format": "date",
+            "description": "A TOML date, at most 366 days ahead: then the rule stops and its findings show again."
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "NOT_AFFECTED",
+              "FALSE_POSITIVE",
+              "EXPLOITABLE"
+            ],
+            "description": "Default NOT_AFFECTED; EXPLOITABLE (an accepted risk) needs response."
+          },
+          "justification": {
+            "type": "string",
+            "enum": [
+              "CODE_NOT_PRESENT",
+              "CODE_NOT_REACHABLE",
+              "REQUIRES_CONFIGURATION",
+              "REQUIRES_DEPENDENCY",
+              "REQUIRES_ENVIRONMENT",
+              "PROTECTED_BY_COMPILER",
+              "PROTECTED_AT_RUNTIME",
+              "PROTECTED_AT_PERIMETER",
+              "PROTECTED_BY_MITIGATING_CONTROL"
+            ],
+            "description": "Only with state NOT_AFFECTED."
+          },
+          "response": {
+            "type": "string",
+            "enum": [
+              "WILL_NOT_FIX",
+              "CAN_NOT_FIX"
+            ],
+            "description": "Only with state EXPLOITABLE, and required there."
+          },
+          "versions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Component versions."
+          },
+          "projects": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "fnmatch on the project name."
+          },
+          "teams": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "apps",
+                "dev",
+                "itmgmt",
+                "msinfra",
+                "network",
+                "platform",
+                "sysadm",
+                "users",
+                "virt",
+                "workplace"
+              ]
+            }
+          },
+          "allow_kev": {
+            "type": "boolean",
+            "description": "Also KEV-listed vulnerabilities (skipped by default)."
+          }
+        }
+      }
+    },
+    "access": {
+      "type": "object",
+      "description": "People's roles through tsidp (`vulnflow access-policy` prints the tailnet grants): a team's viewer/triager/admin, or admin/soc/config-admin members.",
+      "additionalProperties": false,
+      "properties": {
+        "admin": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Administer every service (the local admin accounts stay as break-glass).",
+          "properties": {
+            "members": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            }
+          }
+        },
+        "soc": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Read everything, every team.",
+          "properties": {
+            "members": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            }
+          }
+        },
+        "config-admin": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Edit the configuration on the start page.",
+          "properties": {
+            "members": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            }
+          }
+        },
+        "apps": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Roles in team apps.",
+          "properties": {
+            "viewer": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            },
+            "triager": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            },
+            "admin": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            }
+          }
+        },
+        "dev": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Roles in team dev.",
+          "properties": {
+            "viewer": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            },
+            "triager": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            },
+            "admin": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            }
+          }
+        },
+        "itmgmt": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Roles in team itmgmt.",
+          "properties": {
+            "viewer": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            },
+            "triager": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            },
+            "admin": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            }
+          }
+        },
+        "msinfra": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Roles in team msinfra.",
+          "properties": {
+            "viewer": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            },
+            "triager": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            },
+            "admin": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            }
+          }
+        },
+        "network": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Roles in team network.",
+          "properties": {
+            "viewer": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            },
+            "triager": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            },
+            "admin": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            }
+          }
+        },
+        "platform": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Roles in team platform.",
+          "properties": {
+            "viewer": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            },
+            "triager": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            },
+            "admin": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            }
+          }
+        },
+        "sysadm": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Roles in team sysadm.",
+          "properties": {
+            "viewer": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            },
+            "triager": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            },
+            "admin": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            }
+          }
+        },
+        "users": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Roles in team users.",
+          "properties": {
+            "viewer": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            },
+            "triager": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            },
+            "admin": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            }
+          }
+        },
+        "virt": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Roles in team virt.",
+          "properties": {
+            "viewer": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            },
+            "triager": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            },
+            "admin": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            }
+          }
+        },
+        "workplace": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Roles in team workplace.",
+          "properties": {
+            "viewer": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            },
+            "triager": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
+            },
+            "admin": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^(group:[A-Za-z0-9._@-]+|autogroup:(member|admin|owner|it-admin|network-admin)|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+)$"
+              },
+              "description": "Tailnet policy sources: group:<name>, autogroup:member (or admin, owner, it-admin, network-admin) or a user login. No tags."
             }
           }
         }

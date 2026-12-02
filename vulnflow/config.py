@@ -632,12 +632,9 @@ def load_machines(
     return m
 
 
-def _load_machines(path: str | Path, teams: dict[str, Team]) -> Machines:
-    p = Path(path)
-    if not p.is_file():
-        return Machines()
-    data: dict[str, Any] = tomllib.loads(p.read_text(encoding="utf-8"))
-    sections = {
+# the top-level tables of machines.toml (vulnflow/schema.py must describe each one)
+MACHINE_SECTIONS = frozenset(
+    {
         "groups",
         "hosts",
         "code",
@@ -650,7 +647,15 @@ def _load_machines(path: str | Path, teams: dict[str, Team]) -> Machines:
         "triage",
         "access",
     }
-    unknown = sorted(set(data) - sections)
+)
+
+
+def _load_machines(path: str | Path, teams: dict[str, Team]) -> Machines:
+    p = Path(path)
+    if not p.is_file():
+        return Machines()
+    data: dict[str, Any] = tomllib.loads(p.read_text(encoding="utf-8"))
+    unknown = sorted(set(data) - MACHINE_SECTIONS)
     if unknown:
         raise SystemExit(f"{path}: unknown sections {unknown}")
 
