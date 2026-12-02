@@ -87,6 +87,7 @@ _MACHINE_KEYS = {
     "containers_team",
     "containers_as",
     "govulncheck",
+    "client",
 }
 # who runs the containers scan: the agent's own user (docker through the docker group, the
 # user's own podman) or a second, root instance that scans only containers (root's podman
@@ -188,6 +189,9 @@ class Machine:
     # absolute path of a govulncheck binary on the host: the agent checks its Go binaries'
     # reachability (#211, docs/reachability.md); "" = off
     govulncheck: str = ""
+    # a client (laptop, desktop): patch compliance instead of CVE triage (#213); default
+    # for kind macos, `client = true/false` in machines.toml says otherwise
+    client: bool = False
     context: AssetContext = AssetContext()  # of the host project (host:<name>)
     # per image name (or glob) running on it: the container projects' context
     images: dict[str, AssetContext] = field(default_factory=dict)
@@ -583,6 +587,9 @@ def _machine(
         raise SystemExit(f"{where}: govulncheck must be an absolute path, got {govulncheck!r}")
     if govulncheck and not {"system", "languages"} & set(scans):
         raise SystemExit(f"{where}: govulncheck needs the system or languages scan (Go binaries)")
+    client = settings.get("client", kind == "macos")
+    if not isinstance(client, bool):
+        raise SystemExit(f"{where}: client must be true or false, got {client!r}")
     images: dict[str, AssetContext] = {}
     for image, ctx in (settings.get("images") or {}).items():
         if not isinstance(ctx, dict) or set(ctx) - CONTEXT_KEYS:
@@ -604,6 +611,7 @@ def _machine(
         containers_team=containers_team,
         containers_as=containers_as,
         govulncheck=govulncheck,
+        client=client,
         context=_context(settings, where),
         images=images,
         packages=packages,

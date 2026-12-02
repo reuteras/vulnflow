@@ -94,6 +94,12 @@ def machines_schema(inv: Inventory) -> dict[str, Any]:
             "description": "Extra language tool directories, relative to $HOME.",
         },
         "containers_team": {**team, "description": "Owner of the container projects (default dev)."},
+        "client": {
+            "type": "boolean",
+            "description": "A laptop or desktop: patch compliance in the weekly report, and its "
+            "findings only in DefectDojo and the default views when KEV or P1 (default: true "
+            "for kind macos).",
+        },
         "govulncheck": {
             "type": "string",
             "pattern": "^/",

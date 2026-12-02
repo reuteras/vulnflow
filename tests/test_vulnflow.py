@@ -6379,10 +6379,11 @@ def test_agent_merge_brew_apps_and_images():
         ],
         "casks": [{"token": "firefox", "installed": "131.0", "version": "132.0"}, {"token": "nover"}],
     }
-    by = {
-        (c["name"], c["version"]): c
-        for c in a.brew_bom(info, {"ripgrep": "burntsushi:ripgrep"})["components"]
-    }
+    comps = a.brew_bom(info, {"ripgrep": "burntsushi:ripgrep"})["components"]
+    status = [c for c in comps if c["type"] == "data"]
+    by = {(c["name"], c["version"]): c for c in comps if c["type"] != "data"}
+    assert [c["name"] for c in status] == ["vulnflow-client-status"]  # nothing marked outdated
+    assert status[0]["properties"] == [{"name": "vulnflow:client:brew-outdated", "value": "0"}]
     assert set(by) == {
         ("python@3.12", "3.12.7"),
         ("ripgrep", "14.1.1"),
@@ -11185,3 +11186,268 @@ def test_vex_import_cyclonedx_whole_project_and_kept_decisions(inv, tmp_path):
         vex.parse(b'{"spdxVersion": "SPDX-2.3"}')
     with pytest.raises(vex.VexError):
         vex.parse(b"not json")
+
+
+# ---- clients: patch compliance (#213) ------------------------------------------------------
+
+
+def test_client_flag_defaults_to_macos(tmp_path):
+    _, m = load_estate(tmp_path)
+    assert m.hosts["mbp"].client and not m.hosts["web1"].client
+    _, m = load_estate(tmp_path, MACHINES_TOML + "\n[hosts.mbp]\nclient = false\n")
+    assert not m.hosts["mbp"].client
+    _, m = load_estate(
+        tmp_path, MACHINES_TOML.replace('kind = "linux"', 'kind = "linux"\nclient = true')
+    )
+    assert m.hosts["lone"].client
+    with pytest.raises(SystemExit, match="client"):
+        load_estate(tmp_path, MACHINES_TOML + '\n[hosts.mbp]\nclient = "yes"\n')
+
+
+def test_apple_versions_by_release_line():
+    from vulnflow.compliance import AppleReleases, newest_in_line, os_state
+
+    current = ["11.7.11", "15.8.3", "26.7.3", "27.2.1", "10.15.7", "bogus"]
+    assert newest_in_line("26.7.1", current) == "26.7.3"
+    assert newest_in_line("10.15.6", current) == "10.15.7"
+    assert newest_in_line("10.14.6", current) is None  # 10.14 is its own line
+    assert newest_in_line("12.7.6", current) is None
+    apple = AppleReleases(current, 1.0)
+    assert os_state("macos-27.2.1", apple) == ("macOS 27.2.1", "current")
+    assert os_state("macos-27.2", apple) == ("macOS 27.2", "behind (27.2.1)")
+    assert os_state("macos-12.7.6", apple) == ("macOS 12.7.6", "unsupported line")
+    assert os_state("debian-13", apple) == ("debian-13", "unknown")
+    assert os_state("macos-27.2.1", AppleReleases([], 0.0)) == ("macOS 27.2.1", "unknown")
+
+
+def test_apple_list_is_fetched_daily_and_kept_when_apple_is_away(tmp_path):
+    from vulnflow.compliance import APPLE_URL, apple_releases
+    from vulnflow.report import clients_section
+
+    doc = {"PublicAssetSets": {"macOS": [{"ProductVersion": "27.2.1"}, {"ProductVersion": "26.7.3"}],
+                               "iOS": [{"ProductVersion": "27.2"}]}}  # fmt: skip
+    asked: list[str] = []
+
+    def fetch(url: str) -> bytes:
+        asked.append(url)
+        return json.dumps(doc).encode()
+
+    now = 1_800_000_000.0
+    r = apple_releases(tmp_path, now, fetch)
+    assert (r.macos, r.error, asked) == (["26.7.3", "27.2.1"], "", [APPLE_URL])
+    assert apple_releases(tmp_path, now + 3600, fetch).macos == r.macos
+    assert len(asked) == 1  # younger than a day: not asked again
+
+    def away(url: str) -> bytes:
+        raise OSError("unreachable")
+
+    later = now + 3 * 86400
+    old = apple_releases(tmp_path, later, away)
+    assert old.macos == r.macos and "unreachable" in old.error
+    text = " ".join(b.text for b in clients_section([], old, 0, later).blocks if hasattr(b, "text"))
+    assert "3 days old" in text
+    # never fetched and Apple away: no list, said so
+    none = apple_releases(tmp_path / "empty", later, away)
+    assert none.macos == [] and none.fetched_at == 0.0
+    text = " ".join(b.text for b in clients_section([], none, 0, later).blocks if hasattr(b, "text"))
+    assert "could not be fetched" in text
+
+
+def test_apple_root_is_checked_before_use(tmp_path):
+    from vulnflow.compliance import APPLE_ROOT, apple_context
+
+    assert apple_context().cert_store_stats()["x509_ca"] == 1  # only Apple Root CA
+    text = APPLE_ROOT.read_text(encoding="ascii")
+    lines = text.splitlines()
+    lines[5] = lines[5][:10] + ("A" if lines[5][10] != "A" else "B") + lines[5][11:]
+    other = tmp_path / "other.pem"
+    other.write_text("\n".join(lines) + "\n", encoding="ascii")
+    with pytest.raises(ValueError, match="not Apple Root CA"):
+        apple_context(other)
+
+
+def test_client_status_from_host_project_and_agent_component(tmp_path):
+    from vulnflow.compliance import AppleReleases, client_status
+
+    _, machines = load_estate(tmp_path)
+    now = 1_800_000_000.0
+
+    def proj(uuid, version, active, days_ago):
+        return {"uuid": uuid, "name": "host:mbp", "version": version, "active": active,
+                "lastBomImport": int((now - days_ago * 86400) * 1000),
+                "tags": [{"name": "kind-laptop"}, {"name": "team-users"}]}  # fmt: skip
+
+    status = [
+        {"uuid": "other", "name": "vulnflow-client-status-old"},  # DT matches a substring
+        {"uuid": "cs", "name": "vulnflow-client-status"},
+    ]
+    props = [
+        {"groupName": "vulnflow", "propertyName": "client:brew-outdated", "propertyValue": "2"},
+        {"groupName": "vulnflow", "propertyName": "client:brew-outdated-list",
+         "propertyValue": "curl 8.1 -> 8.2, git 2.50 -> 2.51"},
+    ]  # fmt: skip
+    t = FakeTransport(
+        {
+            "GET /api/v1/project/tag/kind-laptop": [
+                proj("old", "macos-27.1", True, 9),
+                proj("new", "macos-27.2", True, 1.5),
+                proj("gone", "macos-27.3", False, 0),
+            ],
+            "GET /api/v1/component/identity": status,
+            "GET /api/v1/component/cs/property": props,
+        }
+    )
+    errors: list[str] = []
+    rows = client_status(
+        DependencyTrack("http://dt", "k", transport=t),
+        machines,
+        AppleReleases(["27.2.1"], now),
+        errors,
+        now,
+    )
+    assert not errors
+    assert [(r.host, r.team, r.os, r.os_state, r.outdated) for r in rows] == [
+        ("mbp", "users", "macOS 27.2", "behind (27.2.1)", 2)
+    ]
+    assert rows[0].outdated_list == "curl 8.1 -> 8.2, git 2.50 -> 2.51"
+    assert rows[0].last_push_days == pytest.approx(1.5)
+    assert not rows[0].compliant
+    urls = [u for _, u, _, _ in t.calls]
+    assert any(
+        "/api/v1/component/identity?name=vulnflow-client-status&project=new&pageSize=" in u for u in urls
+    )
+    assert not any("/api/v1/project/tag/kind-host" in u for u in urls)  # no linux client
+
+
+def test_client_findings_hidden_unless_kev_or_p1():
+    from vulnflow.compliance import is_hidden
+
+    clients = frozenset({"host:mbp"})
+    assert is_hidden("host:mbp", 2, False, clients)
+    assert not is_hidden("host:mbp", 1, False, clients)
+    assert not is_hidden("host:mbp", 4, True, clients)
+    assert not is_hidden("host:web", 4, False, clients)
+
+
+def test_report_leaves_out_hidden_client_findings():
+    from vulnflow.report import OpenFinding, findings_section
+
+    def f(project, vuln, tier):
+        return OpenFinding("users", project, "1", "curl", "8.1", vuln, "HIGH", tier)
+
+    shown, hidden, old = f("host:web", "CVE-1", 2), f("host:mbp", "CVE-2", 2), f("host:web", "CVE-0", 2)
+    current = {x.key: x for x in (shown, hidden)}
+    s = findings_section({old.key: {}}, current, set(), weekly=False, hidden={hidden.key})
+    text = " ".join(b.text for b in s.blocks if hasattr(b, "text"))
+    assert "**1** new, **1** resolved" in text and "1 open findings on clients" in text
+    from vulnflow.report import Table
+
+    rows = next(b for b in s.blocks if isinstance(b, Table)).rows
+    assert [r[2] for r in rows] == ["`CVE-1`"]
+
+
+def test_dt_to_dojo_sends_only_kev_and_p1_of_clients(tmp_path):
+    from vulnflow.clients import DefectDojo
+    from vulnflow.ranking import Ranker
+
+    inv, machines = load_estate(tmp_path)
+
+    def finding(vid, matrix):
+        v = {"vulnId": vid, "severity": "HIGH", "cvssV3BaseScore": 8.0}
+        return {"component": {"name": "curl"}, "matrix": matrix, "vulnerability": v}
+
+    fpf = {"version": "1.2", "findings": [finding("CVE-1", "m:c:1"), finding("CVE-K", "m:c:k")]}
+
+    def by_tag(m, url, h, b):
+        if "/tag/team-users" not in url:
+            return Response(200, b"[]", {"X-Total-Count": "0"})
+        row = {"uuid": "m", "name": "host:mbp", "version": "macos-27.2.1", "active": True,
+               "tags": [{"name": "team-users"}]}  # fmt: skip
+        return Response(200, json.dumps([row]).encode(), {"X-Total-Count": "1"})
+
+    sent: list[bytes] = []
+
+    def reimport(m, url, h, b):
+        sent.append(b)
+        return Response(200, json.dumps({"test_id": 7, "statistics": {}}).encode(), {})
+
+    t = FakeTransport(
+        {
+            "GET /api/v1/project/tag/": by_tag,
+            "GET /export": fpf,
+            "POST /reimport-scan/": reimport,
+            "GET /api/v2/findings/": {"results": [], "next": None},
+        }
+    )
+    ranker = Ranker(inv.rules, kev={"CVE-K": {"cveID": "CVE-K"}}, machines=machines, record=[])
+    rep = dt_to_dojo(
+        inv,
+        DependencyTrack("http://dt", "k", transport=t),
+        DefectDojo("http://dd", "k", transport=t),
+        machines=machines,
+        ranker=ranker,
+    )
+    assert not rep.errors, rep.errors
+    assert "1 client finding(s) neither KEV nor P1 left out" in rep.done[0]
+    assert b"CVE-K" in sent[0] and b"CVE-1" not in sent[0]
+    # both still reach finding-watch, once each
+    assert ranker.record is not None
+    assert sorted(r.vuln_id for r in ranker.record) == ["CVE-1", "CVE-K"]
+
+
+def test_priorities_and_tui_hide_client_findings(tmp_path, monkeypatch, capsys):
+    from vulnflow import tui
+    from vulnflow.__main__ import main
+    from vulnflow.findrows import FindingRow
+
+    inv_file = tmp_path / "inv.toml"
+    inv_file.write_text(TEAMS_TOML, encoding="utf-8")
+    (tmp_path / "machines.toml").write_text(MACHINES_TOML, encoding="utf-8")
+    rows = [
+        _ranked(project="host:mbp", vuln_id="CVE-2", tier=2, kev=False),
+        _ranked(project="host:mbp", vuln_id="CVE-K", tier=2, kev=True),
+        _ranked(project="host:web1", vuln_id="CVE-3", tier=2, kev=False),
+    ]
+    monkeypatch.setattr("vulnflow.ranking.rank_findings", lambda *a, **k: list(rows))
+    monkeypatch.setattr(
+        "vulnflow.__main__._dtrack",
+        lambda required=False: DependencyTrack("http://dt", "k", transport=FakeTransport({})),
+    )
+    env_file = tmp_path / ".env"
+    env_file.write_text("")
+    args = ["--env-file", str(env_file), "--inventory", str(inv_file), "--data-dir", str(tmp_path),
+            "--machines", str(tmp_path / "machines.toml")]  # fmt: skip
+    assert main([*args, "priorities", "--json"]) == 0
+    assert [r["vuln_id"] for r in json.loads(capsys.readouterr().out)] == ["CVE-K", "CVE-3"]
+    assert main([*args, "priorities"]) == 0
+    assert "1 on clients (neither KEV nor P1) not shown" in capsys.readouterr().err
+    assert main([*args, "priorities", "--all", "--json"]) == 0
+    assert len(json.loads(capsys.readouterr().out)) == 3
+
+    def row(project, vuln, tier, kev=False):
+        return FindingRow("users", project, "1", f"p-{project}", "curl", "8.1", f"c-{vuln}", vuln,
+                          f"v-{vuln}", "HIGH", tier=tier, kev=kev)  # fmt: skip
+
+    finding_rows = [
+        row("host:mbp", "CVE-2", 2),
+        row("host:mbp", "CVE-K", 2, True),
+        row("host:web1", "CVE-3", 2),
+    ]
+    app = tui.App(
+        tui.Sources(
+            findings=lambda: (finding_rows, []),
+            alerts=lambda: [],
+            hosts=lambda w: [],
+            updates=lambda: [],
+            details=lambda r: [],
+            write=None,
+            clients=frozenset({"host:mbp"}),
+        )
+    )
+    app.reload()
+    assert sorted(r.vuln_id for r in app.visible()) == ["CVE-3", "CVE-K"]
+    scr = FakeScreen([])
+    app.draw(scr)
+    assert "clients=KEV/P1 (c: all)" in scr.lines[1]
+    app.handle(scr, ord("c"))
+    assert sorted(r.vuln_id for r in app.visible()) == ["CVE-2", "CVE-3", "CVE-K"]

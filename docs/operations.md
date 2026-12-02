@@ -283,6 +283,25 @@ decisions carry over to the new image tag, and the old tag is retired (its findi
 in DefectDojo) at the first `dt2dojo` round after that run. `python3 -m vulnflow prune`
 shows what the next round will do.
 
+### Laptops and desktops: patch compliance
+
+On a client (a host with `client = true` in `machines.toml`, the default for
+`kind = "macos"`) the question is whether macOS and the apps are up to date, not which CVE
+each old version has. The weekly report's **Clients** section lists, per client:
+
+- macOS against the newest release of the same major line in Apple's list of current
+  versions (`behind (27.2.1)`; a line Apple no longer lists is `unsupported line`);
+- how many Homebrew packages are out of date, and which (from the agent's
+  `vulnflow-client-status` component: `brew info --installed`'s `outdated` flags against the
+  laptop's own Homebrew index, nothing fetched per package);
+- when it last uploaded.
+
+Its findings stay in Dependency-Track, `where`, `kev-watch` and `finding-watch`, but
+DefectDojo, `priorities`, the TUI and the reports' Needs action and new findings show only
+the KEV and P1 ones. `priorities --all` lists the rest; in the TUI `c` shows them.
+Apple's list is fetched by the server at most once a day; if Apple can't be reached the
+last copy is used, and the report says when it is two days old or more.
+
 ### A product without an SBOM
 
 Appliances, firmware and SaaS are followed only in OpenCVE: add the vendor or product to the
@@ -561,7 +580,7 @@ show the one they can.
 | Report | When | Sent | Contents |
 | --- | --- | --- | --- |
 | daily | 06:30 | only when something needs action | the [fixes](#what-to-fix-first) that close the most findings, upstream updates to deploy, new P1/P2 alerts from OpenCVE, new CISA KEV entries that hit a finding or a followed vendor, new critical/high/KEV findings in Dependency-Track, hosts that stopped pushing |
-| weekly | Monday 06:45 | always | the same, plus all of the week's new and resolved findings, open findings per team and severity, accepted risks (`eol`/`certified` projects and their review dates), vendor systems (open findings and how long the oldest has waited), projects without asset context, every upstream version |
+| weekly | Monday 06:45 | always | the same, plus all of the week's new and resolved findings, open findings per team and severity, accepted risks (`eol`/`certified` projects and their review dates), vendor systems (open findings and how long the oldest has waited), projects without asset context, [clients' patch compliance](#laptops-and-desktops-patch-compliance), every upstream version |
 
 Set the recipient and install the timers once, as the user that runs `./vulnflow.sh`:
 

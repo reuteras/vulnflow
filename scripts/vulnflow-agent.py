@@ -48,6 +48,9 @@ into the config) overrides both. A formula's version is sent without Homebrew's 
 revision (NVD doesn't know it), with the revision and the advisories the installed
 formula's patches `resolves` as properties (from <cellar>/<name>/<version>/.brew/<name>.rb,
 read locally); vulnflow's `brew-backports` closes those findings.
+What Homebrew itself says is out of date (`outdated` and the newest version in the same
+`brew info` output) goes into one `data` component, vulnflow-client-status, for the
+weekly report's patch compliance of clients (#213).
 
 Go reachability (#211, off unless the host's config names a govulncheck binary): each Go
 binary the host scans found is checked with `govulncheck -mode=binary -json` against a
@@ -742,6 +745,38 @@ def brew_resolves(cellar: Path | None, name: str, installed: str) -> list[str]:
     return ids
 
 
+CLIENT_STATUS = "vulnflow-client-status"  # the DATA component with what is out of date (#213)
+OUTDATED_MAX = 1000  # characters of the list; DT 5.2.2 keeps 1024 per property value
+
+
+def brew_status(info: Doc) -> Doc | None:
+    """A CycloneDX `data` component with what Homebrew says is out of date: its own
+    `outdated` flags and newest versions from `brew info` (the local index as of the last
+    `brew update`; nothing is fetched). The vulnflow server reads it for the weekly report's
+    Clients section with one request per host; it has no package URL or CPE, so no
+    findings."""
+    if not info.get("formulae") and not info.get("casks"):
+        return None
+    out: list[str] = []
+    for f in info.get("formulae") or []:
+        if f.get("outdated"):
+            installed = [str(i.get("version") or "") for i in f.get("installed") or []]
+            latest = str((f.get("versions") or {}).get("stable") or "?")
+            out.append(f"{f.get('name')} {installed[-1] if installed else '?'} -> {latest}")
+    for c in info.get("casks") or []:
+        if c.get("outdated"):
+            out.append(f"{c.get('token')} {c.get('installed') or '?'} -> {c.get('version') or '?'}")
+    listing = ""
+    for item in sorted(out):
+        if len(listing) + len(item) + 2 > OUTDATED_MAX:
+            break  # never a cut-off entry; the count says how many there are
+        listing = f"{listing}, {item}" if listing else item
+    props = [{"name": "vulnflow:client:brew-outdated", "value": str(len(out))}]
+    if listing:
+        props.append({"name": "vulnflow:client:brew-outdated-list", "value": listing})
+    return {"type": "data", "bom-ref": CLIENT_STATUS, "name": CLIENT_STATUS, "properties": props}
+
+
 def brew_bom(info: Doc, cpe_map: dict[str, str], cellar: Path | None = None) -> Doc:
     """SBOM from `brew info --json=v2 --installed`. With the Cellar, each formula also
     carries its bottle revision and the advisories its patches resolve (properties
@@ -776,6 +811,9 @@ def brew_bom(info: Doc, cpe_map: dict[str, str], cellar: Path | None = None) -> 
             comps.append(
                 component(token, ver, "homebrew-cask", resolve_cpe([token], (token, token), cpe_map))
             )
+    status = brew_status(info)
+    if status is not None:
+        comps.append(status)
     return bom(comps)
 
 

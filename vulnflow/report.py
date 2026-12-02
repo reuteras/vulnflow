@@ -61,6 +61,7 @@ from typing import Any
 from urllib.parse import quote
 
 from .clients import DependencyTrack, DTProject, project_label
+from .compliance import AppleReleases, ClientStatus
 from .config import AssetContext, Inventory, Machines
 from .fixes import NO_FIX, UPSTREAM, Fix, Fixes
 from .machines import host_scans, project_name
@@ -452,10 +453,12 @@ def findings_section(
     links: Links | None = None,
     paths: Callable[[str], list[str]] | None = None,
     quiet: Collection[str] = (),
+    hidden: Collection[str] = (),
 ) -> Section:
     """New and gone findings. `quiet` are the keys of findings that wait for Debian (no-fix):
     new ones are counted, not listed, and don't make a quiet daily go out (#209), unless
-    they are in KEV."""
+    they are in KEV. `hidden` are the keys of clients' findings that are neither KEV nor P1
+    (#213): left out, only counted (they still count as open, not as resolved)."""
     s = Section("Dependency-Track findings")
     if previous is None:
         s.blocks.append(
@@ -465,8 +468,10 @@ def findings_section(
             )
         )
         return s
-    new = [current[k] for k in current.keys() - previous.keys()]
     gone = previous.keys() - current.keys()
+    if hidden:
+        current = {k: f for k, f in current.items() if k not in hidden}
+    new = [current[k] for k in current.keys() - previous.keys()]
     # new P1/P2 (threat and asset context, ranking.py), and as before critical/high/KEV
     important = [f for f in new if f.severity in IMPORTANT or f.vuln_id in kev or 0 < f.tier <= 2]
     waiting = [f for f in important if f.key in quiet and f.vuln_id not in kev]
@@ -491,6 +496,13 @@ def findings_section(
             + (f" (and {len(waiting)} that wait for a Debian fix, not listed)." if waiting else ".")
         )
     )
+    if hidden:
+        s.blocks.append(
+            Para(
+                f"{len(hidden)} open findings on clients that are neither KEV nor P1 are left "
+                "out of this report: see Clients."
+            )
+        )
     if important:
         header = ["Tier", "Severity", "CVE", "KEV", "Component", "Project", "Why", "Projects"]
         blast = blast_radius(current)
@@ -929,6 +941,52 @@ def machines_section(
         _table(s, ["Host", "Team", "Last push"], rows)
     else:
         s.blocks.append(Para("None."))
+    return s
+
+
+# ---- clients (#213) --------------------------------------------------------------------
+
+APPLE_STALE_DAYS = 2  # Apple's list older than this is mentioned
+
+
+def clients_section(
+    statuses: list[ClientStatus], apple: AppleReleases, hidden: int, now: float | None = None
+) -> Section:
+    """Patch compliance of the clients: OS against Apple's newest release of its line,
+    Homebrew packages out of date, last upload."""
+    now = time.time() if now is None else now
+    s = Section("Clients: patch compliance")
+    rows = []
+    for c in statuses:
+        brew = "?" if c.outdated is None else str(c.outdated)
+        seen = "never" if c.last_push_days is None else f"{c.last_push_days:.1f} days ago"
+        rows.append([code(c.host), c.team, c.os or "-", c.os_state, brew, seen])
+    behind = [c for c in statuses if not c.compliant]
+    s.notable = any(c.os_state.startswith(("behind", "unsupported")) for c in statuses)
+    s.blocks.append(
+        Para(
+            f"**{len(statuses) - len(behind)}** of {len(statuses)} clients are up to date "
+            "(macOS at the newest release of its line, nothing outdated in Homebrew)."
+        )
+    )
+    _table(s, ["Client", "Team", "OS", "OS state", "Brew outdated", "Last upload"], rows)
+    lists = [f"{code(c.host)}: {c.outdated_list}" for c in statuses if c.outdated and c.outdated_list]
+    if lists:
+        s.blocks.append(Para("Out of date in Homebrew (installed -> latest):"))
+        s.blocks.append(Items([x if len(x) <= 400 else x[:397] + "..." for x in lists]))
+    age = apple.age_days(now)
+    if age is None:
+        s.blocks.append(Para(f"Apple's list of current versions could not be fetched: {apple.error}"))
+    elif apple.error and age >= APPLE_STALE_DAYS:
+        s.blocks.append(Para(f"Apple's list of current versions is {age:.0f} days old: {apple.error}"))
+    if hidden:
+        s.blocks.append(
+            Para(
+                f"{hidden} findings on clients that are neither KEV nor P1 are left out of the "
+                "other sections and DefectDojo; `vulnflow priorities --all`, `vulnflow where` "
+                "and Dependency-Track still list them."
+            )
+        )
     return s
 
 

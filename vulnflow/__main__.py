@@ -560,6 +560,7 @@ def _newsletter(a: argparse.Namespace, inv: Inventory, data_dir: Path) -> int:
 
 def _priorities(a: argparse.Namespace, inv: Inventory, data_dir: Path) -> int:
     """`priorities`: findings by tier (ranking.py)."""
+    from .compliance import client_projects, is_hidden
     from .ranking import VECTOR_FILE, VectorCache, rank_findings
 
     if a.team and a.team not in inv.teams:
@@ -581,6 +582,9 @@ def _priorities(a: argparse.Namespace, inv: Inventory, data_dir: Path) -> int:
     )
     max_tier = 4 if a.all else a.tier
     rows = [r for r in rows if r.tier <= max_tier]
+    clients = frozenset() if a.all else client_projects(machines)
+    on_clients = sum(1 for r in rows if is_hidden(r.project, r.tier, r.kev, clients))
+    rows = [r for r in rows if not is_hidden(r.project, r.tier, r.kev, clients)]
     if a.json:
         print(json.dumps([asdict(r) for r in rows], indent=2))
     else:
@@ -595,6 +599,11 @@ def _priorities(a: argparse.Namespace, inv: Inventory, data_dir: Path) -> int:
         )
         if max_tier < 4:
             print(f"  P{max_tier + 1}-P4 not shown: --all lists them", file=sys.stderr)
+        if on_clients:
+            print(
+                f"  {on_clients} on clients (neither KEV nor P1) not shown: --all lists them",
+                file=sys.stderr,
+            )
     for msg in errors:
         print(f"  error {msg}", file=sys.stderr)
     return 1 if errors else 0
@@ -1157,6 +1166,7 @@ def _tui(a: argparse.Namespace, inv: Inventory) -> int:
     `ignore` when DT_ADMIN_PASSWORD is set (see vulnflow/tui.py)."""
     from . import tui
     from .bootstrap import dt_admin_http
+    from .compliance import client_projects
     from .machines import last_pushes
     from .upstreams import check
     from .upstreams import report as updates_report
@@ -1218,6 +1228,7 @@ def _tui(a: argparse.Namespace, inv: Inventory) -> int:
                 write=write,
                 opencve_url=env("OPENCVE_URL"),
                 fixes=fixes,
+                clients=client_projects(machines),
             )
         )
     )
@@ -1381,6 +1392,22 @@ def _fix_sections(
     return sections, fx
 
 
+def _clients_section(a: argparse.Namespace, dt: DependencyTrack, machines: Machines, hidden: int) -> Any:
+    """The weekly report's patch compliance of the clients (#213)."""
+    from . import report as rp
+    from .compliance import apple_releases, client_status
+
+    errors: list[str] = []
+    try:
+        apple = apple_releases(Path(a.data_dir))
+        statuses = client_status(dt, machines, apple, errors)
+    except Exception as e:  # a report must still go out
+        return rp.error_section("Clients", str(e))
+    if errors:
+        return rp.error_section("Clients", "; ".join(errors)[:500])
+    return rp.clients_section(statuses, apple, hidden)
+
+
 def _context_sections(inv: Inventory, a: argparse.Namespace, dt: DependencyTrack, current: dict) -> list:
     """The weekly report's accepted risks and projects without context. Lists the projects
     only (apply=False), so the glue's read-only key is enough."""
@@ -1402,6 +1429,7 @@ def _context_sections(inv: Inventory, a: argparse.Namespace, dt: DependencyTrack
 def _report(a: argparse.Namespace, inv: Inventory) -> int:
     """`report daily|weekly`: the digest vulnflow.sh mails (see vulnflow/report.py)."""
     from . import report as rp
+    from .compliance import client_projects, is_hidden
     from .machines import last_pushes
     from .upstreams import check
     from .where import paths_of
@@ -1451,6 +1479,9 @@ def _report(a: argparse.Namespace, inv: Inventory) -> int:
             sections.append(sec)
             mine["kev_since"] = newest
 
+    machines = load_machines(a.machines, inv.teams)
+    clients = client_projects(machines)
+    hidden: set[str] = set()  # clients' findings that are neither KEV nor P1 (#213)
     dt = None
     if env("DT_API_KEY"):
         dt = DependencyTrack(env("DT_URL", "http://localhost:8180"), env("DT_API_KEY"))
@@ -1462,9 +1493,13 @@ def _report(a: argparse.Namespace, inv: Inventory) -> int:
         errors: list[str] = []
         kev = _kev_index(Path(a.data_dir))
         vectors = VectorCache(dt, Path(a.data_dir) / VECTOR_FILE)
-        current = rp.collect_findings(
-            inv, dt, errors, kev, vectors, load_machines(a.machines, inv.teams)
-        )
+        current = rp.collect_findings(inv, dt, errors, kev, vectors, machines)
+        hidden = {
+            k
+            for k, f in current.items()
+            if is_hidden(f.project, f.tier, f.vuln_id.upper() in kev, clients)
+        }
+        shown = {k: f for k, f in current.items() if k not in hidden}
         if errors:  # a partial list would report everything it missed as resolved
             sections.append(rp.error_section("Dependency-Track findings", "; ".join(errors)[:500]))
         else:
@@ -1477,7 +1512,7 @@ def _report(a: argparse.Namespace, inv: Inventory) -> int:
 
             from .fixes import NO_FIX
 
-            fix_secs, fx = _fix_sections(a, dt, current, kev, weekly)
+            fix_secs, fx = _fix_sections(a, dt, shown, kev, weekly)
             sections += fix_secs
             sections.append(
                 rp.findings_section(
@@ -1488,20 +1523,21 @@ def _report(a: argparse.Namespace, inv: Inventory) -> int:
                     links=rp.Links(env("DD_SITE_URL"), _dt_ui_url()),
                     paths=on_disk,
                     quiet={f.key for f in fx.waiting.get(NO_FIX, [])} if fx else (),
+                    hidden=hidden,
                 )
             )
-            mine["findings"] = {k: f.to_json() for k, f in current.items()}
+            # without the hidden ones: a client finding that turns P1 or KEV is then new
+            mine["findings"] = {k: f.to_json() for k, f in shown.items()}
             # patch speed (#209): first-seen dates in both kinds' runs, the table weekly
             if fx is not None:
                 cadence = state["cadence"] = rp.update_cadence(
-                    state.get("cadence"), fx, current, kev, date.today()
+                    state.get("cadence"), fx, shown, kev, date.today()
                 )
                 if weekly:
-                    sections.append(rp.cadence_section(cadence, fx, current, date.today()))
+                    sections.append(rp.cadence_section(cadence, fx, shown, date.today()))
             if weekly:
                 sections += _context_sections(inv, a, dt, current)
 
-    machines = load_machines(a.machines, inv.teams)
     if machines.triage_rules:
         expired = sorted(n for n, r in machines.triage_rules.items() if r.review_by < date.today())
         try:
@@ -1524,6 +1560,8 @@ def _report(a: argparse.Namespace, inv: Inventory) -> int:
             sections.append(rp.machines_section(machines, last_pushes(dt), a.stale_days))
         except Exception as e:
             sections.append(rp.error_section("Hosts", f"Dependency-Track: {e}"))
+    if weekly and clients and dt is not None:
+        sections.append(_clients_section(a, dt, machines, len(hidden)))
 
     if not a.no_save:
         state[a.kind] = mine
@@ -1611,7 +1649,11 @@ def build_parser() -> argparse.ArgumentParser:
         choices=(1, 2, 3, 4),
         help="up to this tier (2: what needs action)",
     )
-    pz.add_argument("--all", action="store_true", help="every tier, P1-P4 (same as --tier 4)")
+    pz.add_argument(
+        "--all",
+        action="store_true",
+        help="every tier, P1-P4 (same as --tier 4), and clients' findings that are neither KEV nor P1",
+    )
     pz.add_argument("--json", action="store_true")
     sub.add_parser(
         "schema",

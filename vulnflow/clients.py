@@ -23,6 +23,8 @@ Dependency-Track
        PORTFOLIO_MANAGEMENT (MetricsResource in the 5.2.2 tag; run live 2026-11-27)
   GET  /api/v1/component/project/{uuid}  paginated, VIEW_PORTFOLIO; cpe, purl, classifier
        (ComponentResource/Component.java in the 5.2.2 tag)
+  GET  /api/v1/component/identity?name=&project={uuid}  VIEW_PORTFOLIO; name is a
+       case-insensitive contains match (ComponentQueryManager in the 5.2.2 tag)
   GET  /api/v1/finding/project/{uuid}  paginated; component, vulnerability{source,vulnId,
        severity}, analysis{isSuppressed}. ASSUMED field names: not yet checked against a tag.
   GET  /api/v1/vulnerability/source/{source}/vuln/{vulnId}  affectedComponents[] {identityType
@@ -247,6 +249,13 @@ class DependencyTrack:
             if len(items) < self.PAGE or len(out) >= total:
                 return out
             page += 1
+
+    def components_named(self, project_uuid: str, name: str) -> list[dict[str, Any]]:
+        """The project's components with exactly this name: one request where `components`
+        pages through all of them (DT matches the name as a substring, so filter here)."""
+        query = f"name={quote(name, safe='')}&project={quote(project_uuid, safe='')}"
+        r = self.http.get(f"api/v1/component/identity?{query}&pageSize={self.PAGE}&pageNumber=1")
+        return [c for c in r.json() or [] if c.get("name") == name]
 
     def component_properties(self, component_uuid: str) -> list[dict[str, Any]]:
         """The component's properties (groupName, propertyName, propertyValue). A syft

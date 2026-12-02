@@ -117,6 +117,16 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   next to its vector). Outside them, or none to check: P4 at most with the reason, and
   `disputed` lists it as UNMAPPED-GO. Unorderable versions count as affected; KEV is never
   capped; nothing is suppressed.
+- Clients (#213, `vulnflow/compliance.py`): a host with `client = true` (default for
+  `kind = "macos"`) gets patch compliance in the weekly report (macOS against Apple's newest
+  release of its line from `gdmf.apple.com/v2/pmv`, fetched by the server only, trusting
+  only the committed `vulnflow/certs/apple-root-ca.pem` after a fingerprint check, cached a
+  day and kept when Apple is away; Homebrew's own `outdated` count from the agent's
+  `vulnflow-client-status` data component). Its findings that are neither KEV nor P1
+  (`compliance.is_hidden`) stay out of DefectDojo (`client_fpf`, ranked once there so
+  finding-watch still sees them), `priorities` (unless `--all`), the TUI (unless `c`) and
+  the reports' Needs action, new findings and patch speed. Never ask Apple or Homebrew per
+  package or per host.
 - DT metrics: DT 5.2.2 recalculates a project's metrics about once a day (the hourly task
   skips projects with a row for today), so a `dt2dojo` round that wrote analyses (prune,
   triage rules, duplicates) ends with `jobs.refresh_metrics` (maintenance key,
