@@ -21,6 +21,10 @@ Two refinements:
   findings, field by field (nginx `internet`, the rest of the OS `internal`).
 - A finding without a CVSS v3 score (many GO-, GHSA- and DEBIAN- advisories) is ranked by
   Dependency-Track's severity instead: CRITICAL as 9.0, HIGH as 7.5, labelled as such.
+- A Go advisory whose versions the Go database couldn't map (gomap.py: Grafana and other
+  products whose releases aren't Go module versions) is capped at P4 with the reason when
+  the aliased GitHub advisory's ranges don't include the installed version, or there are
+  none to check. Its ranges come through the same cache. KEV entries are never capped.
 """
 
 from __future__ import annotations
@@ -44,6 +48,7 @@ from .config import (
     PriorityRules,
 )
 from .duplicates import vulnerability_ids
+from .gomap import compact_ranges, is_unmapped, unmapped_reason
 from .intel import Signals, kev_source
 from .patches import open_findings
 from .priority import Verdict, assess
@@ -106,7 +111,9 @@ def context_from_tags(tags: list[str]) -> tuple[AssetContext | None, bool]:
 
 
 class VectorCache:
-    """CVSS v3 vectors per vulnerability (source, id), from Dependency-Track, cached on disk."""
+    """Per vulnerability (source, id), from Dependency-Track and cached on disk: the CVSS v3
+    vector, and the PURL ranges of its affected packages (gomap.py checks unmapped Go
+    advisories against the aliased GitHub record's). One DT read gives both."""
 
     def __init__(self, dt: DependencyTrack | None, path: Path, now: Callable[[], float] = time.time):
         self.dt, self.path, self.now = dt, path, now
@@ -117,23 +124,41 @@ class VectorCache:
         except (OSError, ValueError):
             self.data = {}
 
-    def get(self, source: str, vuln_id: str) -> str:
+    def _entry(self, source: str, vuln_id: str, need: str) -> dict[str, Any] | None:
+        """The cached entry, read from DT when missing, older than VECTOR_TTL or without
+        `need` (entries written before ranges were kept have none); the stale one, or None,
+        when DT can't be asked."""
         key = f"{source}/{vuln_id}"
         hit = self.data.get(key)
-        if isinstance(hit, dict) and self.now() - float(hit.get("at", 0)) < VECTOR_TTL:
-            return str(hit.get("v", ""))
+        hit = hit if isinstance(hit, dict) else None
+        if hit is not None and need in hit and self.now() - float(hit.get("at", 0)) < VECTOR_TTL:
+            return hit
         if self.dt is None or not source or not vuln_id:
-            return str(hit.get("v", "")) if isinstance(hit, dict) else ""
+            return hit
         try:
-            rec = self.dt.vulnerability(source, vuln_id) or {}
-        except Exception as e:  # keep ranking without the vector
+            rec = self.dt.vulnerability(source, vuln_id)
+        except Exception as e:  # keep ranking without it
             if len(self.errors) < 3:
-                self.errors.append(f"CVSS vector for {vuln_id}: {e}")
-            return str(hit.get("v", "")) if isinstance(hit, dict) else ""
-        vector = str(rec.get("cvssV3Vector") or "")
-        self.data[key] = {"v": vector, "at": self.now()}
+                self.errors.append(f"{source}/{vuln_id} from Dependency-Track: {e}")
+            return hit
+        entry = {
+            "v": str((rec or {}).get("cvssV3Vector") or ""),
+            "r": compact_ranges(rec) if rec is not None else None,
+            "at": self.now(),
+        }
+        self.data[key] = entry
         self._dirty = True
-        return vector
+        return entry
+
+    def get(self, source: str, vuln_id: str) -> str:
+        entry = self._entry(source, vuln_id, "v")
+        return str(entry.get("v", "")) if entry else ""
+
+    def ranges(self, source: str, vuln_id: str) -> list[list[str]] | None:
+        """The record's PURL ranges (gomap.Range); None when DT has no such record."""
+        entry = self._entry(source, vuln_id, "r")
+        r = entry.get("r") if entry else None
+        return r if isinstance(r, list) else None
 
     def save(self) -> None:
         if not self._dirty:
@@ -192,6 +217,17 @@ def rank_finding(
     verdict.exposure = ctx.exposure if ctx else ""
     if pattern:
         verdict.reasons.append(f"package {pattern!r} in machines.toml")
+    if vectors is not None and not sig.kev and is_unmapped(v):  # a KEV entry is never capped
+        c = f.get("component") or {}
+        why = unmapped_reason(
+            str(c.get("purl") or ""),
+            str(c.get("version") or ""),
+            vulnerability_ids(v),
+            lambda ghsa: vectors.ranges("GITHUB", ghsa),
+        )
+        if why:
+            verdict.tier = 4
+            verdict.reasons.append(why)
     return verdict, (None if label else cvss), epss
 
 

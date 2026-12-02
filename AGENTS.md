@@ -94,6 +94,12 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   hosts, container image, dependency version), the rest counted. It works on any row with
   purl/source/tier (`findrows.FindingRow`, `report.OpenFinding`); osv.dev only with `--osv`.
   Never add a per-product upstream release lookup (it would show what we run).
+- Unmapped Go advisories (#210, `vulnflow/gomap.py`): an OSV `GO-*` record with the Go
+  database's "could not be automatically mapped" note is checked against the aliased GITHUB
+  record's ranges in DT (through `ranking.VectorCache`, which keeps a record's PURL ranges
+  next to its vector). Outside them, or none to check: P4 at most with the reason, and
+  `disputed` lists it as UNMAPPED-GO. Unorderable versions count as affected; KEV is never
+  capped; nothing is suppressed.
 - DT metrics: DT 5.2.2 recalculates a project's metrics about once a day (the hourly task
   skips projects with a row for today), so a `dt2dojo` round that wrote analyses (prune,
   triage rules, duplicates) ends with `jobs.refresh_metrics` (maintenance key,

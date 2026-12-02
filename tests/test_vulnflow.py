@@ -2377,6 +2377,46 @@ def test_nvd_any_version_rules_and_the_index_format_upgrade(tmp_path):
     assert json.loads(index.read_text())["format"] == INDEX_FORMAT
 
 
+def test_disputed_lists_unmapped_go_advisories(inv):
+    from vulnflow.disputed import disputed_findings
+
+    def finding(vid, version, desc):
+        return {
+            "component": {"name": "github.com/grafana/grafana", "version": version, "uuid": "c1",
+                          "purl": f"{_GRAFANA}@{version}"},
+            "vulnerability": {"source": "OSV", "vulnId": vid, "uuid": f"v-{vid}",
+                              "severity": "UNASSIGNED", "description": desc,
+                              "aliases": [{"ghsaId": "GHSA-real"}]},
+            "analysis": {},
+        }  # fmt: skip
+
+    findings = [
+        finding("GO-1", "13.3.2", _GO_NOTE),  # outside GitHub's ranges: listed
+        finding("GO-2", "13.0.1", _GO_NOTE),  # inside: not listed
+        finding("GO-3", "13.3.2", "A plain Go report."),  # no note: not listed
+    ]
+    record = _github_record((_GRAFANA, "13.0.0", "", "", "13.0.2"))
+    portfolio = FakePortfolio(
+        [{"uuid": "p1", "name": "container:grafana", "version": "1", "active": True,
+          "tags": [{"name": "team-dev"}]}],
+        {"p1": findings},
+    )  # fmt: skip
+    github_reads = []
+
+    def transport(method, url, headers, body, timeout):
+        if "/vulnerability/source/GITHUB/vuln/GHSA-real" in url:
+            github_reads.append(url)
+            return Response(200, json.dumps(record).encode(), {})
+        return portfolio(method, url, headers, body, timeout)
+
+    res = disputed_findings(inv, DependencyTrack("http://dt", "k", transport=transport))
+    assert [(r.vuln_id, r.marker) for r in res.rows] == [("GO-1", "UNMAPPED-GO")]
+    assert res.rows[0].reason == (
+        "GO-1: Go advisory with unmapped versions; GitHub GHSA-real ranges don't include 13.3.2"
+    )
+    assert len(github_reads) == 1 and res.errors == []
+
+
 def test_disputed_flags_old_cves_nvd_lists_for_every_version(inv, tmp_path):
     from datetime import date
 
@@ -5165,6 +5205,115 @@ def test_rank_findings_with_context_tags_and_cached_vectors(inv, tmp_path):
     ranked = rank_findings(inv, dtp, {"CVE-2026-0004"}, None, errors)
     assert not errors and ranked[0].vuln_id == "CVE-2026-0004" and ranked[0].tier == 1
     assert [r.tier for r in ranked] == sorted(r.tier for r in ranked)
+
+
+_GO_NOTE = (
+    "Grafana: Path traversal in github.com/grafana/grafana.  NOTE: The source advisory for this "
+    "report contains additional versions that could not be automatically mapped to standard Go "
+    "module versions.  (If this is causing false-positive reports from vulnerability scanners, "
+    "please suggest an edit to the report.)"
+)
+_GRAFANA = "pkg:golang/github.com/grafana/grafana"
+
+
+def _github_record(*ranges):
+    """DT's GITHUB record of an advisory (affectedComponents as seen live, 2026-12-02)."""
+    keys = (
+        "versionStartIncluding",
+        "versionStartExcluding",
+        "versionEndIncluding",
+        "versionEndExcluding",
+    )
+    acs = [
+        {"identityType": "PURL", "identity": ident, "versionType": "RANGE",
+         **{k: v for k, v in zip(keys, bounds, strict=True) if v}}
+        for ident, *bounds in ranges
+    ]  # fmt: skip
+    return {"vulnId": "GHSA", "affectedComponents": acs}
+
+
+def test_unmapped_go_advisory_checked_against_github_ranges():
+    """#210: OSV GO-* records with the "could not be mapped" note match every Grafana
+    version; the GitHub advisory's ranges decide."""
+    from vulnflow.gomap import compact_ranges, is_unmapped, unmapped_reason
+
+    assert is_unmapped({"vulnId": "GO-2026-6545", "description": _GO_NOTE})
+    assert not is_unmapped({"vulnId": "GHSA-x", "description": _GO_NOTE})
+    assert not is_unmapped({"vulnId": "GO-2026-1", "description": "A plain report."})
+
+    records = {
+        # real Grafana ranges (GHSA-9493-h4f5-633x) and a commit pseudo-version range
+        "GHSA-real": _github_record(
+            (_GRAFANA, "", "", "", "1.9.2-0.20260616075434-82ef13993059"),
+            (_GRAFANA, "12.4.0", "", "", "12.4.4"),
+            (_GRAFANA, "13.0.0", "", "", "13.0.2"),
+            ("pkg:golang/github.com/other/thing", "0", "", "", ""),  # another package
+        ),
+        "GHSA-odd": _github_record((_GRAFANA, "", "", "", "next-release")),
+    }
+
+    def ranges_of(ghsa):
+        return compact_ranges(records[ghsa]) if ghsa in records else None
+
+    purl = f"{_GRAFANA}@13.3.2"
+    ids = {"GO-2026-6545", "CVE-2026-10601", "GHSA-real"}
+    assert unmapped_reason(purl, "13.3.2", ids, ranges_of) == (
+        "Go advisory with unmapped versions; GitHub GHSA-real ranges don't include 13.3.2"
+    )
+    assert unmapped_reason(purl, "13.0.1", ids, ranges_of) == ""  # in a real range: keep
+    assert unmapped_reason(purl, "v12.4.3", ids, ranges_of) == ""
+    assert unmapped_reason(purl, "13.3.2", {"GO-1", "GHSA-gone"}, ranges_of) == (
+        "Go advisory with unmapped versions; no GitHub ranges to check"
+    )
+    # a bound or version that can't be ordered: keep it, never hide on a guess
+    assert unmapped_reason(purl, "13.3.2", {"GHSA-odd"}, ranges_of) == ""
+    assert unmapped_reason(purl, "main", ids, ranges_of) == ""
+
+
+def test_ranking_caps_unmapped_go_advisories_at_p4(inv, tmp_path):
+    from vulnflow.clients import DTProject
+    from vulnflow.ranking import VectorCache, rank_finding
+
+    asked: list[str] = []
+    github = {"GHSA-real": _github_record((_GRAFANA, "13.0.0", "", "", "13.0.2"))}
+
+    def vuln(m, url, h, b):
+        src, vid = url.split("/source/")[1].split("/vuln/")
+        asked.append(f"{src}/{vid}")
+        if vid in github:
+            return Response(200, json.dumps(github[vid]).encode(), {})
+        return Response(404, b"", {})
+
+    dt = DependencyTrack("http://dt", "k", transport=FakeTransport({"GET /api/v1/vulnerability/": vuln}))
+    vectors = VectorCache(dt, tmp_path / "v.json")
+
+    def finding(version, epss=0.97):
+        aliases = [{"ghsaId": "GHSA-real"}, {"cveId": "CVE-2024-9264"}]
+        v = {"vulnId": "GO-2024-3215", "source": "OSV", "severity": "UNASSIGNED", "epssScore": epss,
+             "description": _GO_NOTE, "aliases": aliases}  # fmt: skip
+        return {"component": {"name": "github.com/grafana/grafana", "version": version,
+                              "purl": f"{_GRAFANA}@{version}"}, "vulnerability": v}  # fmt: skip
+
+    p = DTProject("p1", "container:grafana", "13.3.2", True, ["team-dev"])
+    verdict = rank_finding(p, finding("13.3.2"), inv.rules, set(), vectors)[0]
+    assert verdict.tier == 4  # EPSS 0.97 alone made it P2 (seen live)
+    assert verdict.reasons[-1] == (
+        "Go advisory with unmapped versions; GitHub GHSA-real ranges don't include 13.3.2"
+    )
+    assert rank_finding(p, finding("13.0.1"), inv.rules, set(), vectors)[0].tier < 4  # in range
+    assert rank_finding(p, finding("13.3.2"), inv.rules, {"GO-2024-3215"}, vectors)[0].tier == 1  # KEV
+    assert rank_finding(p, finding("13.3.2"), inv.rules, set(), None)[0].tier < 4  # no cache, no check
+    assert asked == ["GITHUB/GHSA-real"]  # read once; the vector and ranges share the entry
+    # cached on disk with the ranges; an entry from before ranges were kept is read again
+    vectors.save()
+    again = VectorCache(dt, tmp_path / "v.json")
+    assert again.ranges("GITHUB", "GHSA-real") == [[_GRAFANA, "13.0.0", "", "", "13.0.2"]]
+    assert len(asked) == 1
+    (tmp_path / "old.json").write_text(json.dumps({"GITHUB/GHSA-real": {"v": "", "at": 9e12}}))
+    old = VectorCache(dt, tmp_path / "old.json", now=lambda: 9e12)
+    assert old.get("GITHUB", "GHSA-real") == "" and len(asked) == 1  # the vector is still good
+    assert old.ranges("GITHUB", "GHSA-real") and len(asked) == 2
+    assert old.ranges("GITHUB", "GHSA-gone") is None  # no such record in DT
 
 
 def test_ranking_packages_severity_fallback_and_criticality_only_on_threats(inv, tmp_path):
