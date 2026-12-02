@@ -64,6 +64,8 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   script from `vulnflow.sh`'s top-level `case` block and `build_parser()`. A new
   `vulnflow.sh` command with fixed arguments needs an entry in `SCRIPT_ARGS`; the Python
   CLI needs nothing. Checked by tests in a real bash and by hand in zsh.
+  `./vulnflow.sh cli ARGS` runs the Python CLI on the host the way the script's own
+  `vulnflow` function does (`.env`, `VULNFLOW_CHAT_HOOK_BASE`).
 - Newsletters: `vulnflow newsletter weekly|daily|alert <id>` (`vulnflow/news.py`): feeds from
   `[news.*]` in `machines.toml`, matched per team. Feeds are always downloaded whole and
   filtered locally; never add a request that carries a team's keywords, products or CVEs
