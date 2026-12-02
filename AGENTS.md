@@ -92,7 +92,9 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
 - DT metrics: DT 5.2.2 recalculates a project's metrics about once a day (the hourly task
   skips projects with a row for today), so a `dt2dojo` round that wrote analyses (prune,
   triage rules, duplicates) ends with `jobs.refresh_metrics` (maintenance key,
-  PORTFOLIO_MANAGEMENT); otherwise the dashboard lags a day behind DefectDojo.
+  PORTFOLIO_MANAGEMENT); otherwise the dashboard lags a day behind DefectDojo. Manual writes
+  (`ignore`, `unignore`, the TUI's mark) do the same for the projects they touched with
+  `triage.refresh_touched_metrics` (admin session).
 - Go modules have no CPE in DT (#196): `drop_go_cpe` in the agent's `merge_boms` and
   `clients.drop_go_cpes` in `DependencyTrack.upload_bom` (every vulnflow upload) remove the
   `cpe` and syft's `syft:cpe23` properties of `pkg:golang` components; NVD matched them by

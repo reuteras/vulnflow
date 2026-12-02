@@ -2751,7 +2751,8 @@ def test_stats_counts_findings_and_merges_aliases(tmp_path, monkeypatch, capsys)
 
 class FakePortfolio:
     """Stateful fake of the DT endpoints `prune` uses: projects by tag, findings (with and
-    without suppressed), analysis GET/PUT, project PATCH and the FPF export."""
+    without suppressed), analysis GET/PUT, project PATCH, the FPF export and the metrics
+    refreshes (recorded in `calls`)."""
 
     def __init__(
         self, projects: list[dict], findings: dict[str, list[dict]], properties: dict | None = None
@@ -2772,6 +2773,8 @@ class FakePortfolio:
         def ok(obj):
             return Response(200, json.dumps(obj).encode(), {})
 
+        if method == "GET" and path.startswith("api/v1/metrics/") and path.endswith("/refresh"):
+            return Response(200, b"", {})
         if path.startswith("api/v1/project/tag/"):
             tag = path.rsplit("/", 1)[1]
             return ok([p for p in self.projects.values() if any(t["name"] == tag for t in p["tags"])])
@@ -4277,6 +4280,29 @@ def test_ignore_and_unignore_take_a_selection(tmp_path, monkeypatch, capsys):
 
     assert main([*args, "ignore", "--component", "zlib", "--vuln", "CVE-1", "--reason", "x"]) == 0
     assert "nothing matched" in capsys.readouterr().err
+
+    # --apply writes, then recalculates the touched projects' metrics and the portfolio, so
+    # DT's dashboard doesn't wait for its daily run; unignore does the same
+    from vulnflow.net import Http
+
+    monkeypatch.setenv("DT_ADMIN_PASSWORD", secrets.token_hex(8))
+    monkeypatch.setattr("vulnflow.bootstrap.dt_admin_http", lambda url, pw: Http(url, transport=fake))
+
+    def metric_calls() -> list[str]:
+        return [path for _, path in fake.calls if path.startswith("api/v1/metrics/")]
+
+    assert main([*args, *sel, "--apply"]) == 0
+    assert "2 written" in capsys.readouterr().out
+    assert metric_calls() == [
+        "api/v1/metrics/project/a/refresh",
+        "api/v1/metrics/project/b/refresh",
+        "api/v1/metrics/portfolio/refresh",
+    ]
+    assert main([*args, *sel, "--apply"]) == 0  # nothing new written: no recalculation
+    assert len(metric_calls()) == 3
+    assert main([*args, "unignore", "--project", "host:web1", "--apply"]) == 0
+    assert "1 reverted" in capsys.readouterr().out
+    assert metric_calls()[3:] == ["api/v1/metrics/project/a/refresh", "api/v1/metrics/portfolio/refresh"]
 
     # unignore: only the ledger entries the selection names
     ledger = tmp_path / "ignored.jsonl"
@@ -7845,6 +7871,11 @@ def test_tui_marks_a_finding_false_positive_with_confirmation(inv, tmp_path):
     app.draw(scr)
     assert app.handle(scr, scr.getch())
     assert app.status == "1 written, 0 already FALSE_POSITIVE"
+    # DT's dashboard catches up now, not at its next daily recalculation
+    assert [p for _, p in fake.calls if p.startswith("api/v1/metrics/")] == [
+        "api/v1/metrics/project/p1/refresh",
+        "api/v1/metrics/portfolio/refresh",
+    ]
     ((key, analysis),) = fake.analyses.items()
     assert key == ("p1", "c-curl", "v-CVE-2026-0002")
     assert analysis["analysisState"] == "FALSE_POSITIVE" and analysis["isSuppressed"] is True
@@ -8574,6 +8605,27 @@ def test_chat_hooks_reach_mattermost_from_the_host_network(monkeypatch):
         "http://127.0.0.1:8065/hooks/abc123",
         {"text": "hello"},
     )
+
+
+def test_manual_triage_recalculates_metrics_of_touched_projects_only():
+    """ignore/unignore/TUI writes: DT 5.2.2 would show them only after its daily run."""
+    from vulnflow.net import Http
+    from vulnflow.triage import refresh_touched_metrics
+
+    t = FakeTransport({"GET /api/v1/metrics/": {}})
+    http = Http("http://dt", transport=t)
+    assert refresh_touched_metrics(http, []) == [] and t.calls == []  # nothing written
+    assert refresh_touched_metrics(http, ["p2", "p1", "p2"]) == []
+    assert [(m, u) for m, u, _, _ in t.calls] == [
+        ("GET", "http://dt/api/v1/metrics/project/p1/refresh"),
+        ("GET", "http://dt/api/v1/metrics/project/p2/refresh"),
+        ("GET", "http://dt/api/v1/metrics/portfolio/refresh"),
+    ]
+    # a failed refresh is reported, never raised: the analyses are already written
+    t = FakeTransport({"GET /api/v1/metrics/portfolio/": {}})
+    errors = refresh_touched_metrics(Http("http://dt", transport=t), ["p1"])
+    assert len(errors) == 1 and errors[0].startswith("metrics of project p1: ")
+    assert t.calls[-1][1] == "http://dt/api/v1/metrics/portfolio/refresh"
 
 
 def test_dt2dojo_recalculates_dt_metrics_only_after_writing_analyses(inv, tmp_path):

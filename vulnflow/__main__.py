@@ -793,7 +793,13 @@ def _ignore_selection(a: argparse.Namespace, inv: Inventory) -> list[dict[str, A
 
 def _ignore(a: argparse.Namespace, inv: Inventory) -> int:
     from .bootstrap import BootstrapError, dt_admin_http
-    from .triage import ReviewFileError, apply_ignores, load_review, rows_to_items
+    from .triage import (
+        ReviewFileError,
+        apply_ignores,
+        load_review,
+        refresh_touched_metrics,
+        rows_to_items,
+    )
 
     if a.state == "EXPLOITABLE" and not a.response:
         print(
@@ -843,6 +849,7 @@ def _ignore(a: argparse.Namespace, inv: Inventory) -> int:
         response=a.response,
     )
     print(f"  {len(written)} written, {len(skipped)} already {a.state} and suppressed")
+    errors += refresh_touched_metrics(admin, (it.project_uuid for it in written))
     for k in kept:
         print(
             f"  kept  {k.item.label}: {k.item.component} {k.item.vuln_id} "
@@ -857,7 +864,13 @@ def _ignore(a: argparse.Namespace, inv: Inventory) -> int:
 
 def _unignore(a: argparse.Namespace) -> int:
     from .bootstrap import BootstrapError, dt_admin_http
-    from .triage import ReviewFileError, apply_reverts, load_review, plan_reverts
+    from .triage import (
+        ReviewFileError,
+        apply_reverts,
+        load_review,
+        plan_reverts,
+        refresh_touched_metrics,
+    )
 
     ledger = Path(a.data_dir) / "ignored.jsonl"
     try:
@@ -908,6 +921,7 @@ def _unignore(a: argparse.Namespace) -> int:
         print(f"  error {e}", file=sys.stderr)
         return 1
     reverted, skipped, errors = apply_reverts(admin, todo, ledger, forget_changed=a.forget_changed)
+    errors += refresh_touched_metrics(admin, (it.project_uuid for it in reverted))
     print(f"  {len(reverted)} reverted, {len(skipped)} left alone")
     for it, why in skipped:
         print(f"  left  {it.label}: {it.component} {it.vuln_id}: {why}")
