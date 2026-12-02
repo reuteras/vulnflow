@@ -42,6 +42,7 @@ from . import debver
 from .clients import OSV, DependencyTrack
 from .debian import fix_action, installed_version, parse_deb_purl
 from .patches import UNKNOWN_VERSIONS, cve_id, dt_fixed_versions, is_debian_package, is_go_pseudo_version
+from .ranking import VectorCache
 from .versions import recommend, version_key
 
 log = logging.getLogger(__name__)
@@ -185,8 +186,16 @@ def _is_image(r: Row) -> bool:
 class FixLookup:
     """Fixed versions per finding, each vulnerability (and OSV package) read once."""
 
-    def __init__(self, dt: DependencyTrack | None, tracker: Any = None, osv: OSV | None = None):
-        self.dt, self.tracker, self.osv = dt, tracker, osv
+    def __init__(
+        self,
+        dt: DependencyTrack | None,
+        tracker: Any = None,
+        osv: OSV | None = None,
+        records: VectorCache | None = None,
+    ):
+        """`records`: read the vulnerability records through ranking's cache on disk
+        (dt2dojo's fixes file, #216) instead of once per run from DT."""
+        self.dt, self.tracker, self.osv, self.records = dt, tracker, osv, records
         self.errors: list[str] = []
         self._records: dict[tuple[str, str], dict[str, Any]] = {}
         self._osv: dict[str, list[dict[str, Any]]] = {}
@@ -220,7 +229,13 @@ class FixLookup:
         return recommend(r.version, patched) or ", ".join(patched)
 
     def _dt_patched(self, r: Row) -> list[str]:
-        if self.dt is None or not r.source or not r.vuln_id:
+        if not r.source or not r.vuln_id:
+            return []
+        if self.records is not None:
+            out = self.records.fixed_versions(r.source, r.vuln_id, r.purl)
+            self.errors += [e for e in self.records.errors if e not in self.errors]
+            return out
+        if self.dt is None:
             return []
         key = (r.source, r.vuln_id)
         if key not in self._records:

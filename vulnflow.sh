@@ -555,6 +555,11 @@ glue_compose() {
     die "data/triage-requests.jsonl is a directory (left by an old bind mount?); remove it if empty"
   [[ -e data/triage-requests.jsonl ]] || : >data/triage-requests.jsonl
   chmod 660 data/triage-requests.jsonl
+  # the fixes view (#216): dt2dojo rewrites it in place every round, the page reads it
+  [[ -d data/fixes.json ]] &&
+    die "data/fixes.json is a directory (left by an old bind mount?); remove it if empty"
+  [[ -e data/fixes.json ]] || : >data/fixes.json
+  chmod 660 data/fixes.json
   VULNFLOW_UID="$(id -u)" VULNFLOW_GID="$(id -g)"
   export VULNFLOW_UID VULNFLOW_GID
   local files=(-f deploy/docker-compose.glue.yml)

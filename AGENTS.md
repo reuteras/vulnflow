@@ -94,6 +94,12 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   hosts, container image, dependency version), the rest counted. It works on any row with
   purl/source/tier (`findrows.FindingRow`, `report.OpenFinding`); osv.dev only with `--osv`.
   Never add a per-product upstream release lookup (it would show what we run).
+  The start page's `/fixes` (#216, `webapp/vulnflow_web/fixes_view.py`) reads
+  `data/fixes.json`, which every `dt2dojo` round writes (`vulnflow/fixfile.py`, findings as
+  the reports, the round's Debian tracker, records through `ranking.VectorCache`); per team,
+  so a viewer sees only their teams' places. The file is bind-mounted (rw into dt2dojo, ro
+  into `web`, created by `glue_compose`): rewrite it **in place**, never rename; the reader
+  retries a half-written file. Never give `web` the tracker, `data/` or a DT key for this.
 - Go reachability (#211, `docs/reachability.md`): with `govulncheck = "<path>"` on a host in
   `machines.toml`, the agent's `go_check` runs govulncheck on each Go binary (offline, against
   the whole vulndb zip cached a day; never its online mode, which asks per module) and adds

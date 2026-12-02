@@ -184,6 +184,7 @@ def dt_to_dojo(
     ranker: Ranker | None = None,
     data_dir: Path | None = None,
     go_reach: bool = False,
+    tracker: Any = None,
 ) -> Report:
     """Copy findings per DT project into DefectDojo, routed to the owning team's product type.
 
@@ -220,7 +221,7 @@ def dt_to_dojo(
             da = auto_triage(
                 inv,
                 maintenance,
-                DebianTracker(data_dir),
+                tracker if tracker is not None else DebianTracker(data_dir),
                 apply=not dry_run,
                 ledger=data_dir / "ignored.jsonl",
             )
