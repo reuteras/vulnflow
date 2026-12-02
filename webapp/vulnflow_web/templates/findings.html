@@ -17,7 +17,7 @@
 {% if loaded.error %}<p class="err">{{ loaded.error }}</p>{% endif %}
 {% for e in loaded.errors[:3] %}<p class="err">{{ e }}</p>{% endfor %}
 <p>{{ total }} finding(s){% if total > rows|length %}, {{ first }}–{{ first + rows|length - 1 }} shown{% endif %} ·
-loaded {{ age }} ago · <a class="inline" href="{{ reload_url }}">reload</a></p>
+loaded {{ age }} ago · <a class="inline" href="{{ reload_url }}">reload</a>{% if hide_queued %} · <a class="inline" href="{{ toggle_url }}">show {{ n_queued }} queued</a>{% elif n_queued %} · <a class="inline" href="{{ toggle_url }}">hide {{ n_queued }} queued</a>{% endif %}</p>
 <ul class="findings">
 {% for r in rows %}
 <li><a href="{{ finding_url(r) }}">

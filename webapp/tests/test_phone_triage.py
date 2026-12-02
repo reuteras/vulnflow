@@ -301,3 +301,18 @@ def test_other_group_names_are_shortened():
     (g,) = triage_view.other_groups(rows, rows[0], {"ops"})
     assert g.label == "Other hosts" and g.names == "h1, h2, h3, h4, h5 and 2 more"
     assert triage_view.kind_of("svc") == "" and triage_view.kind_of("repo:x") == ""
+
+
+def test_queued_findings_can_be_hidden(files, monkeypatch):
+    c = client(files, monkeypatch, ["vulnflow-ops-triager"])
+    assert "hide 0 queued" not in c.get("/triage").data.decode()  # nothing queued: no link
+    assert decide(c).status_code == 302  # CVE-2026-0001 on web1
+    page = c.get("/triage").data.decode()
+    assert "3 finding(s)" in page and 'href="/triage?hq=1">hide 1 queued</a>' in page
+    hidden = c.get("/triage?hq=1").data.decode()
+    assert "2 finding(s)" in hidden and "host:web1@debian-13</span>" in hidden  # zlib on web1
+    assert 'href="/triage?hq=0">show 1 queued</a>' in hidden
+    assert "2 finding(s)" in c.get("/triage?q=debian").data.decode()  # remembered
+    shown = c.get("/triage?q=zlib&hq=0").data.decode()
+    assert "1 finding(s)" in shown and "hq=1" not in shown  # zlib isn't queued: no link
+    assert "3 finding(s)" in c.get("/triage").data.decode()
