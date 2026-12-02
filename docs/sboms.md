@@ -4,6 +4,31 @@
 own machines push theirs with the agent; other servers and apps can be scanned by hand or
 from CI.
 
+## Where findings come from
+
+Every finding in Dependency-Track (and so in DefectDojo) belongs to a project that one of
+these sources uploads. The `kind-*` and `source-*`/`ci-*` tags let you filter by source in
+DT and DefectDojo.
+
+| Source | What it covers | DT project | Tags | Owner | Updated | Details |
+| --- | --- | --- | --- | --- | --- | --- |
+| Push agent, host scans | Linux servers (dpkg/rpm/apk, Homebrew, uv/pipx/cargo/npm tools) and Macs (Homebrew, app bundles, language tools) | `host:<host>` | `kind-host` / `kind-laptop`, `group-<group>` | the host's `team` (sysadm, users) | daily | [Own machines](#own-machines-push-agents) |
+| Push agent, containers | every running docker/podman image on the host | `container:<image>@<tag>` | `kind-container`, `host-<host>` | `containers_team` (dev) | daily | [What the agents upload](#what-the-agents-upload) |
+| Push agent, code | a directory with code and its installed dependencies (`[code.<name>]`) | `code:<name>` | `kind-app`, `host-<host>` | the entry's `team` (dev) | daily | [What the agents upload](#what-the-agents-upload) |
+| CI pipelines | an app, per release (`scripts/ci-sbom-upload.sh`) | your `PROJECT_NAME` | `kind-app`, `TEAM_TAG` | `TEAM_TAG` (dev) | per release | [SBOM of an app](#sbom-of-an-app) |
+| Forgejo Actions | a repository's checkout, from the runner on the tailnet | `<repository>` | `kind-app`, `ci-forgejo` | `DT_TEAM` (dev) | push to `main`, tags, daily | [From Forgejo Actions](#from-forgejo-actions) |
+| GitHub releases | the SBOM a release attaches, pulled by `github-sboms` | `<name>` from `[github.<name>]` | `kind-app`, `source-github` | the entry's `team` | each `dt2dojo` round, re-uploaded daily | [From GitHub releases](#from-github-releases) |
+| Device list | network and appliance devices in `devices.csv`, one CPE each | `net:<name>` | `kind-net`, `source-devices`, `flag-vendor` | the row's `team` (network) | each `dt2dojo` round, re-uploaded daily | [From a device list](#from-a-device-list) |
+| By hand | a server without the agent (`scripts/host-sbom.sh`), or any SBOM file (`upload-sbom`) | `host:<host>`, or `--name` | `kind-host`, or `--tag` | `--team` | when you run it | [SBOM of a server](#sbom-of-a-server) |
+
+`prune` retires a `kind-*` project version after 7 days without an upload, which is why the
+automatic sources re-upload at least daily; a by-hand or release-only upload drops out of
+the lists a week later unless it is repeated.
+
+Products with no SBOM at all (SaaS, appliances not in the device list) produce no findings
+here: they are watched through OpenCVE subscriptions instead
+([Teams, tiers and where things live](concepts.md)).
+
 ## Feeding SBOMs
 
 ```bash
