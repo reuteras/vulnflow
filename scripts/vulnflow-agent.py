@@ -49,6 +49,15 @@ revision (NVD doesn't know it), with the revision and the advisories the install
 formula's patches `resolves` as properties (from <cellar>/<name>/<version>/.brew/<name>.rb,
 read locally); vulnflow's `brew-backports` closes those findings.
 
+Go reachability (#211, off unless the host's config names a govulncheck binary): each Go
+binary the host scans found is checked with `govulncheck -mode=binary -json` against a
+local copy of the whole Go vulnerability database (vuln.go.dev/vulndb.zip, fetched at most
+once a day into ~/.cache/vulnflow-agent; never govulncheck's online mode, which would ask
+about each module). The levels go on the module's component as properties
+(`vulnflow:govulncheck:<GO-id>` = "<module|package|symbol> <where> <aliases>"), and only for a
+module whose every binary was scanned; vulnflow's `go-reach` closes what isn't reachable.
+docs/reachability.md has the design.
+
 Upstream behaviour relied on: `syft scan ... -o cyclonedx-json -q` writes the SBOM to stdout,
 SYFT_FILE_METADATA_SELECTION=none stops the `file` components (syft 1.57.2), and the
 `podman:` source talks to the podman API socket;
@@ -62,6 +71,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import io
 import json
 import os
 import plistlib
@@ -71,8 +81,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
+import zipfile
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -455,6 +467,215 @@ def merge_boms(docs: list[Doc]) -> Doc:
         "version": 1,
         "components": comps,
     }
+
+
+# ---------------------------------------------------------------------- Go reachability
+GOVULNDB_URL = "https://vuln.go.dev/vulndb.zip"
+GOVULNDB_MAX_AGE = 86400  # seconds between downloads of the whole database
+GOVULNDB_MAX_BYTES = 64 * 1024 * 1024  # the zip (3.7 MB on 2026-12-02)
+GOVULNDB_MAX_UNPACKED = 512 * 1024 * 1024
+# what the database holds (golang.org/x/vuln v1.10.0's file protocol); anything else in the
+# zip is not unpacked
+GOVULNDB_FILE = re.compile(r"^(index/[a-z]+\.json|ID/GO-\d{4}-\d{4,}\.json)$")
+GOVULN_PREFIX = "vulnflow:govulncheck:"
+GOVULN_LEVELS = ("module", "package", "symbol")  # vulnerable module, package linked, reachable
+GO_BINARIES_MAX = 300
+GOVULN_VALUE_MAX = 1000  # DT 5.2.2's ComponentProperty.propertyValue is 1024 characters
+
+
+def cache_dir() -> Path:
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "vulnflow-agent"
+
+
+def _download(url: str) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": "vulnflow-agent"})  # noqa: S310
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:  # noqa: S310 - fixed https URL
+            data = resp.read(GOVULNDB_MAX_BYTES + 1)
+    except (urllib.error.URLError, OSError) as e:
+        raise ScanError(f"cannot download {url}: {e}") from e
+    if len(data) > GOVULNDB_MAX_BYTES:
+        raise ScanError(f"{url} is larger than {GOVULNDB_MAX_BYTES} bytes")
+    return data
+
+
+def unpack_govulndb(data: bytes, dest: Path) -> None:
+    """The database's index/ and ID/ files from the zip into dest (which must not exist).
+    Names are checked against GOVULNDB_FILE before anything is written, so no entry can
+    land outside dest; the unpacked size is capped."""
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+        members = [i for i in zf.infolist() if GOVULNDB_FILE.match(i.filename)]
+    except zipfile.BadZipFile as e:
+        raise ScanError(f"Go vulnerability database: {e}") from e
+    if not any(i.filename == "index/db.json" for i in members):
+        raise ScanError("Go vulnerability database: no index/db.json in the zip")
+    if sum(i.file_size for i in members) > GOVULNDB_MAX_UNPACKED:
+        raise ScanError("Go vulnerability database: too large unpacked")
+    for i in members:
+        target = dest / i.filename
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(zf.read(i))
+
+
+def govulndb(cache: Path, now: float, fetch: Any = None) -> Path:
+    """The unpacked database, downloaded again when older than GOVULNDB_MAX_AGE; a failed
+    download keeps the old copy."""
+    db = cache / "govulndb"
+    stamp = cache / "govulndb.fetched"
+    fresh = stamp.is_file() and (db / "index" / "db.json").is_file()
+    if fresh and now - stamp.stat().st_mtime < GOVULNDB_MAX_AGE:
+        return db
+    try:
+        data = (fetch or _download)(GOVULNDB_URL)
+        cache.mkdir(parents=True, exist_ok=True)
+        work = Path(tempfile.mkdtemp(prefix="govulndb-", dir=str(cache)))
+        try:
+            unpack_govulndb(data, work / "db")
+            if db.exists():
+                shutil.rmtree(db)
+            os.replace(str(work / "db"), str(db))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        stamp.write_text(str(int(now)), encoding="utf-8")
+    except (ScanError, OSError) as e:
+        if fresh:
+            return db  # yesterday's database is better than none
+        raise ScanError(f"Go vulnerability database: {e}") from e
+    return db
+
+
+def json_stream(raw: str) -> list[Doc]:
+    """govulncheck -json writes a stream of indented JSON objects, not one document."""
+    dec = json.JSONDecoder()
+    out: list[Doc] = []
+    i = 0
+    while True:
+        while i < len(raw) and raw[i].isspace():
+            i += 1
+        if i >= len(raw):
+            return out
+        obj, i = dec.raw_decode(raw, i)
+        if isinstance(obj, dict):
+            out.append(obj)
+
+
+def _gover(v: str) -> str:
+    """govulncheck says v1.24.4 for the standard library and syft go1.24.4: compare both
+    without the prefix."""
+    v = str(v or "").strip()
+    for prefix in ("go", "v"):
+        if v.startswith(prefix):
+            v = v[len(prefix) :]
+    return v
+
+
+def govulncheck_levels(msgs: list[Doc]) -> tuple[Doc, dict[tuple[str, str], dict[str, list[str]]]]:
+    """(config message, {(module, version): {GO-id: [level, where, aliases]}}): the highest
+    level govulncheck reached for each advisory, where = the function, package or module."""
+    config: Doc = {}
+    aliases: dict[str, list[str]] = {}
+    out: dict[tuple[str, str], dict[str, list[str]]] = {}
+    for m in msgs:
+        if isinstance(m.get("config"), dict):
+            config = m["config"]
+        osv = m.get("osv")
+        if isinstance(osv, dict) and osv.get("id"):
+            aliases[str(osv["id"])] = [str(x) for x in osv.get("aliases") or []]
+    for m in msgs:
+        f = m.get("finding")
+        if not isinstance(f, dict) or not f.get("trace"):
+            continue
+        t = f["trace"][0]
+        level = "symbol" if t.get("function") else "package" if t.get("package") else "module"
+        where = (
+            f"{t.get('package')}.{t.get('function')}"
+            if level == "symbol"
+            else str(t.get("package") or t.get("module") or "")
+        )
+        key = (str(t.get("module") or ""), _gover(str(t.get("version") or "")))
+        vid = str(f.get("osv") or "")
+        old = out.setdefault(key, {}).get(vid)
+        if old is None or GOVULN_LEVELS.index(level) > GOVULN_LEVELS.index(old[0]):
+            out[key][vid] = [level, where, ",".join(aliases.get(vid, []))]
+    return config, out
+
+
+def _go_paths(c: Doc) -> list[str]:
+    return [
+        absolute(str(p.get("value", "")))
+        for loc in _locations(c)
+        for p in loc
+        if str(p.get("name", "")).endswith(":path") and p.get("value")
+    ]
+
+
+def go_reachability(docs: list[Doc], exe: str, db: Path) -> tuple[dict[tuple[str, str], Doc], list[str]]:
+    """Run govulncheck on every Go binary in the (unmerged) scan results: ({(module,
+    version): {"scanned": text, GO-id: [level, where, aliases]}}, notes). A module is left
+    out when any binary that carries it could not be scanned: only a complete answer may
+    close a finding."""
+    binaries: dict[str, set[tuple[str, str]]] = {}
+    for d in docs:
+        for c in d.get("components") or []:
+            if str(c.get("purl") or "").startswith("pkg:golang/"):
+                for path in _go_paths(c):
+                    binaries.setdefault(path, set()).add(
+                        (str(c.get("name")), _gover(str(c.get("version"))))
+                    )
+    notes: list[str] = []
+    failed: set[tuple[str, str]] = set()
+    merged: dict[tuple[str, str], Doc] = {}
+    config: Doc = {}
+    for n, (path, mods) in enumerate(sorted(binaries.items())):
+        if n >= GO_BINARIES_MAX or not os.path.isfile(path):
+            failed |= mods
+            continue
+        try:
+            code, out, err = run([exe, "-mode=binary", "-json", "-db", db.as_uri(), path], timeout=600)
+            if code != 0:
+                raise ScanError(f"exit {code}: {err.strip()[-200:]}")
+            config, levels = govulncheck_levels(json_stream(out))
+        except (ScanError, ValueError) as e:
+            notes.append(f"govulncheck {path}: {e}")
+            failed |= mods
+            continue
+        for mod in mods:
+            got = merged.setdefault(mod, {})
+            for vid, v in levels.get(mod, {}).items():
+                if vid not in got or GOVULN_LEVELS.index(v[0]) > GOVULN_LEVELS.index(got[vid][0]):
+                    got[vid] = v
+    scanned = f"{config.get('scanner_version', '?')} db {str(config.get('db_last_modified', '?'))[:10]}"
+    out_map: dict[tuple[str, str], Doc] = {}
+    for mod, vulns in merged.items():
+        if mod not in failed:
+            out_map[mod] = {"scanned": scanned, **vulns}
+    if len(binaries) > GO_BINARIES_MAX:
+        notes.append(f"govulncheck: only {GO_BINARIES_MAX} of {len(binaries)} Go binaries")
+    return out_map, notes
+
+
+def add_go_reachability(sbom: Doc, verdicts: dict[tuple[str, str], Doc]) -> int:
+    """govulncheck's levels as properties on the merged components; returns how many."""
+    n = 0
+    for c in sbom.get("components") or []:
+        if not str(c.get("purl") or "").startswith("pkg:golang/"):
+            continue
+        got = verdicts.get((str(c.get("name")), _gover(str(c.get("version")))))
+        if not got:
+            continue
+        props = list(c.get("properties") or [])
+        props.append({"name": GOVULN_PREFIX + "scanned", "value": got["scanned"]})
+        for vid, (level, where, aliases) in sorted((k, v) for k, v in got.items() if k != "scanned"):
+            props.append(
+                {
+                    "name": GOVULN_PREFIX + vid,
+                    "value": " ".join(x for x in (level, where, aliases) if x)[:GOVULN_VALUE_MAX],
+                }
+            )
+        c["properties"] = props
+        n += 1
+    return n
 
 
 def _cpe_part(s: str) -> str:
@@ -998,9 +1219,27 @@ def collect_host(cfg: Doc) -> Result | None:
             skipped.append(f"{scan} ({e})")
     if not done:
         raise ScanError("no scan produced anything: " + "; ".join(skipped))
-    r = Result(hp["name"], hp.get("version") or os_version(), merge_boms(docs), hp["tags"], done)
-    r.notes = [f"skipped {s}" for s in skipped]
+    sbom = merge_boms(docs)
+    notes = [f"skipped {s}" for s in skipped]
+    if cfg.get("govulncheck"):
+        notes += go_check(cfg, docs, sbom)
+    r = Result(hp["name"], hp.get("version") or os_version(), sbom, hp["tags"], done)
+    r.notes = notes
     return r
+
+
+def go_check(cfg: Doc, docs: list[Doc], sbom: Doc) -> list[str]:
+    """Go reachability for the host SBOM; a failure is a note, never a failed upload."""
+    exe = str(cfg["govulncheck"])
+    if not os.path.isfile(exe) or not os.access(exe, os.X_OK):
+        return [f"govulncheck {exe} not found"]
+    try:
+        db = govulndb(cache_dir(), time.time())
+    except ScanError as e:
+        return [str(e)]
+    verdicts, notes = go_reachability(docs, exe, db)
+    n = add_go_reachability(sbom, verdicts)
+    return [f"govulncheck: {n} Go module(s) checked", *notes]
 
 
 def collect_containers(cfg: Doc) -> tuple[list[Result], list[str]]:
@@ -1053,6 +1292,8 @@ def load_config(path: Path) -> Doc:
             raise SystemExit(f"{path}: unknown scan {scan!r}")
     if cfg.get("role", "user") not in ("user", "root"):
         raise SystemExit(f"{path}: role must be user or root")
+    if cfg.get("govulncheck") and not str(cfg["govulncheck"]).startswith("/"):
+        raise SystemExit(f"{path}: govulncheck must be an absolute path")
     return cfg
 
 

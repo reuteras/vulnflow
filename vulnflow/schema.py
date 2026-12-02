@@ -94,6 +94,12 @@ def machines_schema(inv: Inventory) -> dict[str, Any]:
             "description": "Extra language tool directories, relative to $HOME.",
         },
         "containers_team": {**team, "description": "Owner of the container projects (default dev)."},
+        "govulncheck": {
+            "type": "string",
+            "pattern": "^/",
+            "description": "Absolute path of govulncheck on the host: the agent checks which "
+            "Go vulnerabilities its binaries can reach (docs/reachability.md). Off when unset.",
+        },
     }
     name = {"type": "object", "propertyNames": {"pattern": _NAME_RE.pattern}}
     name_str = {"type": "string", "pattern": _NAME_RE.pattern}

@@ -79,7 +79,15 @@ _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _CPE_PAIR_RE = re.compile(r"^[a-z0-9._-]+:[a-z0-9._-]+$")
 _CPE_PART_RE = re.compile(r"^[a-z0-9][a-z0-9._~+-]*$")  # an OpenCVE/NVD vendor or product
 # settings a [groups.*] entry gives its hosts and a [hosts.*] entry can override
-_MACHINE_KEYS = {"team", "kind", "scans", "language_paths", "containers_team", "containers_as"}
+_MACHINE_KEYS = {
+    "team",
+    "kind",
+    "scans",
+    "language_paths",
+    "containers_team",
+    "containers_as",
+    "govulncheck",
+}
 # who runs the containers scan: the agent's own user (docker through the docker group, the
 # user's own podman) or a second, root instance that scans only containers (root's podman
 # and every user's rootless podman)
@@ -177,6 +185,9 @@ class Machine:
     version: str = ""  # DT project version; empty = the agent probes the OS
     containers_team: str = "dev"  # owner of the container-image projects of the `containers` scan
     containers_as: str = "user"  # CONTAINERS_AS: "root" adds the root, containers-only agent
+    # absolute path of a govulncheck binary on the host: the agent checks its Go binaries'
+    # reachability (#211, docs/reachability.md); "" = off
+    govulncheck: str = ""
     context: AssetContext = AssetContext()  # of the host project (host:<name>)
     # per image name (or glob) running on it: the container projects' context
     images: dict[str, AssetContext] = field(default_factory=dict)
@@ -567,6 +578,11 @@ def _machine(
         raise SystemExit(f"{where}: containers_as must be one of {CONTAINERS_AS}, got {containers_as!r}")
     if containers_as == "root" and ("containers" not in scans or kind != "linux"):
         raise SystemExit(f'{where}: containers_as = "root" needs kind linux and the containers scan')
+    govulncheck = str(settings.get("govulncheck", ""))
+    if govulncheck and (not govulncheck.startswith("/") or ".." in Path(govulncheck).parts):
+        raise SystemExit(f"{where}: govulncheck must be an absolute path, got {govulncheck!r}")
+    if govulncheck and not {"system", "languages"} & set(scans):
+        raise SystemExit(f"{where}: govulncheck needs the system or languages scan (Go binaries)")
     images: dict[str, AssetContext] = {}
     for image, ctx in (settings.get("images") or {}).items():
         if not isinstance(ctx, dict) or set(ctx) - CONTEXT_KEYS:
@@ -587,6 +603,7 @@ def _machine(
         version=str(settings.get("version", "")),
         containers_team=containers_team,
         containers_as=containers_as,
+        govulncheck=govulncheck,
         context=_context(settings, where),
         images=images,
         packages=packages,

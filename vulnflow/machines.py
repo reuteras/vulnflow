@@ -90,6 +90,8 @@ def agent_config(m: Machine, machines: Machines, inv: Inventory, dt_url: str) ->
         "code": code,
         "language_paths": m.language_paths,
         "cpe_map": machines.cpe_map,
+        # older agents ignore it; only the host project's scans use it
+        **({"govulncheck": m.govulncheck} if m.govulncheck and host_project else {}),
     }
 
 

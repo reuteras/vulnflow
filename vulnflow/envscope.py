@@ -61,6 +61,7 @@ SERVICE_KEYS: dict[str, tuple[str, ...]] = {
         "VULNFLOW_PAGE_FORMAT",
         "VULNFLOW_KEV_WEBHOOK_CISA",
         "VULNFLOW_KEV_WEBHOOK_VULNCHECK",
+        "VULNFLOW_GO_REACH",
     ),
 }
 SERVICE_PREFIXES: dict[str, tuple[str, ...]] = {

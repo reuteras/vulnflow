@@ -94,6 +94,13 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   hosts, container image, dependency version), the rest counted. It works on any row with
   purl/source/tier (`findrows.FindingRow`, `report.OpenFinding`); osv.dev only with `--osv`.
   Never add a per-product upstream release lookup (it would show what we run).
+- Go reachability (#211, `docs/reachability.md`): with `govulncheck = "<path>"` on a host in
+  `machines.toml`, the agent's `go_check` runs govulncheck on each Go binary (offline, against
+  the whole vulndb zip cached a day; never its online mode, which asks per module) and adds
+  `vulnflow:govulncheck:*` properties; `vulnflow/goreach.py` (`go-reach`, dt2dojo round after
+  brew-backports, only with `VULNFLOW_GO_REACH=1`) closes module/package level and reopens
+  what it closed when a later scan says symbol. Never close on `symbol` or on a module with
+  an unscanned binary.
 - Needs action (#209): every view opens on P1/P2 and KEV (`fixes.ACTION_TIER`): the reports'
   first section (`report.needs_action_section`: those fixes, and those findings without
   a fix except non-KEV Debian no-fix), `priorities` without `--all`, the TUI's default `p`

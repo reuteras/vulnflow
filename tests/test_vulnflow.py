@@ -4567,6 +4567,10 @@ def test_machines_groups_overrides_and_defaults(tmp_path):
         MACHINES_TOML.replace('version = "pinned-1"', 'containers_as = "root"'),  # no containers
         MACHINES_TOML.replace('kind = "macos"', 'kind = "macos"\ncontainers_as = "root"'),
         MACHINES_TOML.replace('hosts = ["web1", "db1"]', 'hosts = ["web1", "db1"]\ncontainers_as = "x"'),
+        MACHINES_TOML.replace('version = "pinned-1"', 'govulncheck = "bin/govulncheck"'),  # relative
+        MACHINES_TOML.replace('version = "pinned-1"', 'govulncheck = "/opt/../bin/govulncheck"'),
+        # no scan that finds Go binaries
+        MACHINES_TOML.replace('kind = "macos"', 'kind = "macos"\nscans = ["brew"]\ngovulncheck = "/x"'),
     ],
 )
 def test_machines_validation(tmp_path, bad):
@@ -10605,3 +10609,271 @@ def test_tui_opens_on_what_needs_action():
     app.handle(scr, ord("p"))
     app.handle(scr, ord("p"))
     assert app.max_tier == 0
+
+
+# ---- Go reachability with govulncheck (#211) ----------------------------------------------
+
+
+def _govulndb_zip(extra: dict[str, bytes] | None = None) -> bytes:
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("index/db.json", '{"modified": "2026-11-24T15:56:00Z"}')
+        zf.writestr("index/modules.json", "[]")
+        zf.writestr("ID/GO-2021-0113.json", "{}")
+        for name, data in (extra or {}).items():
+            zf.writestr(name, data)
+    return buf.getvalue()
+
+
+def test_agent_govulndb_unpacks_only_the_database_and_caches_a_day(tmp_path):
+    agent = load_agent()
+    evil = {"../evil.json": b"x", "/abs.json": b"x", "ID/../../up.json": b"x", "README": b"x"}
+    agent.unpack_govulndb(_govulndb_zip(evil), tmp_path / "db")
+    files = sorted(str(p.relative_to(tmp_path)) for p in tmp_path.rglob("*") if p.is_file())
+    assert files == ["db/ID/GO-2021-0113.json", "db/index/db.json", "db/index/modules.json"]
+    import io
+    import zipfile
+
+    empty = io.BytesIO()
+    zipfile.ZipFile(empty, "w").close()
+    with pytest.raises(agent.ScanError, match=r"no index/db\.json"):
+        agent.unpack_govulndb(empty.getvalue(), tmp_path / "x")
+    with pytest.raises(agent.ScanError):
+        agent.unpack_govulndb(b"not a zip", tmp_path / "y")
+
+    cache = tmp_path / "cache"
+    fetched = []
+
+    def fetch(url):
+        fetched.append(url)
+        return _govulndb_zip()
+
+    db = agent.govulndb(cache, 1000.0, fetch)
+    assert (db / "index" / "db.json").is_file() and fetched == [agent.GOVULNDB_URL]
+    import os
+
+    os.utime(cache / "govulndb.fetched", (1000, 1000))
+    assert agent.govulndb(cache, 2000.0, fetch) == db and len(fetched) == 1  # within a day
+
+    def down(url):
+        raise agent.ScanError("offline")
+
+    later = 1000.0 + agent.GOVULNDB_MAX_AGE + 1
+    assert agent.govulndb(cache, later, down) == db  # stale, but better than none
+    with pytest.raises(agent.ScanError, match="offline"):
+        agent.govulndb(tmp_path / "fresh-cache", later, down)
+
+
+def _govulncheck_out(findings: list[tuple[str, str, str, str]]) -> str:
+    """govulncheck -json output (v1.10.0's shape, indented objects one after the other):
+    findings are (osv, module, package, function); "" leaves the field out."""
+    msgs: list[dict] = [
+        {"config": {"scanner_version": "v1.10.0", "db_last_modified": "2026-11-24T15:56:00Z"}},
+        {"osv": {"id": "GO-2021-0113", "aliases": ["CVE-2021-38561", "GHSA-ppp9-7jff-5vj2"]}},
+        {"osv": {"id": "GO-2022-1059", "aliases": ["CVE-2022-32149"]}},
+        {"osv": {"id": "GO-2020-0015", "aliases": []}},
+    ]
+    for vid, module, package, function in findings:
+        version = "v1.24.4" if module == "stdlib" else "v0.3.0"
+        t = {"module": module, "version": version}
+        t |= {"package": package} if package else {}
+        t |= {"function": function} if function else {}
+        msgs.append({"finding": {"osv": vid, "fixed_version": "v0.3.7", "trace": [t]}})
+    return "\n".join(json.dumps(m, indent=2) for m in msgs)
+
+
+def test_agent_go_reachability_per_module_across_binaries(tmp_path, monkeypatch):
+    """Each Go binary is checked once; a module gets the highest level over the binaries
+    that carry it, and none at all when one of them couldn't be checked."""
+    agent = load_agent()
+    text = "golang.org/x/text"
+    a, b, c = (tmp_path / n for n in ("a", "b", "c"))
+    for f in (a, b, c):
+        f.write_bytes(b"\x7fELF")
+
+    def comp(name, version, path):
+        loc = {"name": "syft:location:0:path", "value": str(path).lstrip("/")}
+        return {
+            "name": name,
+            "version": version,
+            "purl": f"pkg:golang/{name}@{version}",
+            "properties": [loc],
+        }
+
+    docs = [
+        {"components": [comp(text, "v0.3.0", a), comp("stdlib", "go1.24.4", a)]},
+        {"components": [comp(text, "v0.3.0", b)]},
+        {"components": [comp("golang.org/x/net", "v0.1.0", c)]},
+        {"components": [{"name": "curl", "version": "8", "purl": "pkg:deb/debian/curl@8"}]},
+    ]
+    outs = {
+        str(a): _govulncheck_out(
+            [
+                ("GO-2021-0113", text, "", ""),
+                ("GO-2021-0113", text, f"{text}/language", ""),
+                ("GO-2022-1059", text, "", ""),
+                ("GO-2020-0015", text, "", ""),
+            ]
+        ),
+        str(b): _govulncheck_out(
+            [
+                ("GO-2021-0113", text, "", ""),
+                ("GO-2021-0113", text, f"{text}/language", "Parse"),  # reachable in b
+                ("GO-2022-1059", text, "", ""),
+                ("GO-2022-1059", text, f"{text}/language", ""),
+            ]
+        ),
+    }
+    calls = []
+
+    def fake_run(argv, timeout=0, **kw):
+        calls.append(argv)
+        if argv[-1] == str(c):
+            return 1, "", "govulncheck: not a Go binary"
+        return 0, outs[argv[-1]], ""
+
+    monkeypatch.setattr(agent, "run", fake_run)
+    db = tmp_path / "db"
+    verdicts, notes = agent.go_reachability(docs, "/usr/local/bin/govulncheck", db)
+    assert [x[:5] for x in calls] == [
+        ["/usr/local/bin/govulncheck", "-mode=binary", "-json", "-db", db.as_uri()]
+    ] * 3
+    assert notes == [f"govulncheck {c}: exit 1: govulncheck: not a Go binary"]
+    assert verdicts == {
+        (text, "0.3.0"): {
+            "scanned": "v1.10.0 db 2026-11-24",
+            "GO-2021-0113": ["symbol", f"{text}/language.Parse", "CVE-2021-38561,GHSA-ppp9-7jff-5vj2"],
+            "GO-2022-1059": ["package", f"{text}/language", "CVE-2022-32149"],
+            "GO-2020-0015": ["module", text, ""],
+        },
+        ("stdlib", "1.24.4"): {"scanned": "v1.10.0 db 2026-11-24"},  # checked, nothing affected
+    }  # x/net is left out: its only binary failed
+
+    sbom = agent.merge_boms(docs)
+    assert agent.add_go_reachability(sbom, verdicts) == 2
+    props = {
+        p["name"]: p["value"]
+        for p in sbom["components"][0]["properties"]
+        if p["name"].startswith("vulnflow:")
+    }
+    assert props == {
+        "vulnflow:govulncheck:scanned": "v1.10.0 db 2026-11-24",
+        "vulnflow:govulncheck:GO-2020-0015": f"module {text}",
+        "vulnflow:govulncheck:GO-2021-0113": (
+            f"symbol {text}/language.Parse CVE-2021-38561,GHSA-ppp9-7jff-5vj2"
+        ),
+        "vulnflow:govulncheck:GO-2022-1059": f"package {text}/language CVE-2022-32149",
+    }
+
+    # a missing govulncheck or database is a note, the SBOM still goes out
+    assert agent.go_check({"govulncheck": str(tmp_path / "none")}, docs, sbom) == [
+        f"govulncheck {tmp_path / 'none'} not found"
+    ]
+
+
+def test_agent_config_carries_govulncheck_for_the_host_project(tmp_path):
+    from vulnflow.machines import agent_config
+
+    text = MACHINES_TOML.replace(
+        'version = "pinned-1"', 'version = "pinned-1"\ngovulncheck = "/usr/local/bin/govulncheck"'
+    )
+    inv, m = load_estate(tmp_path, text)
+    assert m.hosts["db1"].govulncheck == "/usr/local/bin/govulncheck"
+    url = "https://vf.tail1.ts.net:8180"
+    assert agent_config(m.hosts["db1"], m, inv, url)["govulncheck"] == "/usr/local/bin/govulncheck"
+    assert "govulncheck" not in agent_config(m.hosts["web1"], m, inv, url)  # off by default
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps(agent_config(m.hosts["db1"], m, inv, url) | {"govulncheck": "bin/x"}))
+    with pytest.raises(SystemExit, match="absolute path"):
+        load_agent().load_config(cfg)
+
+
+def test_go_reach_closes_unreachable_and_reopens_when_reachable(inv, tmp_path):
+    """#211: module level -> CODE_NOT_PRESENT, package level -> CODE_NOT_REACHABLE, symbol
+    stays open; matched by id or alias; a later scan that says reachable opens it again."""
+    from datetime import date
+
+    from vulnflow.goreach import reach
+
+    def uid(comp):
+        return "c-" + comp.replace("/", "_")
+
+    def finding(comp, vid, aliases=(), purl=None):
+        return {"component": {"uuid": uid(comp), "name": comp, "version": "v0.3.0",
+                              "purl": purl or f"pkg:golang/{comp}@v0.3.0"},
+                "vulnerability": {"uuid": f"v-{vid}", "vulnId": vid,
+                                  "aliases": [{"cveId": a} for a in aliases]},
+                "analysis": {}}  # fmt: skip
+
+    text = "golang.org/x/text"
+    projects = [{"uuid": "p1", "name": "host:web1", "version": "debian-13", "active": True,
+                 "tags": [{"name": "team-sysadm"}]}]  # fmt: skip
+    findings = {
+        "p1": [
+            finding(text, "GO-2020-0015"),  # module level: not present
+            finding(text, "GHSA-69ch-w2m2-3vjp"),  # package level, by the advisory's alias
+            finding(text, "CVE-2021-38561"),  # symbol: reachable, stays open
+            finding(text, "GO-2099-0001"),  # govulncheck says nothing: stays open
+            finding("golang.org/x/net", "GO-2020-0015"),  # no properties
+            finding("curl", "GO-2020-0015", purl="pkg:deb/debian/curl@8"),  # not Go
+        ]
+    }
+
+    def prop(name, value):
+        return {"groupName": "vulnflow", "propertyName": f"govulncheck:{name}", "propertyValue": value}
+
+    props = {
+        uid(text): [
+            prop("scanned", "v1.10.0 db 2026-11-24"),
+            prop("GO-2020-0015", f"module {text}"),
+            prop("GO-2022-1059", f"package {text}/language CVE-2022-32149,GHSA-69ch-w2m2-3vjp"),
+            prop("GO-2021-0113", f"symbol {text}/language.Parse CVE-2021-38561,GHSA-ppp9-7jff-5vj2"),
+            {"groupName": "syft", "propertyName": "location:0:path", "propertyValue": "usr/bin/x"},
+        ]
+    }
+    fake = FakePortfolio(projects, findings, props)
+    dt = DependencyTrack("http://dt", "k", transport=fake)
+    ledger = tmp_path / "ignored.jsonl"
+    today = date(2026, 12, 2)
+
+    dry = reach(inv, dt, ledger=ledger, today=today)
+    assert dry.errors == [] and dry.written == [
+        f"sysadm/host:web1@debian-13: {text} GO-2020-0015 <- NOT_AFFECTED (CODE_NOT_PRESENT)",
+        f"sysadm/host:web1@debian-13: {text} GHSA-69ch-w2m2-3vjp <- NOT_AFFECTED (CODE_NOT_REACHABLE)",
+    ]
+    assert not ledger.exists() and [c for c in fake.calls if c[0] == "PUT"] == []
+    assert [c[1] for c in fake.calls if c[1].endswith("/property")] == [  # once per Go component
+        f"api/v1/component/{uid(text)}/property",
+        f"api/v1/component/{uid('golang.org/x/net')}/property",
+    ]
+
+    rep = reach(inv, dt, apply=True, ledger=ledger, today=today)
+    assert rep.errors == [] and len(rep.written) == 2 and rep.reopened == []
+    a = fake.analyses[("p1", uid(text), "v-GO-2020-0015")]
+    assert (a["analysisState"], a["analysisJustification"]) == ("NOT_AFFECTED", "CODE_NOT_PRESENT")
+    assert a["analysisComments"][0]["comment"] == (
+        f"govulncheck v1.10.0 db 2026-11-24: GO-2020-0015 no vulnerable package of {text} is in the "
+        "binary; automatic, dt2dojo; reviewed 2026-12-02 via vulnflow"
+    )
+    b = fake.analyses[("p1", uid(text), "v-GHSA-69ch-w2m2-3vjp")]
+    assert b["analysisJustification"] == "CODE_NOT_REACHABLE" and b["isSuppressed"]
+    assert ("p1", uid(text), "v-CVE-2021-38561") not in fake.analyses
+    assert reach(inv, dt, apply=True, ledger=ledger, today=today).written == []  # suppressed now
+
+    # the binary was rebuilt and now calls the function: open again
+    props[uid(text)][2] = prop(
+        "GO-2022-1059", f"symbol {text}/language.Parse CVE-2022-32149,GHSA-69ch-w2m2-3vjp"
+    )
+    again = reach(inv, dt, ledger=ledger, today=today)
+    assert again.reopened == [
+        f"sysadm/host:web1@debian-13: {text} GHSA-69ch-w2m2-3vjp <- reachable now: open again"
+    ]
+    rep = reach(inv, dt, apply=True, ledger=ledger, today=today)
+    assert rep.errors == [] and len(rep.reopened) == 1
+    b = fake.analyses[("p1", uid(text), "v-GHSA-69ch-w2m2-3vjp")]
+    assert not b["isSuppressed"]
+    assert fake.analyses[("p1", uid(text), "v-GO-2020-0015")]["isSuppressed"]  # untouched
+    assert reach(inv, dt, apply=True, ledger=ledger, today=today).reopened == []  # done once
