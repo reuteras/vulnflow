@@ -365,7 +365,8 @@ class App:
     rows: list[FindingRow] = field(default_factory=list)
     team: str = ""
     min_sev: str = ""
-    max_tier: int = 0  # Findings: `p` steps through all, P1, P1-P2, P1-P3
+    # Findings: opens on what needs action, P1-P2 (#209); `p` steps through P1-P3, all, P1
+    max_tier: int = 2
     text: str = ""
     pos: int = 0
     top: int = 0
@@ -470,7 +471,7 @@ class App:
                 attr = curses.A_REVERSE if self.top + i == self.pos else 0
                 _put(scr, 2 + len(notes) + i, alert_line(a, w), w, attr)
         elif self.tab == 0:
-            tier = f"<=P{self.max_tier}" if self.max_tier else "all"
+            tier = f"<=P{self.max_tier} (p: more)" if self.max_tier else "all"
             filt = (
                 f"team={self.team or 'all'} tier={tier} severity>={self.min_sev or 'any'} "
                 f"text={self.text or '-'}"

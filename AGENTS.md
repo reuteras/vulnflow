@@ -94,6 +94,11 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   hosts, container image, dependency version), the rest counted. It works on any row with
   purl/source/tier (`findrows.FindingRow`, `report.OpenFinding`); osv.dev only with `--osv`.
   Never add a per-product upstream release lookup (it would show what we run).
+- Needs action (#209): every view opens on P1/P2 and KEV (`fixes.ACTION_TIER`): the reports'
+  first section (`report.needs_action_section`: those fixes, and those findings without
+  a fix except non-KEV Debian no-fix), `priorities` without `--all`, the TUI's default `p`
+  filter. The long tail is counted; the weekly's "Patch speed" (`report.cadence_section`)
+  reads first-seen dates that both report kinds keep in `report-state.json` (`cadence`).
 - Unmapped Go advisories (#210, `vulnflow/gomap.py`): an OSV `GO-*` record with the Go
   database's "could not be automatically mapped" note is checked against the aliased GITHUB
   record's ranges in DT (through `ranking.VectorCache`, which keeps a record's PURL ranges

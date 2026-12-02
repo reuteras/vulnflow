@@ -579,7 +579,8 @@ def _priorities(a: argparse.Namespace, inv: Inventory, data_dir: Path) -> int:
         a.team,
         machines=machines,
     )
-    rows = [r for r in rows if r.tier <= a.tier]
+    max_tier = 4 if a.all else a.tier
+    rows = [r for r in rows if r.tier <= max_tier]
     if a.json:
         print(json.dumps([asdict(r) for r in rows], indent=2))
     else:
@@ -589,7 +590,11 @@ def _priorities(a: argparse.Namespace, inv: Inventory, data_dir: Path) -> int:
                 f" | {'; '.join(r.reasons)}"
             )
         counts = {t: sum(1 for r in rows if r.tier == t) for t in (1, 2, 3, 4)}
-        print("  " + ", ".join(f"P{t}: {n}" for t, n in counts.items() if t <= a.tier), file=sys.stderr)
+        print(
+            "  " + ", ".join(f"P{t}: {n}" for t, n in counts.items() if t <= max_tier), file=sys.stderr
+        )
+        if max_tier < 4:
+            print(f"  P{max_tier + 1}-P4 not shown: --all lists them", file=sys.stderr)
     for msg in errors:
         print(f"  error {msg}", file=sys.stderr)
     return 1 if errors else 0
@@ -1268,20 +1273,30 @@ def _fixes(a: argparse.Namespace, inv: Inventory) -> int:
     return 1 if fx.errors else 0
 
 
-def _fixes_section(a: argparse.Namespace, dt: DependencyTrack, current: dict, kev: dict) -> Any:
-    """The report's Fixes section. The Debian tracker is refreshed like everywhere else (at
-    most once a day, falling back to the old copy), and a failure is an error line, not a
-    missing report."""
+def _fix_sections(
+    a: argparse.Namespace, dt: DependencyTrack, current: dict, kev: dict, weekly: bool
+) -> tuple[list, Any]:
+    """The report's Needs action section (and the weekly's full Fixes list), with the
+    grouped fixes for the rest of the report (None when they could not be built). The
+    Debian tracker is refreshed like everywhere else (at most once a day, falling back to
+    the old copy), and a failure is an error line, not a missing report."""
     from . import report as rp
     from .debian import DebianTracker
     from .fixes import FixLookup, group_fixes
 
     tracker = DebianTracker(Path(a.data_dir))
+
+    def is_kev(f: Any) -> bool:
+        return f.vuln_id.upper() in kev
+
     try:
-        fx = group_fixes(current.values(), FixLookup(dt, tracker), lambda f: f.vuln_id.upper() in kev)
+        fx = group_fixes(current.values(), FixLookup(dt, tracker), is_kev)
     except Exception as e:  # a report must still go out
-        return rp.error_section("Fixes", str(e))
-    return rp.fixes_section(fx, tracker.age_days)
+        return [rp.error_section("Needs action", str(e))], None
+    sections = [rp.needs_action_section(fx, is_kev, tracker.age_days)]
+    if weekly:
+        sections.append(rp.fixes_section(fx, tracker.age_days))
+    return sections, fx
 
 
 def _context_sections(inv: Inventory, a: argparse.Namespace, dt: DependencyTrack, current: dict) -> list:
@@ -1378,7 +1393,10 @@ def _report(a: argparse.Namespace, inv: Inventory) -> int:
                 except Exception:  # a missing path must not stop the report
                     return []
 
-            sections.append(_fixes_section(a, dt, current, kev))
+            from .fixes import NO_FIX
+
+            fix_secs, fx = _fix_sections(a, dt, current, kev, weekly)
+            sections += fix_secs
             sections.append(
                 rp.findings_section(
                     mine.get("findings"),
@@ -1387,16 +1405,22 @@ def _report(a: argparse.Namespace, inv: Inventory) -> int:
                     weekly=weekly,
                     links=rp.Links(env("DD_SITE_URL"), _dt_ui_url()),
                     paths=on_disk,
+                    quiet={f.key for f in fx.waiting.get(NO_FIX, [])} if fx else (),
                 )
             )
             mine["findings"] = {k: f.to_json() for k, f in current.items()}
+            # patch speed (#209): first-seen dates in both kinds' runs, the table weekly
+            if fx is not None:
+                cadence = state["cadence"] = rp.update_cadence(
+                    state.get("cadence"), fx, current, kev, date.today()
+                )
+                if weekly:
+                    sections.append(rp.cadence_section(cadence, fx, current, date.today()))
             if weekly:
                 sections += _context_sections(inv, a, dt, current)
 
     machines = load_machines(a.machines, inv.teams)
     if machines.triage_rules:
-        from datetime import date
-
         expired = sorted(n for n, r in machines.triage_rules.items() if r.review_by < date.today())
         try:
             text = (Path(a.data_dir) / "ignored.jsonl").read_text(encoding="utf-8")
@@ -1498,7 +1522,14 @@ def build_parser() -> argparse.ArgumentParser:
         "(docs/exposure.md), with the reasons",
     )
     pz.add_argument("--team", help="only this team")
-    pz.add_argument("--tier", type=int, default=4, choices=(1, 2, 3, 4), help="up to this tier (4)")
+    pz.add_argument(
+        "--tier",
+        type=int,
+        default=2,
+        choices=(1, 2, 3, 4),
+        help="up to this tier (2: what needs action)",
+    )
+    pz.add_argument("--all", action="store_true", help="every tier, P1-P4 (same as --tier 4)")
     pz.add_argument("--json", action="store_true")
     sub.add_parser(
         "schema",

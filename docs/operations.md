@@ -142,7 +142,7 @@ The same data without a browser, on the server (over ssh):
 | --- | --- |
 | `1`-`5` | tabs: Findings, Alerts (the receiver's log, newest first), Hosts (last SBOM upload), Updates (`check-updates`), Fixes (`vulnflow fixes` for the findings loaded) |
 | `j`/`k`, arrows, PgUp/PgDn | move |
-| `/`, `t`, `s`, `p` | filter findings by text (CVE, component, project), team, minimum severity, tier (P1, P1-P2, P1-P3, all; threat and asset context, [Step 2](exposure.md#step-2-in-use)) |
+| `/`, `t`, `s`, `p` | filter findings by text (CVE, component, project), team, minimum severity, tier (opens on P1-P2; `p` steps to P1-P3, all, P1; threat and asset context, [Step 2](exposure.md#step-2-in-use)) |
 | Enter | the finding: project, component, purl, description, KEV, where on disk |
 | `/`, `t`, `p`, `e` (Alerts) | filter alerts by text (CVE, title, project, description), team, tier (P1, P1-P2, P1-P3, all), KEV only |
 | `n` (Alerts) | show all logged changes, not only those that notified ([Which changes notify](concepts.md#which-changes-notify)); each line says why: `new`, `kev`, `worse`, `fol` (followed) or `log` (logged only) |
@@ -304,9 +304,19 @@ a newer one is uploaded and the old one no longer is.
 
 ```bash
 python3 -m vulnflow fixes                            # what to change, and how many findings each change closes
-python3 -m vulnflow priorities --tier 2              # P1 and P2 findings, every team, with reasons
+python3 -m vulnflow priorities                       # P1 and P2 findings, every team, with reasons
+python3 -m vulnflow priorities --all                 # every tier, P1-P4
 python3 -m vulnflow priorities --team sysadm --json  # one team, for scripts
 ```
+
+Every view opens on what needs action: a fix that closes a P1/P2 or KEV finding, and a
+P1/P2 or KEV finding no fix closes (mitigate it, or accept the risk with a review date).
+That is the daily report's first section, what `priorities` lists without `--all`, and
+what the TUI's Findings tab shows until `p` widens it; `fixes` heads the two parts. The
+rest is the long tail: counted, and in the weekly report followed as patch speed
+([Email reports](#email-reports)). P1/P2 findings that wait for a Debian fix are counted,
+not listed, unless they are in KEV: there is nothing to do until the fix lands, and then
+they come back as a package fix.
 
 The tier combines the threat (KEV, EPSS, CVSS) with the project's exposure and criticality
 from `machines.toml` ([Exposure and criticality](exposure.md#step-2-in-use)).
@@ -330,7 +340,8 @@ line closes every advisory on that component version. Fixed versions come from
 Dependency-Track's record of each vulnerability (GitHub, OSV); `--osv` also asks osv.dev
 for the ones DT has none for, which sends those package URLs to osv.dev. Whether a newer
 upstream release already contains a fix (a binary that still bundles an old module) is not
-checked. The daily and weekly reports open with the first 15 fixes.
+checked. The reports' "Needs action" lists the P1/P2 and KEV fixes; the weekly report also
+lists the first 15 of all fixes.
 
 ### A finding in a dependency
 
@@ -528,6 +539,19 @@ python3 -m vulnflow env-set <<<'VULNFLOW_REPORT_TO=you@example.org'
 ./vulnflow.sh report weekly       # send one now
 ./vulnflow.sh report daily --always   # a daily even when there is nothing to act on
 ```
+
+Both reports open with **Needs action** ([What to fix first](#what-to-fix-first)): the
+fixes that close a P1/P2 or KEV finding, the P1/P2 or KEV findings no fix closes, and one
+line each for the long tail. New findings that wait for a Debian fix are counted, not
+listed, and don't make a quiet daily go out (KEV ones are listed).
+
+The weekly adds the full fixes list and **Patch speed**, per team: how long the oldest
+fix that could be applied has waited, how many hosts and images with open findings have
+nothing left to apply, KEV findings still open (and the oldest) and how long the ones closed
+in the last 90 days took, and how many findings wait for somebody else's fix (Debian, no
+fixed version recorded, Go pseudo-versions). The days count from when a report first saw
+the fix or the KEV finding (`cadence` in `data/report-state.json`, written by both kinds),
+so they start at 0 after an upgrade.
 
 New findings are listed internet-facing or exploited first, then those on a `critical`
 asset, then the rest, and each has a **Projects** column: how many projects have that

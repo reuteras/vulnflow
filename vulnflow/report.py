@@ -15,10 +15,15 @@ Sections:
     updates    check-updates lines that need action (daily) or all of them (weekly)
     alerts     P1/P2 alerts the receiver logged since the last report of this kind
                (OpenCVE watch path)
+    needs action  the fixes that close a P1/P2 or KEV finding and the P1/P2 or KEV
+               findings no fix closes; the long tail as counts (#209). The weekly adds
+               every fix (#208)
     findings   Dependency-Track findings that are new or gone since the last report of
-               this kind (match path). The daily lists new critical/high/KEV ones; the
-               weekly lists those, counts the rest and the resolved ones, and adds the
-               open totals per team
+               this kind (match path). The daily lists new critical/high/KEV ones (those
+               waiting for a Debian fix only counted, unless KEV); the weekly lists those,
+               counts the rest and the resolved ones, and adds the open totals per team
+    patch speed  weekly, per team: age of the oldest applicable fix, projects with nothing
+               to apply, KEV findings open and their time to close, what waits upstream
     context    weekly: accepted risks (eol/certified projects, their open P1/P2 and review
                dates; one past its date is flagged), vendor systems (open findings and
                the age of the oldest) and projects without context
@@ -57,7 +62,7 @@ from urllib.parse import quote
 
 from .clients import DependencyTrack, DTProject, project_label
 from .config import AssetContext, Inventory, Machines
-from .fixes import Fixes
+from .fixes import NO_FIX, UPSTREAM, Fix, Fixes
 from .machines import host_scans, project_name
 from .patches import open_findings
 from .ranking import VectorCache, rank_finding
@@ -446,7 +451,11 @@ def findings_section(
     weekly: bool,
     links: Links | None = None,
     paths: Callable[[str], list[str]] | None = None,
+    quiet: Collection[str] = (),
 ) -> Section:
+    """New and gone findings. `quiet` are the keys of findings that wait for Debian (no-fix):
+    new ones are counted, not listed, and don't make a quiet daily go out (#209), unless
+    they are in KEV."""
     s = Section("Dependency-Track findings")
     if previous is None:
         s.blocks.append(
@@ -460,6 +469,8 @@ def findings_section(
     gone = previous.keys() - current.keys()
     # new P1/P2 (threat and asset context, ranking.py), and as before critical/high/KEV
     important = [f for f in new if f.severity in IMPORTANT or f.vuln_id in kev or 0 < f.tier <= 2]
+    waiting = [f for f in important if f.key in quiet and f.vuln_id not in kev]
+    important = [f for f in important if f not in waiting]
     important.sort(
         key=lambda f: (
             report_group(f, kev),
@@ -476,7 +487,8 @@ def findings_section(
         Para(
             f"**{len(new)}** new, **{len(gone)}** resolved or suppressed since the last "
             f"{'weekly' if weekly else 'daily'} report; **{len(important)}** new "
-            "P1/P2, critical, high or KEV."
+            "P1/P2, critical, high or KEV"
+            + (f" (and {len(waiting)} that wait for a Debian fix, not listed)." if waiting else ".")
         )
     )
     if important:
@@ -518,25 +530,15 @@ def findings_section(
     return s
 
 
-# ---- fixes (#208) ---------------------------------------------------------------------
+# ---- fixes (#208) and what needs action (#209) ------------------------------------------
 
 FIXES_MAX = 15  # fixes listed in the report; `vulnflow fixes` lists all
+URGENT_MAX = 10  # P1/P2/KEV findings without a fix listed (grouped by vulnerability)
 
 
-def fixes_section(fx: Fixes, tracker_age: float | None = None) -> Section:
-    """What to change and what it closes, before the per-finding changes: the open findings
-    come down to these actions, the rest is counted as waiting. Not `notable`: the list is
-    standing, and new P1/P2 findings make the report go out on their own."""
-    s = Section("Fixes")
-    listed = sum(g.findings for g in fx.groups)
-    s.blocks.append(
-        Para(
-            f"**{len(fx.groups)}** fix(es) close **{listed}** of {fx.total} open findings; "
-            f"{fx.total - listed} have nothing to do yet. `vulnflow fixes` lists them all."
-        )
-    )
+def _fix_rows(groups: list[Fix]) -> list[list[str]]:
     rows = []
-    for g in fx.groups[:FIXES_MAX]:
+    for g in groups[:FIXES_MAX]:
         changes = "; ".join(f"{c} → {v}" for c, v in sorted(g.changes.items()))
         projects = g.projects
         rows.append(
@@ -549,8 +551,105 @@ def fixes_section(fx: Fixes, tracker_age: float | None = None) -> Section:
                 ", ".join(g.teams),
             ]
         )
+    return rows
+
+
+FIX_HEADER = ["Tier", "KEV", "Closes", "Fix", "Projects", "Team"]
+
+
+def _urgent_rows(rows: list[Any], is_kev: Callable[[Any], bool]) -> list[list[str]]:
+    """P1/P2/KEV findings without a fix, one line per vulnerability and component version."""
+    by: dict[tuple[str, str, str], list[Any]] = {}
+    for r in rows:
+        by.setdefault((r.vuln_id, r.component, r.version), []).append(r)
+
+    def order(item: tuple[tuple[str, str, str], list[Any]]) -> tuple[bool, int, str]:
+        k, rs = item
+        return (not any(is_kev(r) for r in rs), min(r.tier or 9 for r in rs), k[0])
+
+    out = []
+    for (vuln, comp, version), rs in sorted(by.items(), key=order)[:URGENT_MAX]:
+        tier = min(r.tier or 9 for r in rs)
+        projects = sorted({r.project for r in rs})
+        out.append(
+            [
+                f"**P{tier}**" if tier < 9 else "",
+                "KEV" if any(is_kev(r) for r in rs) else "",
+                code(vuln),
+                f"{code(comp)} {version}".strip(),
+                str(len(projects)) if len(projects) > 1 else projects[0],
+                ", ".join(sorted({r.team for r in rs})),
+            ]
+        )
+    if len(by) > URGENT_MAX:
+        out.append(["", "", f"... and {len(by) - URGENT_MAX} more", "", "", ""])
+    return out
+
+
+def needs_action_section(
+    fx: Fixes, is_kev: Callable[[Any], bool], tracker_age: float | None = None
+) -> Section:
+    """The report's first findings section (#209): the fixes that close a P1/P2 or KEV
+    finding, and the P1/P2/KEV findings no fix closes (a mitigation or an accepted risk).
+    The rest is one line each. Not `notable`: the list is standing, and new P1/P2 findings
+    make the report go out on their own."""
+    s = Section("Needs action")
+    urgent = fx.needs_action()
+    unfixed = fx.urgent_without_fix(is_kev)
+    other = [g for g in fx.groups if not g.needs_action]
+    s.blocks.append(
+        Para(
+            f"**{len(urgent)}** fix(es) close a P1/P2 or KEV finding; **{len(unfixed)}** "
+            "P1/P2 or KEV finding(s) have no fix to apply."
+        )
+    )
+    if urgent:
+        s.blocks.append(Table(FIX_HEADER, _fix_rows(urgent)))
+        if len(urgent) > FIXES_MAX:
+            s.blocks.append(Para(f"... and {len(urgent) - FIXES_MAX} more: `vulnflow fixes`."))
+    if unfixed:
+        s.blocks.append(Para("No fix to apply (mitigate, or accept the risk with a review date):"))
+        s.blocks.append(
+            Table(
+                ["Tier", "KEV", "Vulnerability", "Component", "Projects", "Team"],
+                _urgent_rows(unfixed, is_kev),
+            )
+        )
+    rest = []
+    if other:
+        closes = sum(g.findings for g in other)
+        rest.append(
+            f"{closes} finding(s) closed by {len(other)} lower-priority fix(es) (`vulnflow fixes`)"
+        )
+    debian_urgent = fx.urgent_waiting_for_debian(is_kev)
+    rest += [
+        f"{n} {name}" + (f" ({debian_urgent} P1/P2)" if name == NO_FIX and debian_urgent else "")
+        for name, n in fx.buckets.items()
+    ]
+    if rest:
+        s.blocks.append(Para(f"Of the {fx.total} open findings, the long tail:"))
+        s.blocks.append(Items(rest))
+    if tracker_age is not None and tracker_age >= 2:
+        s.blocks.append(Para(f"Debian tracker data is {int(tracker_age)} days old."))
+    if fx.errors:
+        s.blocks.append(Para(f"Errors: {'; '.join(fx.errors[:3])[:300]}"))
+    return s
+
+
+def fixes_section(fx: Fixes, tracker_age: float | None = None) -> Section:
+    """Every fix and what it closes (the weekly report, after "Needs action"): the open
+    findings come down to these actions, the rest is counted as waiting. Not `notable`."""
+    s = Section("Fixes")
+    listed = sum(g.findings for g in fx.groups)
+    s.blocks.append(
+        Para(
+            f"**{len(fx.groups)}** fix(es) close **{listed}** of {fx.total} open findings; "
+            f"{fx.total - listed} have nothing to do yet. `vulnflow fixes` lists them all."
+        )
+    )
+    rows = _fix_rows(fx.groups)
     if rows:
-        s.blocks.append(Table(["Tier", "KEV", "Closes", "Fix", "Projects", "Team"], rows))
+        s.blocks.append(Table(FIX_HEADER, rows))
         if len(fx.groups) > FIXES_MAX:
             s.blocks.append(Para(f"... and {len(fx.groups) - FIXES_MAX} more."))
     if fx.buckets:
@@ -559,6 +658,141 @@ def fixes_section(fx: Fixes, tracker_age: float | None = None) -> Section:
         s.blocks.append(Para(f"Debian tracker data is {int(tracker_age)} days old."))
     if fx.errors:
         s.blocks.append(Para(f"Errors: {'; '.join(fx.errors[:3])[:300]}"))
+    return s
+
+
+# ---- patch speed (#209) ------------------------------------------------------------------
+
+KEV_WINDOW_DAYS = 90  # KEV findings closed this long ago still count in the time-to-close
+
+
+def _day(s: str) -> date | None:
+    try:
+        return date.fromisoformat(s)
+    except (TypeError, ValueError):
+        return None
+
+
+def update_cadence(
+    old: dict[str, Any] | None,
+    fx: Fixes,
+    current: dict[str, OpenFinding],
+    kev: Collection[str],
+    today: date,
+) -> dict[str, Any]:
+    """The first-seen dates the patch-speed table needs, kept in report-state.json under
+    `cadence` (shared by the daily and the weekly report). A fix is keyed on what it changes
+    (`Fix.key`), so a newer fix version for the same package keeps its age; a KEV finding on
+    the finding key. A KEV finding that is gone (fixed, or closed in triage) moves to
+    `kev_closed` with the days it was open; those older than KEV_WINDOW_DAYS are dropped.
+    Only call this with a complete list of findings: a partial one would close everything
+    it missed. When some fix lookups failed (`fx.errors`), fixes it didn't see are kept, not
+    dropped, so their ages don't restart."""
+    old = old or {}
+    day = today.isoformat()
+    fixes_old = old.get("fixes") or {}
+    fixes = {g.key: str(fixes_old.get(g.key) or day) for g in fx.groups if g.key}
+    if fx.errors:
+        fixes = {**fixes_old, **fixes}
+    kev_old: dict[str, str] = dict(old.get("kev_open") or {})
+    kev_open = {k: str(kev_old.get(k) or day) for k, f in current.items() if f.vuln_id.upper() in kev}
+    closed = [
+        c
+        for c in old.get("kev_closed") or []
+        if isinstance(c, list)
+        and len(c) == 3
+        and (_day(c[2]) or today).toordinal() > today.toordinal() - KEV_WINDOW_DAYS
+    ]
+    for k, first in kev_old.items():
+        if k not in kev_open:
+            start = _day(first) or today
+            closed.append([k.split("|", 1)[0], (today - start).days, day])
+    return {
+        "since": str(old.get("since") or day),
+        "fixes": fixes,
+        "kev_open": kev_open,
+        "kev_closed": closed,
+    }
+
+
+def cadence_section(
+    cadence: dict[str, Any],
+    fx: Fixes,
+    current: dict[str, OpenFinding],
+    today: date,
+) -> Section:
+    """Weekly, per team: how far behind the fixes we could apply are, instead of a count of
+    findings. Oldest open fix, the hosts and images with nothing left to apply (of those
+    with open findings), KEV findings open and their time to close, and what waits for
+    somebody else's fix (Debian no-fix, no fixed version recorded, Go pseudo-versions)."""
+    s = Section("Patch speed")
+
+    def age(first: str) -> int:
+        return (today - (_day(first) or today)).days
+
+    fix_age: dict[str, int] = {}
+    pending: dict[str, set[str]] = {}
+    for g in fx.groups:
+        for r in g.rows:
+            pending.setdefault(r.team, set()).add(r.project)
+        days = age(str((cadence.get("fixes") or {}).get(g.key, "")))
+        for t in g.teams:
+            fix_age[t] = max(fix_age.get(t, 0), days)
+    projects: dict[str, set[str]] = {}
+    for f in current.values():
+        projects.setdefault(f.team, set()).add(f.project)
+    kev_open: dict[str, list[int]] = {}
+    for k, first in (cadence.get("kev_open") or {}).items():
+        kev_open.setdefault(k.split("|", 1)[0], []).append(age(first))
+    kev_closed: dict[str, list[int]] = {}
+    for team, days, _ in cadence.get("kev_closed") or []:
+        kev_closed.setdefault(str(team), []).append(int(days))
+    waiting: dict[str, Counter[str]] = {}
+    for name in UPSTREAM:
+        for r in fx.waiting.get(name, []):
+            waiting.setdefault(r.team, Counter())[name] += 1
+
+    def closed(days: list[int]) -> str:
+        if not days:
+            return "-"
+        d = sorted(days)
+        return f"{len(d)}: median {d[len(d) // 2]} d, max {d[-1]} d"
+
+    teams = sorted(set(projects) | set(kev_closed) | set(kev_open))
+    rows = [
+        [
+            t,
+            f"{fix_age[t]} d" if t in fix_age else "none",
+            f"{len(projects.get(t, set()) - pending.get(t, set()))} of {len(projects.get(t, set()))}",
+            f"{len(kev_open[t])} (oldest {max(kev_open[t])} d)" if t in kev_open else "0",
+            closed(kev_closed.get(t, [])),
+            *(str(waiting.get(t, Counter())[name]) for name in UPSTREAM),
+        ]
+        for t in teams
+    ]
+    s.blocks.append(
+        Para(
+            f"Days count from when a report first saw the fix or the KEV finding "
+            f"(since {cadence.get('since', today.isoformat())}). Nothing to apply: projects "
+            "with open findings none of which a fix closes."
+        )
+    )
+    if rows:
+        s.blocks.append(
+            Table(
+                [
+                    "Team",
+                    "Oldest open fix",
+                    "Nothing to apply",
+                    "KEV open",
+                    f"KEV closed ({KEV_WINDOW_DAYS} d)",
+                    "Waiting: Debian",
+                    "No fix recorded",
+                    "Go pseudo-version",
+                ],
+                rows,
+            )
+        )
     return s
 
 

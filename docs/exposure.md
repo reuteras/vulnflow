@@ -281,9 +281,9 @@ Dependency-Track, only for projects with context, and caches it in `cvss-vectors
 the data directory (refreshed after 30 days). Each tier has its reasons, e.g. `in CISA KEV;
 internet; critical asset`.
 
-Where it shows: `python3 -m vulnflow priorities [--team T] [--tier N] [--json]` lists the
-findings by tier with the reasons; the TUI's Findings tab sorts by tier and filters with
-`p`; the email reports list new P1/P2 findings (with critical, high and KEV ones as before),
+Where it shows: `python3 -m vulnflow priorities [--team T] [--tier N | --all] [--json]` lists
+the findings by tier with the reasons (P1 and P2 unless `--tier`/`--all`); the TUI's Findings
+tab sorts by tier and opens on P1-P2 (`p` widens it); the email reports list new P1/P2 findings (with critical, high and KEV ones as before),
 with the tier and reasons, and a new P1 or P2 makes the daily report go out.
 
 ## Step 3 in use
