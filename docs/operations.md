@@ -429,6 +429,18 @@ python3 -m vulnflow disputed --json > disputed.json
 python3 -m vulnflow ignore --from disputed.json --state FALSE_POSITIVE            # dry run, then --apply
 ```
 
+`UNMAPPED-GO`: a Go advisory the Go vulnerability database couldn't map to the product's
+releases. Its report says so ("could not be automatically mapped to standard Go module
+versions"), and its ranges are left open, so every version matches. This happens for products
+whose releases aren't Go module versions, such as Grafana (2026-12-02: 41 findings on
+Grafana 13.3.2, four of them P2 on old CVEs' EPSS, all false). vulnflow checks the installed
+version against the aliased GitHub advisory's ranges, which Dependency-Track mirrors and which
+carry the real release numbers. Inside a range, nothing changes. Outside all of them, or with
+no GitHub ranges to check, the finding is listed here and ranked P4 at most, with the reason
+(so it isn't posted to chat and doesn't make the report). A version that can't be compared
+counts as affected, and a KEV entry is never lowered. Close them the same way, after a look
+at the GitHub advisory.
+
 ### 3. Investigated by hand
 
 A wrong product, a misread version range, code that is not in the build or never reached:

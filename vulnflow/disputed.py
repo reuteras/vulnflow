@@ -23,6 +23,10 @@ made matches; for a CVE older than `any_version_years` (2) that is almost always
 error (seen: cpe:2.3:a:apple:safari:* on 72 Safari CVEs from 2005-2012, matching Safari 27.2).
 Recent ones are not flagged: "every version, no fix yet" can be true.
 
+UNMAPPED-GO: a Go advisory the Go database couldn't map to the product's releases (gomap.py,
+e.g. Grafana), whose aliased GitHub advisory ranges in Dependency-Track don't include the
+installed version, or that has none to check. Ranking caps these at P4.
+
 A marker is a signal for review, not a verdict. Who disputes it varies (sometimes the
 maintainer says "working as intended", sometimes a vendor disputes a researcher). The rows
 use the same shape as `vulnflow debian --json`, so after review `vulnflow ignore` can apply
@@ -48,6 +52,9 @@ from typing import Any
 
 from .clients import DependencyTrack
 from .config import Inventory
+from .duplicates import vulnerability_ids
+from .gomap import MARKER as UNMAPPED_GO
+from .gomap import compact_ranges, is_unmapped, unmapped_reason
 from .net import Http, Transport
 from .patches import cve_id, open_findings
 
@@ -60,7 +67,7 @@ FEED_URL = "https://nvd.nist.gov/feeds/json/cve/2.0"
 # NVD cveTags worth a review; `exclusively-hosted-service` cannot be in an SBOM
 NVD_TAGS = {"disputed": "DISPUTED", "unsupported-when-assigned": "UNSUPPORTED"}
 _CVE = re.compile(r"CVE-(\d{4})-\d+$")
-_ORDER = {"REJECT": 0, "DISPUTED": 1, "UNSUPPORTED": 2, "ANY-VERSION": 3}
+_ORDER = {"REJECT": 0, "DISPUTED": 1, "UNSUPPORTED": 2, "ANY-VERSION": 3, "UNMAPPED-GO": 4}
 INDEX_FORMAT = 2  # bump when the cached per-year index gains fields; old ones are rebuilt
 
 
@@ -355,6 +362,18 @@ def disputed_findings(
     errors: list[str] = []
     checked = unchecked = 0
     records: dict[tuple[str, str], str] = {}  # description lookups for findings without one
+    github: dict[str, list[list[str]] | None] = {}  # GHSA id -> its PURL ranges (gomap.py)
+
+    def github_ranges(ghsa: str) -> list[list[str]] | None:
+        if ghsa not in github:
+            try:
+                rec = dt.vulnerability("GITHUB", ghsa)
+            except Exception as e:
+                errors.append(f"GITHUB/{ghsa}: {e}")
+                rec = None
+            github[ghsa] = compact_ranges(rec) if rec is not None else None
+        return github[ghsa]
+
     for key, proj, f in open_findings(inv, dt, team, errors):
         v: dict[str, Any] = f.get("vulnerability") or {}
         src, vid = str(v.get("source") or ""), str(v.get("vulnId") or "")
@@ -363,13 +382,13 @@ def disputed_findings(
         checked += 1
         hit: tuple[str, str] | None = None
         where = "in its CVE record"
+        desc = str(v.get("description") or "")
         cve = cve_id(vid)  # DT's OSV source names Debian's records DEBIAN-CVE-...
         if nvd is not None and cve:
             if not nvd.knows(cve):
                 unchecked += 1
             hit, where = nvd.flag(cve), "in NVD"
         if hit is None:
-            desc = str(v.get("description") or "")
             if not desc and src:
                 if (src, vid) not in records:
                     try:
@@ -388,6 +407,31 @@ def disputed_findings(
             )
             if why:
                 where, hit = "in NVD", ("ANY-VERSION", why)
+        if hit is None and src == "OSV" and is_unmapped({"vulnId": vid, "description": desc}):
+            why = unmapped_reason(
+                str(c.get("purl") or ""),
+                str(c.get("version") or ""),
+                vulnerability_ids(v),
+                github_ranges,
+            )
+            if why:
+                rows.append(
+                    DisputedFinding(
+                        team=key,
+                        project=proj.name,
+                        project_version=proj.version,
+                        component=c.get("name", ""),
+                        version=c.get("version", ""),
+                        vuln_id=vid,
+                        severity=v.get("severity", ""),
+                        marker=UNMAPPED_GO,
+                        reason=f"{vid}: {why}",
+                        project_uuid=proj.uuid,
+                        component_uuid=str(c.get("uuid") or ""),
+                        vuln_uuid=str(v.get("uuid") or ""),
+                    )
+                )
+            continue
         if hit is None:
             continue
         marker, text = hit
