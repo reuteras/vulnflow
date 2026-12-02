@@ -49,7 +49,7 @@ from .findrows import (  # re-exported: the TUI's names before #198 moved them
 )
 from .machines import host_scans, project_name
 from .net import Http
-from .triage import ACCEPT_RESPONSES, apply_ignores
+from .triage import ACCEPT_RESPONSES, apply_ignores, refresh_touched_metrics
 from .where import paths_of
 
 TABS = ("Findings", "Alerts", "Hosts", "Updates")
@@ -955,6 +955,7 @@ def make_writer(
         written, skipped, kept, errors = apply_ignores(
             session[0], items, d.state, d.justification, ledger=ledger, response=d.response
         )
+        errors += refresh_touched_metrics(session[0], (i.project_uuid for i in written))
         done = {(i.project_uuid, i.component_uuid, i.vuln_uuid) for i in [*written, *skipped]}
         msg = f"{len(written)} written, {len(skipped)} already {d.state}"
         if kept:

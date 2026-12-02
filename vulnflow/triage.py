@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -262,6 +263,29 @@ def apply_ignores(
         except Exception as e:
             errors.append(f"{it.label}: {it.component} {it.vuln_id}: {e}")
     return written, skipped, kept, errors
+
+
+def refresh_touched_metrics(http: Http, project_uuids: Iterable[str]) -> list[str]:
+    """Recalculate the metrics of the projects a manual write touched, then the portfolio
+    totals, like the end of a `dt2dojo` round (`jobs.refresh_metrics`). DT 5.2.2 does this
+    itself only once a day, so without it `ignore`, `unignore` and the TUI's mark leave the
+    dashboard a day behind DefectDojo. Same endpoints as `DependencyTrack.
+    refresh_project_metrics` / `refresh_portfolio_metrics` (PORTFOLIO_MANAGEMENT; the admin
+    session has it). Nothing touched, nothing refreshed. Returns errors, never raises."""
+    uuids = sorted(set(project_uuids))
+    if not uuids:
+        return []
+    errors: list[str] = []
+    for uuid in uuids:
+        try:
+            http.get(f"api/v1/metrics/project/{uuid}/refresh")
+        except Exception as e:
+            errors.append(f"metrics of project {uuid}: {e}")
+    try:
+        http.get("api/v1/metrics/portfolio/refresh")
+    except Exception as e:
+        errors.append(f"portfolio metrics: {e}")
+    return errors
 
 
 # ------------------------------------------------------------------------------- undo
