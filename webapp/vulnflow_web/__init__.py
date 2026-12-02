@@ -89,8 +89,9 @@ ul.plain { display: block; list-style: disc; padding-left: 1.2rem; }
 .filters input, .filters select, .filters button { font-size: 16px; padding: .35rem .5rem; }
 .filters input { flex: 1 1 12rem; }
 .decide label { display: block; margin: .8rem 0 .25rem; font-size: 14px; }
-.decide label.choice { display: flex; gap: .5rem; align-items: center; margin: .4rem 0;
+.decide label.choice { display: flex; gap: .5rem; align-items: flex-start; margin: .4rem 0;
   font-size: 16px; color: var(--fg); }
+.decide label.choice input { flex: none; margin: .3rem 0 0; }
 .decide select, .decide textarea, .decide input[type=date] { width: 100%; box-sizing: border-box;
   font-size: 16px; padding: .45rem; }
 .decide button { width: 100%; font-size: 17px; padding: .75rem; margin: 1rem 0; }
@@ -531,11 +532,18 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
         tier_n = int(tier) if tier in ("0", "1", "2", "3") else 0
         page = request.args.get("page", "1")
         page_n = max(int(page), 1) if page.isdigit() else 1
+        # hide findings with a decision waiting for dt2dojo; remembered in the session
+        if request.args.get("hq") in ("0", "1"):
+            session["hide_queued"] = request.args["hq"] == "1"
+        hide_queued = bool(session.get("hide_queued"))
         loaded = findings.get(reload=request.args.get("reload") == "1")
+        pending = {s.request.key for s in queue_statuses() if not s.outcome}
         rows = [r for r in filter_rows(loaded.rows, team, "", q, tier_n) if r.team in visible]
+        n_queued = sum(1 for r in rows if r.key in pending)
+        if hide_queued:
+            rows = [r for r in rows if r.key not in pending]
         first = (page_n - 1) * triage_view.PAGE
         shown = rows[first : first + triage_view.PAGE]
-        pending = {s.request.key for s in queue_statuses() if not s.outcome}
         here = {"q": q, "team": team, "tier": tier_n}
         age = int(time.time() - loaded.at) if loaded.at else 0
         return render_template(
@@ -555,6 +563,9 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
             queued=request.args.get("queued", "")[:40],
             finding_url=triage_view.finding_url,
             reload_url=triage_page_url(**here, reload=1),
+            hide_queued=hide_queued,
+            n_queued=n_queued,
+            toggle_url=triage_page_url(**here, hq="0" if hide_queued else "1"),
             prev_url=triage_page_url(**here, page=page_n - 1) if page_n > 1 else "",
             next_url=triage_page_url(**here, page=page_n + 1)
             if first + triage_view.PAGE < len(rows)
