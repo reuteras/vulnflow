@@ -104,6 +104,10 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   so a viewer sees only their teams' places. The file is bind-mounted (rw into dt2dojo, ro
   into `web`, created by `glue_compose`): rewrite it **in place**, never rename; the reader
   retries a half-written file. Never give `web` the tracker, `data/` or a DT key for this.
+  Each fix links upstream (`vulnflow/purllinks.py`: a fixed mapping from purl, image name
+  and the image's OCI labels, which the agent keeps in its `vulnflow-image` data component)
+  and to our tools (built by `fixes_view.Tools` from the page's browser-facing URLs). Never
+  fetch anything to find a link; a label is shown only as an absolute http(s) URL.
 - Go reachability (#211, `docs/reachability.md`): with `govulncheck = "<path>"` on a host in
   `machines.toml`, the agent's `go_check` runs govulncheck on each Go binary (offline, against
   the whole vulndb zip cached a day; never its online mode, which asks per module) and adds

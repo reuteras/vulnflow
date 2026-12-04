@@ -212,6 +212,16 @@ team's places and findings. The list is what the last `dt2dojo` round wrote to
 page asks whether `dt2dojo` is running. Clients' findings that are neither KEV nor P1 are
 left out, as in the reports. `dt2dojo --no-fixes-file` skips writing it.
 
+Each fix links to where the component is made, to check for a newer release: the Debian
+package tracker, the Go module's repository and pkg.go.dev, the PyPI/npm/crates.io/
+RubyGems/Maven/Homebrew page, and for a container image its own source and homepage labels
+(`org.opencontainers.image.source` / `.url`, kept by the agent) and its Docker Hub or Quay
+page. "Our tools" opens each vulnerability in the triage list, Dependency-Track, OpenCVE,
+DefectDojo and its public record (osv.dev or Debian's security tracker), and each place in
+Dependency-Track. The links are built from what vulnflow already has, without asking any
+of those sites; the page sends no referrer, so a site you open learns only what you open.
+An image scanned by an older agent has no labels yet: it gets them with its next upload.
+
 ## Tab completion
 
 `./vulnflow.sh completion` prints a completion script for bash and zsh (zsh through its

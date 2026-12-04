@@ -151,6 +151,7 @@ class OpenFinding:
     exposure: str = ""  # the asset's context when ranked ("" = unknown)
     criticality: str = ""
     attributed: float = 0.0  # when DT first matched it (epoch s; earliest over versions); 0 = ?
+    project_uuid: str = ""  # for the image's labels (fixfile,)
 
     @property
     def key(self) -> str:
@@ -378,6 +379,7 @@ def collect_findings(
             exposure=exposure,
             criticality=criticality,
             attributed=_attributed(f),
+            project_uuid=p.uuid,
         )
         old = out.get(of.key)
         if old is None or 0 < of.tier < (old.tier or 9):

@@ -2800,6 +2800,7 @@ class FakePortfolio:
         self.projects = {p["uuid"]: p for p in projects}
         self.findings = findings  # project uuid -> findings (analysis in "analysis")
         self.properties = properties or {}  # component uuid -> DT property list
+        self.named: dict[tuple[str, str], list[dict]] = {}  # (project, name) -> components
         self.analyses: dict[tuple[str, str, str], dict] = {}
         self.calls: list[tuple[str, str]] = []
 
@@ -2826,6 +2827,8 @@ class FakePortfolio:
             return ok({"version": "1.2", "project": {"uuid": uuid}, "findings": self.findings[uuid]})
         if path.startswith("api/v1/component/") and path.endswith("/property"):
             return ok(self.properties.get(path.split("/")[3], []))
+        if path == "api/v1/component/identity":
+            return ok(self.named.get((q["project"], q["name"]), []))
         if path.startswith("api/v1/finding/project/"):
             fs = self.findings[path.rsplit("/", 1)[1]]
             if q.get("suppressed") != "true":
@@ -11579,6 +11582,16 @@ def _fix_portfolio() -> tuple[Any, list[str]]:
         "GHSA-kev": {"affectedComponents": [], "patchedVersions": ""},
     }  # fmt: skip
     reads: list[str] = []
+    # the agent's vulnflow-image component of container:web; the url label isn't http(s)
+    portfolio.named[("a", "vulnflow-image")] = [{"uuid": "img-a", "name": "vulnflow-image"}]
+    portfolio.properties["img-a"] = [
+        {
+            "groupName": "vulnflow",
+            "propertyName": "image:source",
+            "propertyValue": "https://github.com/acme/web",
+        },
+        {"groupName": "vulnflow", "propertyName": "image:url", "propertyValue": "javascript:alert(1)"},
+    ]
 
     def transport(method, url, headers, body, timeout):
         if "/api/v1/vulnerability/source/" in url:
@@ -11626,9 +11639,22 @@ def test_fixes_file_is_written_per_team_and_reads_records_from_the_cache(inv, tm
         "kev": False,
         "needs_action": False,
         "vulnerabilities": ["GHSA-fix"],
+        "sources": {"GHSA-fix": "GITHUB"},
+        "links": [["Docker Hub", "https://hub.docker.com/_/db"]],
         "carrier": "",
-        "teams": {"sysadm": {"findings": 1, "projects": ["container:db@1"]}},
+        "teams": {
+            "sysadm": {
+                "findings": 1,
+                "projects": ["container:db@1"],
+                "components": {"container:db@1": "c-undici"},
+            }
+        },
     }
+    # the image's own source label first, then its registry page; never the bad url label
+    assert images["container:web@1: update or rebuild the image"]["links"] == [
+        ["source", "https://github.com/acme/web"],
+        ["Docker Hub", "https://hub.docker.com/_/web"],
+    ]
     assert doc["without_fix"] == [
         {
             "vuln_id": "GHSA-kev",
@@ -11637,6 +11663,8 @@ def test_fixes_file_is_written_per_team_and_reads_records_from_the_cache(inv, tm
             "tier": 1,
             "kev": True,
             "why": "no fixed version recorded",
+            "source": "GITHUB",
+            "links": [["npm", "https://www.npmjs.com/package/lodash"]],
             "teams": {"dev": ["container:web@1"]},
         }
     ]
@@ -11892,3 +11920,128 @@ def test_fixes_wait_for_upstream_when_every_carrier_is_current():
     fx = group_fixes(rows, lookup_with({"web1": current}), lambda r: r.kev)
     assert [g.title for g in fx.groups] == ["github.com/go-jose/go-jose/v4 v4.1.5 -> 4.1.6"]
     assert fx.groups[0].carrier == ""
+
+
+def test_purl_links_map_package_urls_offline():
+    from vulnflow.purllinks import purl_links
+
+    assert purl_links(
+        "pkg:deb/debian/libssl3t64@3.5.1-1?arch=amd64&upstream=openssl&distro=debian-13"
+    ) == [("Debian tracker", "https://tracker.debian.org/pkg/openssl")]
+    assert purl_links("pkg:deb/ubuntu/curl@8.5.0") == [
+        ("Launchpad", "https://launchpad.net/ubuntu/+source/curl")
+    ]
+    assert purl_links("pkg:golang/github.com/containerd/containerd/v2@v2.1.0#api") == [
+        ("repository", "https://github.com/containerd/containerd"),
+        ("pkg.go.dev", "https://pkg.go.dev/github.com/containerd/containerd/v2"),
+    ]
+    assert purl_links("pkg:golang/golang.org/x/net@v0.30.0")[0] == (
+        "repository",
+        "https://github.com/golang/net",
+    )
+    assert purl_links("pkg:golang/stdlib@go1.24.4") == [
+        ("Go releases", "https://go.dev/doc/devel/release")
+    ]
+    assert purl_links("pkg:pypi/Jinja2@3.1.4") == [("PyPI", "https://pypi.org/project/Jinja2/")]
+    assert purl_links("pkg:npm/%40babel/core@7.0.0") == [
+        ("npm", "https://www.npmjs.com/package/@babel/core")
+    ]
+    assert purl_links("pkg:cargo/rustls@0.23.0") == [("crates.io", "https://crates.io/crates/rustls")]
+    assert purl_links("pkg:maven/org.apache.logging.log4j/log4j-core@2.14.0") == [
+        ("Maven Central", "https://central.sonatype.com/artifact/org.apache.logging.log4j/log4j-core")
+    ]
+    assert purl_links("pkg:brew/jq@1.7.1") == [("Homebrew", "https://formulae.brew.sh/formula/jq")]
+    # nothing to say: no guessing
+    assert purl_links("pkg:generic/busybox@1.37.0") == [] and purl_links("") == []
+    assert purl_links("pkg:rpm/redhat/bash@5.1-1.el9") == []
+
+
+def test_image_label_and_advisory_links():
+    from vulnflow.purllinks import advisory_link, image_links, label_links
+
+    assert image_links("nginx") == [("Docker Hub", "https://hub.docker.com/_/nginx")]
+    assert image_links("docker.io/library/postgres") == [
+        ("Docker Hub", "https://hub.docker.com/_/postgres")
+    ]
+    assert image_links("grafana/grafana") == [("Docker Hub", "https://hub.docker.com/r/grafana/grafana")]
+    assert image_links("quay.io/keycloak/keycloak") == [
+        ("Quay", "https://quay.io/repository/keycloak/keycloak")
+    ]
+    assert image_links("ghcr.io/acme/app") == [("GitHub", "https://github.com/acme")]
+    assert image_links("registry.example.net:5000/app") == []
+    # labels are the image author's: only absolute http(s) URLs, no credentials or spaces
+    assert label_links("https://github.com/acme/app", "https://github.com/acme/app") == [
+        ("source", "https://github.com/acme/app")
+    ]
+    for bad in (
+        "javascript:alert(1)",
+        "git@github.com:a/b.git",
+        "https://u:p@x.org/",
+        "https://x.org/a b",
+        "/rel",
+    ):
+        assert label_links(bad, "") == []
+    assert advisory_link("DEBIAN-CVE-2026-1") == (
+        "Debian security tracker",
+        "https://security-tracker.debian.org/tracker/CVE-2026-1",
+    )
+    assert advisory_link("GHSA-abcd-efgh-ijkl") == (
+        "osv.dev",
+        "https://osv.dev/vulnerability/GHSA-abcd-efgh-ijkl",
+    )
+    assert advisory_link("INTERNAL-1") is None
+
+
+def test_agent_keeps_the_image_labels_in_a_data_component():
+    agent = load_agent()
+    doc = {
+        "metadata": {
+            "properties": [
+                {"name": "syft:image:labels:maintainer", "value": "someone"},
+                {
+                    "name": "syft:image:labels:org.opencontainers.image.source",
+                    "value": "https://github.com/acme/app",
+                },
+                {"name": "syft:image:labels:org.opencontainers.image.version", "value": "1.2.3"},
+                {"name": "syft:image:labels:org.opencontainers.image.url", "value": "x" * 501},
+            ]
+        },
+        "components": [],
+    }
+    assert agent.image_status([doc]) == {
+        "type": "data",
+        "bom-ref": "vulnflow-image",
+        "name": "vulnflow-image",
+        "properties": [
+            {"name": "vulnflow:image:source", "value": "https://github.com/acme/app"},
+            {"name": "vulnflow:image:version", "value": "1.2.3"},
+        ],
+    }
+    assert agent.image_status([{"components": []}]) is None
+    # same name as the server reads
+    from vulnflow import purllinks
+
+    assert agent.IMAGE_COMPONENT == purllinks.IMAGE_COMPONENT
+    assert purllinks.IMAGE_SOURCE in agent.IMAGE_LABELS.values()
+    assert purllinks.IMAGE_URL in agent.IMAGE_LABELS.values()
+
+
+def test_fixes_file_image_label_failure_is_counted_not_fatal(inv, tmp_path):
+    from vulnflow import fixfile
+    from vulnflow.ranking import Ranker, VectorCache
+
+    transport, _ = _fix_portfolio()
+
+    def failing(method, url, headers, body, timeout):
+        if "/api/v1/component/identity" in url:
+            return Response(500, b"boom", {})
+        return transport(method, url, headers, body, timeout)
+
+    dt = DependencyTrack("http://dt", "k", transport=failing)
+    ranker = Ranker(inv.rules, {"GHSA-KEV": {}}, VectorCache(dt, tmp_path / "cvss-vectors.json"))
+    written, errors = fixfile.update(inv, dt, tmp_path, None, ranker, None)
+    assert written and len(errors) == 1 and errors[0].startswith("image labels:")
+    doc = json.loads((tmp_path / fixfile.FILE).read_text())
+    assert doc["errors"][0].startswith("3 image label lookup(s) failed")
+    web = next(f for f in doc["fixes"] if f["fix"].startswith("container:web@1"))
+    assert web["links"] == [["Docker Hub", "https://hub.docker.com/_/web"]]
