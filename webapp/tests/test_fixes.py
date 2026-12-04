@@ -130,3 +130,70 @@ def test_page_needs_a_login(tmp_path, monkeypatch):
     with c.session_transaction() as s:
         s.clear()
     assert c.get("/fixes").headers["Location"].endswith("/login")
+
+
+def linked_doc() -> dict[str, Any]:
+    d = doc()
+    fix = d["fixes"][0]
+    fix["sources"] = {"DEBIAN-CVE-2026-1": "OSV"}
+    fix["links"] = [
+        ["Debian tracker", "https://tracker.debian.org/pkg/libxml2"],
+        ["bad", "javascript:alert(1)"],  # the file is ours, but the page still checks
+    ]
+    fix["teams"]["ops"]["components"] = {"host:web1@13": "c-1"}
+    d["without_fix"][0]["source"] = "NVD"
+    d["without_fix"][0]["links"] = [["Debian tracker", "https://tracker.debian.org/pkg/openssl"]]
+    return d
+
+
+ENV = {
+    "DT_PUBLIC_UI_URL": "https://vf.example.ts.net:8181",
+    "OPENCVE_URL": "https://vf.example.ts.net:8480",
+    "DD_SITE_URL": "https://vf.example.ts.net:8443",
+}
+
+
+def test_view_links_upstream_and_our_tools():
+    tools = fixes_view.Tools.from_env(ENV, triage=True)
+    v = fixes_view.build(linked_doc(), {"ops"}, now=NOW, tools=tools)
+    f = v.urgent[0]
+    assert f.links == [("Debian tracker", "https://tracker.debian.org/pkg/libxml2")]
+    assert f.vuln_links == [
+        fixes_view.VulnLinks(
+            "DEBIAN-CVE-2026-1",
+            [
+                ("Triage", "/triage?q=DEBIAN-CVE-2026-1"),
+                (
+                    "Dependency-Track",
+                    "https://vf.example.ts.net:8181/vulnerabilities/OSV/DEBIAN-CVE-2026-1",
+                ),
+                ("OpenCVE", "https://vf.example.ts.net:8480/cve/CVE-2026-1"),
+                ("DefectDojo", "https://vf.example.ts.net:8443/simple_search?query=DEBIAN-CVE-2026-1"),
+                ("Debian security tracker", "https://security-tracker.debian.org/tracker/CVE-2026-1"),
+            ],
+        )
+    ]
+    assert f.places == [
+        fixes_view.Place("host:web1@13", "https://vf.example.ts.net:8181/components/c-1"),
+        fixes_view.Place("host:web2@13", ""),
+    ]
+    w = v.without_fix[0]
+    assert w.links == [("Debian tracker", "https://tracker.debian.org/pkg/openssl")]
+    assert (
+        "Dependency-Track",
+        "https://vf.example.ts.net:8181/vulnerabilities/NVD/CVE-2026-9",
+    ) in w.tools
+    # an older file and no service URLs: no links, nothing breaks
+    plain = fixes_view.build(doc(), {"ops"}, now=NOW).urgent[0]
+    assert plain.links == [] and plain.places[0].url == ""
+    assert [x for x in plain.vuln_links[0].links if x[0] != "Debian security tracker"] == []
+
+
+def test_page_shows_the_links(tmp_path, monkeypatch):
+    c = make(tmp_path, monkeypatch, ["vulnflow-ops-viewer"], json.dumps(linked_doc()))
+    page = c.get("/fixes").data.decode()
+    assert 'href="https://tracker.debian.org/pkg/libxml2"' in page
+    assert "javascript:" not in page
+    assert "<details><summary>Our tools</summary>" in page
+    assert 'href="https://security-tracker.debian.org/tracker/CVE-2026-9"' not in page  # no "DEBIAN-" id
+    assert 'href="https://osv.dev/vulnerability/CVE-2026-9"' in page

@@ -15,15 +15,26 @@ only their teams' places:
      "fixes": [{"kind": "package", "fix": "libxml2 (trixie) -> 2.9.14-1", "changes": [],
                 "tier": 2, "kev": false, "needs_action": true,
                 "vulnerabilities": ["DEBIAN-CVE-2026-1"],
-                "teams": {"sysadm": {"findings": 2, "projects": ["host:web1@13", ...]}}}],
+                "sources": {"DEBIAN-CVE-2026-1": "OSV"},
+                "links": [["Debian tracker", "https://tracker.debian.org/pkg/libxml2"]],
+                "teams": {"sysadm": {"findings": 2, "projects": ["host:web1@13", ...],
+                                     "components": {"host:web1@13": "<DT component uuid>"}}}}],
      "without_fix": [{"vuln_id": "CVE-...", "component": "openssl", "version": "3.0.15",
                       "tier": 1, "kev": true, "why": "no fixed version recorded",
+                      "source": "NVD", "links": [...],
                       "teams": {"sysadm": ["host:web1@13"]}}],
      "waiting": {"Debian has no fix yet": {"sysadm": 12}},
      "errors": []}
 
 `without_fix` is what the reports call P1/P2 or KEV findings without a fix
 (`Fixes.urgent_without_fix`), one entry per vulnerability and component version.
+
+`links` say where the component is made (`purllinks`): from the package URLs, and
+for an image from its name and the OCI labels the agent keeps in its `vulnflow-image`
+component (two DT requests per image fix, failures counted, never a failed round).
+`sources` and `components` let the page link to Dependency-Track's vulnerability and
+component pages; the page builds those links from its own browser-facing URLs. The fields
+are additions to format 1: a page that doesn't know them shows no links.
 
 The file is bind-mounted from the host into dt2dojo (read-write) and the page (read-only),
 which pins its inode: it is rewritten **in place**, never replaced by a rename. A reader
@@ -40,6 +51,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from . import purllinks
 from .fixes import Fix, Fixes
 
 FILE = "fixes.json"
@@ -48,18 +60,77 @@ WITHOUT_FIX_MAX = 200  # P1/P2/KEV findings without a fix kept in the file
 READ_TRIES = 3
 
 
+LINKS_MAX = 6  # upstream links per fix
+
+
+def _place(r: Any) -> str:
+    return f"{r.project}@{r.project_version}" if r.project_version else r.project
+
+
 def _team_places(rows: list[Any]) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
     for r in rows:
-        t = out.setdefault(r.team, {"findings": 0, "projects": set()})
+        t = out.setdefault(r.team, {"findings": 0, "projects": set(), "components": {}})
         t["findings"] += 1
-        t["projects"].add(f"{r.project}@{r.project_version}" if r.project_version else r.project)
+        t["projects"].add(_place(r))
+        if getattr(r, "component_uuid", ""):
+            t["components"].setdefault(_place(r), r.component_uuid)
     return {
-        k: {"findings": v["findings"], "projects": sorted(v["projects"])} for k, v in sorted(out.items())
+        k: {
+            "findings": v["findings"],
+            "projects": sorted(v["projects"]),
+            "components": dict(sorted(v["components"].items())),
+        }
+        for k, v in sorted(out.items())
     }
 
 
-def _fix(g: Fix) -> dict[str, Any]:
+ImageLabels = Callable[[str], list[purllinks.Link]]  # project uuid -> its label links
+
+
+def image_labels(dt: Any, errors: list[str]) -> ImageLabels:
+    """The `vulnflow-image` component's source/url labels of a container project, read once
+    per project; a failure is counted in `errors` and gives no links."""
+    from .brewfix import prop
+
+    cache: dict[str, list[purllinks.Link]] = {}
+
+    def get(project_uuid: str) -> list[purllinks.Link]:
+        if not project_uuid:
+            return []
+        if project_uuid not in cache:
+            links: list[purllinks.Link] = []
+            try:
+                comp = next(iter(dt.components_named(project_uuid, purllinks.IMAGE_COMPONENT)), None)
+                if comp is not None:
+                    props = dt.component_properties(str(comp.get("uuid")))
+                    links = purllinks.label_links(
+                        prop(props, purllinks.IMAGE_SOURCE), prop(props, purllinks.IMAGE_URL)
+                    )
+            except Exception as e:
+                errors.append(f"image labels: {e}")
+            cache[project_uuid] = links
+        return cache[project_uuid]
+
+    return get
+
+
+def fix_links(g: Fix, labels: ImageLabels | None = None) -> list[purllinks.Link]:
+    """Where the fix's components are made: an image's labels and registry first, then
+    each package URL's page."""
+    out: list[purllinks.Link] = []
+    if g.kind == "image" and g.rows:
+        r = g.rows[0]
+        if labels is not None:
+            out += labels(getattr(r, "project_uuid", ""))
+        out += purllinks.image_links(r.project.removeprefix("container:"))
+        return purllinks.dedupe(out, LINKS_MAX)  # its packages are the image's business
+    for r in g.rows:
+        out += purllinks.purl_links(r.purl)
+    return purllinks.dedupe(out, LINKS_MAX)
+
+
+def _fix(g: Fix, labels: ImageLabels | None = None) -> dict[str, Any]:
     return {
         "kind": g.kind,
         "fix": g.title,
@@ -68,13 +139,19 @@ def _fix(g: Fix) -> dict[str, Any]:
         "kev": g.kev,
         "needs_action": g.needs_action,
         "vulnerabilities": sorted({r.vuln_id for r in g.rows}),
+        "sources": {r.vuln_id: r.source for r in sorted(g.rows, key=lambda x: x.vuln_id) if r.source},
+        "links": [list(link) for link in fix_links(g, labels)],
         "carrier": g.carrier,
         "teams": _team_places(g.rows),
     }
 
 
 def snapshot(
-    fx: Fixes, is_kev: Callable[[Any], bool], at: datetime, tracker_age: float | None
+    fx: Fixes,
+    is_kev: Callable[[Any], bool],
+    at: datetime,
+    tracker_age: float | None,
+    labels: ImageLabels | None = None,
 ) -> dict[str, Any]:
     """The file's content (see the module docstring)."""
     bucket_of = {id(r): name for name, rows in fx.waiting.items() for r in rows}
@@ -97,6 +174,8 @@ def snapshot(
                 "tier": min(tiers) if tiers else 0,
                 "kev": any(is_kev(r) for r in rows),
                 "why": bucket_of.get(id(rows[0]), ""),
+                "source": rows[0].source,
+                "links": [list(link) for link in purllinks.dedupe(purllinks.purl_links(rows[0].purl))],
                 "teams": {t: sorted(p) for t, p in sorted(places.items())},
             }
         )
@@ -111,7 +190,7 @@ def snapshot(
         "format": FORMAT,
         "at": at.astimezone(UTC).isoformat(timespec="seconds"),
         "tracker_age_days": None if tracker_age is None else round(tracker_age, 2),
-        "fixes": [_fix(g) for g in fx.groups],
+        "fixes": [_fix(g, labels) for g in fx.groups],
         "without_fix": without[:WITHOUT_FIX_MAX],
         "waiting": waiting,
         "errors": fx.errors[:20],
@@ -183,5 +262,12 @@ def update(
     if ranker.vectors is not None:
         ranker.vectors.save()  # the records read for the fixes, for the next round
     age = getattr(tracker, "age_days", None)
-    write(data_dir / FILE, snapshot(fx, is_kev, now or datetime.now(UTC), age))
-    return True, fx.errors[:5]
+    label_errors: list[str] = []
+    doc = snapshot(fx, is_kev, now or datetime.now(UTC), age, image_labels(dt, label_errors))
+    if label_errors:  # links are a convenience: say so once, keep the round going
+        doc["errors"] = [
+            *doc["errors"],
+            f"{len(label_errors)} image label lookup(s) failed: {label_errors[0]}",
+        ][:20]
+    write(data_dir / FILE, doc)
+    return True, [*fx.errors, *label_errors[:1]][:5]

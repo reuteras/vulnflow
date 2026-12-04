@@ -18,6 +18,7 @@
 
 <h3>Needs action ({{ v.urgent|length }})</h3>
 <p class="url">Fixes that close a P1/P2 or KEV finding.</p>
+{% macro linklist(links) %}{% for name, url in links %}<a href="{{ url }}">{{ name }}</a>{% if not loop.last %} · {% endif %}{% endfor %}{% endmacro %}
 {% macro fixlist(items) %}
 <ul class="findings">
 {% for f in items %}
@@ -28,6 +29,16 @@
   {% if f.carrier %}<span>{{ f.carrier }}</span>{% endif %}
   <span class="url">{{ f.teams|join(", ") }} · {{ f.projects[:6]|join(", ") }}{% if f.projects|length > 6 %} and {{ f.projects|length - 6 }} more{% endif %}</span>
   <span class="url">{{ f.vulnerabilities[:5]|join(", ") }}{% if f.vulnerabilities|length > 5 %} and {{ f.vulnerabilities|length - 5 }} more{% endif %}</span>
+  {% if f.links %}<span>Upstream: {{ linklist(f.links) }}</span>{% endif %}
+  {% if f.vuln_links or f.places %}
+  <details><summary>Our tools</summary>
+  <ul class="plain">
+  {% for x in f.vuln_links %}<li>{{ x.vuln_id }}{% if x.links %}: {{ linklist(x.links) }}{% endif %}</li>{% endfor %}
+  {% if f.vulnerabilities|length > f.vuln_links|length %}<li>… and {{ f.vulnerabilities|length - f.vuln_links|length }} more</li>{% endif %}
+  {% for p in f.places %}<li>{% if p.url %}<a href="{{ p.url }}">{{ p.name }}</a>{% else %}{{ p.name }}{% endif %}</li>{% endfor %}
+  </ul>
+  </details>
+  {% endif %}
 </div></li>
 {% else %}
 <li>None.</li>
@@ -46,6 +57,8 @@
   <strong>{{ w.vuln_id }}</strong>
   <span>{{ w.component }} {{ w.version }}{% if w.why %} · {{ w.why }}{% endif %}</span>
   <span class="url">{{ w.projects[:6]|join(", ") }}{% if w.projects|length > 6 %} and {{ w.projects|length - 6 }} more{% endif %}</span>
+  {% if w.links %}<span>Upstream: {{ linklist(w.links) }}</span>{% endif %}
+  {% if w.tools %}<span>{{ linklist(w.tools) }}</span>{% endif %}
 </div></li>
 {% endfor %}
 </ul>

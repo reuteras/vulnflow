@@ -52,6 +52,11 @@ What Homebrew itself says is out of date (`outdated` and the newest version in t
 `brew info` output) goes into one `data` component, vulnflow-client-status, for the
 weekly report's patch compliance of clients (#213).
 
+Image links: a container's SBOM keeps the image's own OCI labels
+org.opencontainers.image.source / .url / .version / .revision (syft 1.57.2 writes them as
+`syft:image:labels:<key>` properties of the SBOM's metadata, which merge_boms drops) in one
+`data` component, vulnflow-image, so the start page's fixes can link to the image's project.
+
 Carriers (#217): a component found inside a binary (a Go module in /usr/bin/containerd) gets
 `vulnflow:carrier`, the packages that carry its files and whether the host's package index
 has a newer version: "apt containerd.io 2.4.2-4 current 2026-12-02" (dpkg's file lists and
@@ -787,6 +792,40 @@ def brew_status(info: Doc, index: str = "") -> Doc | None:
     return {"type": "data", "bom-ref": CLIENT_STATUS, "name": CLIENT_STATUS, "properties": props}
 
 
+IMAGE_COMPONENT = "vulnflow-image"  # the DATA component with the image's OCI labels
+IMAGE_LABEL_PREFIX = "syft:image:labels:"
+IMAGE_LABELS = {  # OCI annotation -> our property
+    "org.opencontainers.image.source": "vulnflow:image:source",
+    "org.opencontainers.image.url": "vulnflow:image:url",
+    "org.opencontainers.image.version": "vulnflow:image:version",
+    "org.opencontainers.image.revision": "vulnflow:image:revision",
+}
+IMAGE_LABEL_MAX = 500  # characters; DT 5.2.2 keeps 1024 per property value
+
+
+def image_status(docs: list[Doc]) -> Doc | None:
+    """A CycloneDX `data` component with the image's OCI labels from syft's SBOM metadata
+    (the first value of each); None when the image has none of them. No package URL or CPE,
+    so no findings. The values are the image author's: vulnflow checks them before it
+    shows one as a link."""
+    found: dict[str, str] = {}
+    for d in docs:
+        for p in (d.get("metadata") or {}).get("properties") or []:
+            name = str(p.get("name") or "")
+            ours = (
+                IMAGE_LABELS.get(name[len(IMAGE_LABEL_PREFIX) :])
+                if name.startswith(IMAGE_LABEL_PREFIX)
+                else None
+            )
+            value = str(p.get("value") or "").strip()
+            if ours and value and len(value) <= IMAGE_LABEL_MAX and ours not in found:
+                found[ours] = value
+    if not found:
+        return None
+    props = [{"name": k, "value": v} for k, v in sorted(found.items())]
+    return {"type": "data", "bom-ref": IMAGE_COMPONENT, "name": IMAGE_COMPONENT, "properties": props}
+
+
 # ---------------------------------------------------------------- carriers (#217)
 # A bundled dependency (a Go module in /usr/bin/containerd) is fixed when the package that
 # carries the binary ships a release with the fix. Whether the package manager has a newer
@@ -1455,9 +1494,11 @@ def collect_containers(cfg: Doc) -> tuple[list[Result], list[str]]:
         except ScanError as e:
             errors.append(f"container:{name}: {e}")
             continue
-        results.append(
-            Result(f"container:{name}", version, merge_boms(docs), spec["tags"], ["containers"])
-        )
+        sbom = merge_boms(docs)
+        labels = image_status(docs)
+        if labels is not None:
+            sbom["components"].append(labels)
+        results.append(Result(f"container:{name}", version, sbom, spec["tags"], ["containers"]))
     return results, errors
 
 

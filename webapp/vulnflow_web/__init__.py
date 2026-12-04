@@ -723,7 +723,13 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
             "fixes.html",
             available=True,
             problem=problem,
-            v=fixes_view.build(doc, visible, team) if doc is not None else None,
+            v=(
+                fixes_view.build(
+                    doc, visible, team, tools=fixes_view.Tools.from_env(env, triage=findings is not None)
+                )
+                if doc is not None
+                else None
+            ),
             teams=sorted(visible),
             team=team,
             stale_hours=fixes_view.STALE_HOURS,

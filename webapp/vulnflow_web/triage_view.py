@@ -121,12 +121,20 @@ def dt_ui_url(env: dict[str, str]) -> str:
 
 
 def links(r: FindingRow, env: dict[str, str]) -> list[tuple[str, str]]:
+    from vulnflow.purllinks import advisory_link, purl_links
     from vulnflow.web import browser_url
 
     out = []
     dt = browser_url(dt_ui_url(env))
     if dt and r.component_uuid:
         out.append(("Dependency-Track", f"{dt}/components/{quote(r.component_uuid)}"))
+    if dt and r.source and r.vuln_id:
+        out.append(
+            (
+                "DT vulnerability",
+                f"{dt}/vulnerabilities/{quote(r.source, safe='')}/{quote(r.vuln_id, safe='')}",
+            )
+        )
     opencve = browser_url(env.get("OPENCVE_URL", ""))
     cve = r.vuln_id.upper().removeprefix("DEBIAN-")
     if opencve and cve.startswith("CVE-"):
@@ -134,7 +142,10 @@ def links(r: FindingRow, env: dict[str, str]) -> list[tuple[str, str]]:
     dojo = browser_url(env.get("DD_SITE_URL", ""))
     if dojo:
         out.append(("DefectDojo", f"{dojo}/simple_search?query={quote(r.vuln_id, safe='')}"))
-    return out
+    public = advisory_link(r.vuln_id)
+    if public:
+        out.append(public)
+    return [*out, *purl_links(r.purl)]  # where the component is made
 
 
 def siblings(rows: list[FindingRow], r: FindingRow, teams: set[str]) -> list[FindingRow]:
