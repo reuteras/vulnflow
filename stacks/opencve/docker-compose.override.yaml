@@ -14,6 +14,12 @@
 # (Celery queue and report scratch data only), so switching keeps nothing persistent.
 # Exact tag so Dependabot (docker-compose, /stacks/opencve) can propose updates.
 #
+# nginx: upstream uses nginx:trixie (30 open Debian findings in Dependency-Track). The alpine
+# variant of the same release renders upstream's two templates to identical configs (checked
+# on 1.31.10: proxy to webserver:8000 and /static/ from the staticfiles volume), and runs as
+# the same uid 101. vulnflow.sh's opencve_nginx_host edits the template file on the host, so
+# it works the same. Exact tag, as for redis.
+#
 # Airflow (webserver, scheduler, worker, init): PYTHONDONTWRITEBYTECODE=1. Upstream's
 # scheduler image runs as uid 50000, which can't write __pycache__ next to the stdlib, so
 # each import without a cached .pyc tried and was denied (auditd logged every denied open).
@@ -30,6 +36,7 @@ services:
     volumes:
       - ../../../stacks/opencve/vulnflow_sso.py:/app/opencve/web/opencve/conf/vulnflow_sso.py:ro
   nginx:
+    image: docker.io/library/nginx:1.31.10-alpine
     restart: unless-stopped
   redis:
     image: docker.io/library/redis:8.12.0-trixie
