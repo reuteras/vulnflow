@@ -2215,14 +2215,14 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "upgrade-plan":
         from .upstreams import upgrade_plan
 
-        for line in upgrade_plan(
+        for step in upgrade_plan(
             a.stack,
             json.loads(a.config.read_text() or "{}"),
             a.containers.read_text(),
             Path(a.env_file),
             a.example,
         ):
-            print(line)
+            print(step)
         return 0
     if a.cmd == "check-updates":
         from .upstreams import check, report
