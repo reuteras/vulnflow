@@ -598,9 +598,9 @@ glue_compose() {
 cmd_glue_up() {
   load_env
   [[ -n "${VULNFLOW_WEBHOOK_TOKEN:-}" ]] || die "VULNFLOW_WEBHOOK_TOKEN empty"
-  # a new APT_REFRESH each day reruns the images' apt-get upgrade: with `up --build` the
-  # cached layer kept the Debian packages of whichever build first made it
-  glue_compose build --build-arg "APT_REFRESH=$(date -u +%Y-%m-%d)"
+  # The glue images run on a digest-pinned Chainguard base with no package manager, so a
+  # rebuild only picks up repository changes; base updates arrive as Dependabot digest PRs.
+  glue_compose build
   glue_compose up -d
   log "Receiver: http://127.0.0.1:${VULNFLOW_PORT:-8380}/opencve"
   log "Start page: http://127.0.0.1:${VULNFLOW_WEB_PORT:-8381}/"
@@ -1151,11 +1151,15 @@ cmd_check_updates() {
 
 # The receiver's alert log and kev-watch's log live in the glue volume: copy one to a temp
 # file and print its name. A stopped receiver leaves no file (report and tui show that as
-# an error); nothing logged yet is an empty file.
+# an error); nothing logged yet is an empty file. The glue image has no shell or cat
+# (Chainguard glibc-dynamic), so its python copies the file.
+FETCH_DATA_PY='import pathlib, sys
+p = pathlib.Path("/app/data") / sys.argv[1]
+sys.stdout.buffer.write(p.read_bytes() if p.is_file() else b"")'
 fetch_data_file() {
   local f name="$1"
   f="$(mktemp)"
-  if ! glue_compose exec -T receiver sh -c "cat /app/data/$name 2>/dev/null || true" \
+  if ! glue_compose exec -T receiver python -c "$FETCH_DATA_PY" "$name" \
     >"$f" 2>/dev/null; then
     rm -f "$f"
   fi
