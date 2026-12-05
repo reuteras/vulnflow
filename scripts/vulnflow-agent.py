@@ -28,7 +28,8 @@ Dependency-Track projects, each tagged with its owner (team-<team>) and kind-<ki
   container:<image>  one per running container image of docker, root's podman (needs its
                      API socket: podman.socket) and users' rootless podman (exported as an
                      OCI archive on stdout to a file under /var/tmp); Forgejo runner job
-                     containers are skipped
+                     containers are skipped; version <tag>+<host>, so each host has
+                     its own project for an image (project_version)
   code:<name>        a directory with application code and its installed dependencies
 
 An upload replaces a project's components, so a project is only uploaded when every scan
@@ -1498,8 +1499,25 @@ def collect_containers(cfg: Doc) -> tuple[list[Result], list[str]]:
         labels = image_status(docs)
         if labels is not None:
             sbom["components"].append(labels)
-        results.append(Result(f"container:{name}", version, sbom, spec["tags"], ["containers"]))
+        results.append(
+            Result(
+                f"container:{name}", project_version(version, cfg), sbom, spec["tags"], ["containers"]
+            )
+        )
     return results, errors
+
+
+def project_version(tag: str, cfg: Doc) -> str:
+    """A container project's version: the image tag and the host, `1.31.10-alpine+hetzner`.
+
+    Dependency-Track knows a project by name and version only, so without the host the same
+    image and tag on two hosts was one project: each upload replaced the other host's
+    components, it was ranked with the context of whichever host created it, and only that
+    host's key could write it until `dt-acl` ran. An image tag can't contain `+` (Docker
+    allows [A-Za-z0-9_.-]), so the host part is unambiguous, as in semver build metadata.
+    """
+    host = str(cfg.get("host") or "")
+    return f"{tag}+{host}" if host else tag
 
 
 def collect_code(c: Doc) -> Result:

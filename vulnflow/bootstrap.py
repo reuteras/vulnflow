@@ -200,14 +200,14 @@ class AclResult:
 
 def dt_acl_sync(
     admin: Http,
-    want: dict[str, Callable[[str], bool]],
+    want: dict[str, Callable[[str, str], bool]],
     bypass_teams: tuple[str, ...] = (DT_GLUE_TEAM, DT_MAINTENANCE_TEAM),
 ) -> AclResult:
     """Portfolio access control, so that only upload keys are confined: every team that can't
     upload (people who view or manage, whatever teams they're in) and bypass_teams
     (vulnflow's own, which read and maintain the whole portfolio) get
-    PORTFOLIO_ACCESS_CONTROL_BYPASS and see everything; every project whose name matches
-    want[team] is mapped to that upload team; then access-management/acl.enabled goes on.
+    PORTFOLIO_ACCESS_CONTROL_BYPASS and see everything; every project whose name and
+    version match want[team] is mapped to that upload team; then access-management/acl.enabled goes on.
     In that order, so nothing that runs meanwhile loses its view; it is left off while the
     glue team lacks the bypass. Idempotent; admin is dt_admin_http's (only an admin may
     map). New teams get their bypass on the next run (hourly timer)."""
@@ -236,7 +236,10 @@ def dt_acl_sync(
             continue
         have = {str(p.get("uuid")) for p in _dt_pages(admin, f"api/v1/acl/team/{team['uuid']}")}
         for p in projects:
-            if not match(str(p.get("name", ""))) or str(p.get("uuid")) in have:
+            if (
+                not match(str(p.get("name", "")), str(p.get("version") or ""))
+                or str(p.get("uuid")) in have
+            ):
                 continue
             r = admin.put(
                 "api/v1/acl/mapping",

@@ -25,7 +25,9 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   `agent-<host>` with only `BOM_UPLOAD` + `PROJECT_CREATION_UPLOAD`, and DT's portfolio access
   control (`dt-acl`, `machines.acl_wanted`) limits it to its own projects. Mapping needs the
   admin login on the host: never give a container's key `ACCESS_MANAGEMENT*` (it can mint
-  keys for any team).
+  keys for any team). A container project's version is `<tag>+<host>` (the agent's
+  `project_version`), so the same image on two hosts is two projects and `acl_wanted` maps
+  a host only to its own; a version without `+` is a legacy shared project (old agents).
 - TUI: `vulnflow tui` (`vulnflow/tui.py`, stdlib `curses`); its screen logic takes any object
   with curses' window methods so tests drive it with a fake. Marking goes through
   `triage.apply_ignores` like `ignore`; keep the two writing the same analysis and ledger.
