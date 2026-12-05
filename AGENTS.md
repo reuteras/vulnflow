@@ -277,9 +277,15 @@ Things that keep CI and the hooks in agreement. Don't undo them without a reason
   from what runs (`upstreams.upgrade_plan`), mails the result, never does a postgres major
   version and exits 1 on anything a person must see.
 - Container images use exact tags (with a digest where Dependabot can keep it), never
-  floating ones such as `postgres:18-alpine`: `deploy/Dockerfile` is
-  `python:X.Y.Z-slim-<debian>` (not `X.Y-slim`), so builds are reproducible and every
-  bump arrives as a reviewable Dependabot PR.
+  floating ones such as `postgres:18-alpine`, so builds are reproducible and every bump
+  arrives as a reviewable Dependabot PR. The one exception is Chainguard's free images,
+  which only publish `latest`: there the digest is the pin.
+- `deploy/Dockerfile` and `deploy/web/Dockerfile` build a uv-managed Python (and the web
+  venv) on Debian and run it on `cgr.dev/chainguard/glibc-dynamic`: no shell, package
+  manager or coreutils, so no Debian findings. The Python patch release (and its OpenSSL)
+  comes with the pinned `ghcr.io/astral-sh/uv` image; `UV_PYTHON` holds the minor. Nothing
+  may `exec` a shell in these containers (`fetch_data_file` uses the image's python), and
+  the web image's bind address is in `deploy/web/gunicorn.conf.py`.
 - Actions are pinned by commit SHA with a `# vX.Y.Z` comment. For annotated tags, resolve
   the tag object to its commit (`gh api repos/<o>/<r>/git/tags/<sha>`).
 
