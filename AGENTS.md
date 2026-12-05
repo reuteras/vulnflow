@@ -268,7 +268,11 @@ Things that keep CI and the hooks in agreement. Don't undo them without a reason
   (keep postgres at the same tag as the Dependency-Track and Mattermost stacks, which
   Dependabot bumps). `vulnflow check-updates`
   (`vulnflow/upstreams.py`, from the daily email report) reports when one is due;
-  `./vulnflow.sh upgrade` deploys a merged pin after a database dump.
+  `./vulnflow.sh upgrade` deploys a merged pin after a database dump; `upgrade auto`
+  (the server's update script, after `git pull` and `glue-up`) does that for every stack
+  whose compose images (`Config.Image`, read from the repository's files) or refs differ
+  from what runs (`upstreams.upgrade_plan`), mails the result, never does a postgres major
+  version and exits 1 on anything a person must see.
 - Container images use exact tags (with a digest where Dependabot can keep it), never
   floating ones such as `postgres:18-alpine`: `deploy/Dockerfile` is
   `python:X.Y.Z-slim-<debian>` (not `X.Y-slim`), so builds are reproducible and every

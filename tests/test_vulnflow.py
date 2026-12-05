@@ -7362,6 +7362,169 @@ def test_check_updates_nothing_to_do_and_errors(tmp_path: Path) -> None:
     assert "Nothing to do." not in out
 
 
+# --- upgrade auto (upstreams.upgrade_plan, vulnflow.sh upgrade auto) --------------------
+PG18 = "postgres:18.7-alpine@sha256:" + "a" * 64
+
+
+def _compose_cfg(**images: str) -> dict[str, Any]:
+    return {"services": {name: {"image": ref} for name, ref in images.items()} | {"web": {}}}
+
+
+def test_upgrade_plan_images_refs_and_postgres_major(tmp_path: Path) -> None:
+    from vulnflow.upstreams import upgrade_plan
+
+    env, example = tmp_path / ".env", tmp_path / ".env.example"
+    example.write_text("DD_REF=3.5.301\nOPENCVE_REF=v3.1.0\n")
+    env.write_text("DD_REF=3.5.300\nOPENCVE_REF=v3.1.0\n")
+    api = "ghcr.io/dependencytrack/apiserver"
+    cfg = _compose_cfg(apiserver=f"{api}:5.2.3", postgres=PG18, frontend="fe:1", gone="x:1")
+    running = f"apiserver\t{api}:5.2.2\npostgres\t{PG18}\nfrontend\tfe:1\n"
+    plan = [str(x) for x in upgrade_plan("dtrack", cfg, running, env, example)]
+    # a service without a container (not installed) and one without an image are left alone
+    assert plan == [f"upgrade dtrack apiserver {api}:5.2.2 -> {api}:5.2.3"]
+
+    # a digest bump under the same tag counts; a postgres minor too
+    pg_new = "postgres:18.8-alpine@sha256:" + "b" * 64
+    cfg = _compose_cfg(postgres=pg_new, valkey="valkey/valkey:9.1.4@sha256:" + "c" * 64)
+    running = f"postgres\t{PG18}\nvalkey\tvalkey/valkey:9.1.4@sha256:{'d' * 64}\n"
+    plan = [str(x) for x in upgrade_plan("dojo", cfg, running, env, example)]
+    assert plan[0] == "upgrade dojo DD_REF 3.5.300 -> 3.5.301"
+    assert plan[1] == f"upgrade dojo postgres {PG18} -> {pg_new}"
+    assert plan[2].startswith("upgrade dojo valkey valkey/valkey:9.1.4@sha256:dddd")
+
+    # a postgres major is never done automatically
+    cfg = _compose_cfg(db="docker.io/library/postgres:19.1-alpine")
+    plan = [str(x) for x in upgrade_plan("chat", cfg, f"db\t{PG18}\n", env, example)]
+    assert plan == [
+        "manual chat db postgres 18 -> 19: a major upgrade needs a dump and restore into a "
+        "new volume (not done automatically)"
+    ]
+
+    # only forward: a ref deployed by hand ahead of the pin (--now) is not undone
+    env.write_text("DD_REF=3.5.400\nOPENCVE_REF=v3.1.0\n")
+    assert upgrade_plan("dojo", {}, "", env, example) == []
+    assert upgrade_plan("opencve", {}, "", env, example) == []
+
+
+def test_upgrade_plan_cli(tmp_path: Path, capsys) -> None:
+    from vulnflow.__main__ import main
+
+    (tmp_path / ".env").write_text("OPENCVE_REF=v3.0.0\n")
+    (tmp_path / ".env.example").write_text("OPENCVE_REF=v3.1.0\n")
+    cfg, ctr = tmp_path / "c.json", tmp_path / "c.txt"
+    cfg.write_text(json.dumps(_compose_cfg(redis="redis:8.12.0-trixie")))
+    ctr.write_text("redis\tredis:8.10.3-trixie\n")
+    rc = main(
+        [
+            "--env-file",
+            str(tmp_path / ".env"),
+            "upgrade-plan",
+            "opencve",
+            "--config",
+            str(cfg),
+            "--containers",
+            str(ctr),
+            "--example",
+            str(tmp_path / ".env.example"),
+        ]
+    )
+    assert rc == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "upgrade opencve OPENCVE_REF v3.0.0 -> v3.1.0",
+        "upgrade opencve redis redis:8.10.3-trixie -> redis:8.12.0-trixie",
+    ]
+
+
+def _fake_upgrade_root(tmp_path: Path, pinned_pg: str, report_to: str = "") -> tuple[Path, dict]:
+    """vulnflow.sh in a scratch root with a fake docker: only the DT stack is installed."""
+    import os
+    import shutil
+    import sys
+
+    root = tmp_path / "root"
+    root.mkdir()
+    shutil.copy(ROOT / "vulnflow.sh", root / "vulnflow.sh")
+    (root / "vulnflow").symlink_to(ROOT / "vulnflow")
+    (root / ".env").write_text(f"VULNFLOW_REPORT_TO={report_to}\n")
+    (root / ".env.example").write_text("")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    cfg = tmp_path / "dt.json"
+    api = "ghcr.io/dependencytrack/apiserver:5.2.2"
+    cfg.write_text(json.dumps(_compose_cfg(apiserver=api, postgres=pinned_pg)))
+    calls = tmp_path / "docker.calls"
+    (bin_dir / "docker").write_text(
+        "#!/bin/sh\n"
+        f'echo "$*" >>"{calls}"\n'
+        'case "$*" in\n'
+        "  'volume inspect'*) exit 1 ;;\n"
+        f"  *'config --format json'*) cat '{cfg}' ;;\n"
+        "  *'ps -aq'*) printf 'c1\\nc2\\n' ;;\n"
+        f"  'inspect '*c1) printf 'apiserver\\t{api}\\n' ;;\n"
+        f"  'inspect '*c2) printf 'postgres\\t{PG18}\\n' ;;\n"
+        "  *) exit 0 ;;\n"
+        "esac\n"
+    )
+    (bin_dir / "python3").write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    (bin_dir / "sendmail").write_text(f'#!/bin/sh\ncat >"{tmp_path / "mail.txt"}"\n')
+    for f in bin_dir.iterdir():
+        f.chmod(0o755)
+    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "HOME": str(tmp_path)}
+    return root, env
+
+
+def _run_upgrade_auto(root: Path, env: dict, *args: str) -> subprocess.CompletedProcess[str]:
+    import shutil
+
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("no bash")
+    return subprocess.run(  # noqa: S603 - our script in a scratch root
+        [bash, str(root / "vulnflow.sh"), "upgrade", "auto", *args],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+        check=False,
+    )
+
+
+def test_upgrade_auto_does_nothing_when_everything_runs_the_pins(tmp_path: Path) -> None:
+    root, env = _fake_upgrade_root(tmp_path, PG18)
+    r = _run_upgrade_auto(root, env)
+    assert r.returncode == 0, r.stderr
+    assert "Every stack runs what the repository pins" in r.stdout
+    assert not (root / "data/upgrade.lock").exists()  # released
+
+
+def test_upgrade_auto_dry_run_lists_a_pending_bump_and_changes_nothing(tmp_path: Path) -> None:
+    pg_new = "postgres:18.8-alpine@sha256:" + "b" * 64
+    root, env = _fake_upgrade_root(tmp_path, pg_new)
+    r = _run_upgrade_auto(root, env, "--dry-run")
+    assert r.returncode == 0, r.stderr
+    assert f"upgrade dtrack postgres {PG18} -> {pg_new}" in r.stdout
+    assert "dry run: nothing changed" in r.stdout
+    calls = (tmp_path / "docker.calls").read_text()
+    assert "up -d" not in calls and "pg_dumpall" not in calls
+
+
+def test_upgrade_auto_leaves_a_postgres_major_to_a_person_and_fails(tmp_path: Path) -> None:
+    root, env = _fake_upgrade_root(tmp_path, "postgres:19.1-alpine", report_to="ops@example.org")
+    dry = _run_upgrade_auto(root, env, "--dry-run")
+    assert dry.returncode == 0, dry.stderr  # a dry run only reports
+    assert "manual dtrack postgres postgres 18 -> 19" in dry.stdout
+    assert not (tmp_path / "mail.txt").exists()
+
+    r = _run_upgrade_auto(root, env)
+    assert r.returncode == 1  # the update script's mail shows it
+    assert "dtrack: NOT UPGRADED, needs a person" in r.stdout
+    calls = (tmp_path / "docker.calls").read_text()
+    assert "up -d" not in calls and "pg_dumpall" not in calls  # nothing touched
+    mail = (tmp_path / "mail.txt").read_text()
+    assert mail.startswith("To: ops@example.org\nSubject: vulnflow upgrade auto on ")
+    assert ": FAILED\n" in mail.splitlines()[1] + "\n" and "needs a person" in mail
+
+
 # ---- report ------------------------------------------------------------------------------
 
 

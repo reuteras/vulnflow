@@ -2132,6 +2132,28 @@ def build_parser() -> argparse.ArgumentParser:
         "versions not deployed yet",
     )
 
+    up = sub.add_parser(
+        "upgrade-plan",
+        help="what `./vulnflow.sh upgrade auto` would change in one stack: pinned images and "
+        "refs that differ from the running ones (offline; the script collects the input)",
+    )
+    up.add_argument("stack", choices=("dtrack", "dojo", "opencve", "chat"))
+    up.add_argument(
+        "--config",
+        type=Path,
+        required=True,
+        metavar="FILE",
+        help="`docker compose config --format json` of the stack's files in the repository",
+    )
+    up.add_argument(
+        "--containers",
+        type=Path,
+        required=True,
+        metavar="FILE",
+        help='"<service>\\t<image>" per container of the stack (docker inspect)',
+    )
+    up.add_argument("--example", type=Path, default=Path(".env.example"), help=argparse.SUPPRESS)
+
     sub.add_parser(
         "completion",
         help="print the bash/zsh completion for vulnflow.sh and `vulnflow` (alias of python3 -m "
@@ -2189,6 +2211,18 @@ def main(argv: list[str] | None = None) -> int:
             a.host,
             a.port or int(env("VULNFLOW_WEB_PORT", "8381") or 8381),
         )
+        return 0
+    if a.cmd == "upgrade-plan":
+        from .upstreams import upgrade_plan
+
+        for line in upgrade_plan(
+            a.stack,
+            json.loads(a.config.read_text() or "{}"),
+            a.containers.read_text(),
+            Path(a.env_file),
+            a.example,
+        ):
+            print(line)
         return 0
     if a.cmd == "check-updates":
         from .upstreams import check, report

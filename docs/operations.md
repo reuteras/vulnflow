@@ -736,6 +736,30 @@ DefectDojo: running 3.5.200, pinned 3.5.201
   reruns the stack's setup steps (clone/checkout, build, migrations on start, bootstrap).
   `./vulnflow.sh upgrade dojo 3.5.202 --now` takes a version that is not the reviewed pin.
 
+**Unattended: `./vulnflow.sh upgrade auto`.** For the server's update script, after `git pull`
+and `./vulnflow.sh glue-up`. For each installed stack (Dependency-Track, DefectDojo, OpenCVE,
+and the chat when installed) it compares every service's pinned image, from the stack's
+compose files in the repository, with the image its container was created from (tag and
+digest, so a Dependabot digest bump counts), and `DD_REF`/`OPENCVE_REF` in `.env.example`
+with `.env` (only forward: a version deployed with `--now` stays until the pin passes it).
+A stack with something pending gets the same as `upgrade`: a dump to `data/backups/`, the
+stack's setup steps, then its health URL must answer within 15 minutes. One stack's failure
+doesn't stop the others.
+
+- A **postgres major version change** (say 18 to 19) is never done automatically: the old
+  data directory doesn't start under the new major without a dump and restore into a new
+  volume. That stack is left as it is and reported as needing a person.
+- When anything was pending, the result goes to `VULNFLOW_REPORT_TO` through the host's
+  `sendmail`: per stack what changed, the dump, the outcome and, on failure, the back-out
+  and the end of the log. Nothing pending: no mail.
+- Exit code 1 when a stack failed, needs a manual upgrade, or the mail could not be sent,
+  so a cron wrapper that only shows failing output still tells you.
+- `--dry-run` only lists what is pending (exit 0). A lock (`data/upgrade.lock`) keeps two
+  runs apart.
+
+The migrations the stacks run on start can't be undone: the dump taken just before is the
+way back.
+
 **New settings after a `git pull`.** `./vulnflow.sh env-sync` adds the keys that are new in
 `.env.example` to `.env`, each with its comment lines and default value, after the key
 that comes before it in the example. Values already in `.env` are never changed, and keys
