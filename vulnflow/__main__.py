@@ -27,7 +27,7 @@ from .config import (
     load_inventory,
     load_machines,
 )
-from .intel import CISA, VULNCHECK, Enricher, KevCache, VulnCheckKev
+from .intel import CISA, VULNCHECK, Enricher, KevCache, VulnCheckKev, vuln_ids
 from .jobs import dt_to_dojo, sync_inventory
 from .priority import assess
 from .ranking import Ranked, Ranker
@@ -191,7 +191,9 @@ def _kev_watch(inv: Inventory, dt: DependencyTrack | None, data_dir: Path, dry_r
         for team, p, f in open_findings(inv, dt, None, errors):
             c, v = f.get("component") or {}, f.get("vulnerability") or {}
             component = f"{c.get('name', '')} {c.get('version', '')}"
-            out.append((team, project_label(p.name, p.version), component, str(v.get("vulnId", ""))))
+            # every id: a new KEV entry (a CVE) must match a finding DT filed as GO-/GHSA-/...
+            for vid in vuln_ids(v):
+                out.append((team, project_label(p.name, p.version), component, vid))
         if errors:
             raise RuntimeError("; ".join(errors[:3]))
         return out
@@ -1380,7 +1382,7 @@ def _fix_sections(
     tracker = DebianTracker(Path(a.data_dir))
 
     def is_kev(f: Any) -> bool:
-        return f.vuln_id.upper() in kev
+        return rp.is_kev(f, kev)
 
     try:
         fx = group_fixes(current.values(), FixLookup(dt, tracker), is_kev)
@@ -1495,9 +1497,7 @@ def _report(a: argparse.Namespace, inv: Inventory) -> int:
         vectors = VectorCache(dt, Path(a.data_dir) / VECTOR_FILE)
         current = rp.collect_findings(inv, dt, errors, kev, vectors, machines)
         hidden = {
-            k
-            for k, f in current.items()
-            if is_hidden(f.project, f.tier, f.vuln_id.upper() in kev, clients)
+            k for k, f in current.items() if is_hidden(f.project, f.tier, rp.is_kev(f, kev), clients)
         }
         shown = {k: f for k, f in current.items() if k not in hidden}
         if errors:  # a partial list would report everything it missed as resolved

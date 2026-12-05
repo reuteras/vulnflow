@@ -14,7 +14,7 @@ from datetime import date
 
 from .clients import DependencyTrack
 from .config import Inventory, Machines
-from .intel import kev_source
+from .intel import kev_id, kev_source
 from .patches import open_findings
 from .ranking import VectorCache, rank_finding
 from .triage import ACCEPT_RESPONSES, IgnoreItem
@@ -75,7 +75,8 @@ def load_findings(
         c, v = f.get("component") or {}, f.get("vulnerability") or {}
         vid = str(v.get("vulnId", ""))
         # DT's own KEV flag counts too (the start page has no KEV catalog cache)
-        dt_kev = bool(v.get("isKev")) and vid.upper() not in kev
+        listed = kev_id(kev, v)
+        dt_kev = bool(v.get("isKev")) and not listed
         verdict, _, _ = rank_finding(
             p, f, inv.rules, {vid.upper()} if dt_kev else kev, vectors, machines
         )
@@ -94,8 +95,8 @@ def load_findings(
                 source=str(v.get("source", "")),
                 description=" ".join(str(v.get("description") or "").split()),
                 purl=str(c.get("purl", "")),
-                kev=vid in kev or dt_kev,
-                kev_source=kev_source(kev, vid) if vid in kev else "",
+                kev=bool(listed) or dt_kev,
+                kev_source=kev_source(kev, listed) if listed else "",
                 tier=verdict.tier,
                 reasons=verdict.reasons,
             )

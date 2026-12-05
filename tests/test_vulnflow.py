@@ -772,6 +772,116 @@ def test_vulncheck_kev_reaches_signals_and_ranking():
     assert "in CISA KEV" in verdict.reasons
 
 
+def _alias_portfolio() -> tuple[FakePortfolio, dict[str, Any]]:
+    """Three findings DT filed under non-CVE ids whose CVE is in KEV (seen live 2026-12-05),
+    and one that is in no catalog."""
+
+    def f(n: int, comp: str, vid: str, aliases: list[dict[str, str]]) -> dict[str, Any]:
+        return {
+            "component": {"uuid": f"c{n}", "name": comp, "version": "1"},
+            "vulnerability": {
+                "uuid": f"v{n}",
+                "vulnId": vid,
+                "source": "OSV",
+                "severity": "MEDIUM",
+                "cvssV3BaseScore": 5.0,
+                "aliases": aliases,
+            },
+            "analysis": {},
+        }
+
+    findings = [
+        f(1, "brotli", "GO-2026-6888", [{"cveId": "CVE-2026-111497", "ghsaId": "GHSA-9v8h-qqgm-4m35"}]),
+        f(2, "curl", "DEBIAN-CVE-2026-11856", []),
+        f(3, "werkzeug", "GHSA-f9vj-2wh5-fj8j", [{"cveId": "CVE-2024-49766"}]),
+        f(4, "zlib", "GHSA-xxxx-yyyy-zzzz", [{"cveId": "CVE-2026-1"}]),
+    ]
+    project = {
+        "uuid": "p1",
+        "name": "container:app",
+        "version": "1",
+        "active": True,
+        "tags": [{"name": "team-dev"}],
+    }
+    kev = {
+        "CVE-2026-111497": {"cveID": "CVE-2026-111497", "kevSource": "CISA"},
+        "CVE-2026-11856": {"cveID": "CVE-2026-11856", "kevSource": "VulnCheck"},
+        "CVE-2024-49766": {"cveID": "CVE-2024-49766", "kevSource": "VulnCheck"},
+    }
+    return FakePortfolio([project], {"p1": findings}), kev
+
+
+def test_kev_is_matched_by_alias_and_debian_record(inv):
+    from vulnflow import report as rp
+    from vulnflow.clients import DTProject
+    from vulnflow.findrows import load_findings
+    from vulnflow.intel import kev_id, vuln_ids
+    from vulnflow.ranking import rank_finding, to_ranked
+
+    fake, kev = _alias_portfolio()
+    go, deb, ghsa, other = (f["vulnerability"] for f in fake.findings["p1"])
+    assert vuln_ids(go) == ["GO-2026-6888", "CVE-2026-111497", "GHSA-9V8H-QQGM-4M35"]
+    assert vuln_ids(deb) == ["DEBIAN-CVE-2026-11856", "CVE-2026-11856"]
+    assert [kev_id(kev, v) for v in (go, deb, ghsa, other)] == [
+        "CVE-2026-111497",
+        "CVE-2026-11856",
+        "CVE-2024-49766",
+        "",
+    ]
+
+    p = DTProject("p1", "container:app", "1", True, ["team-dev"])
+    f = fake.findings["p1"][0]
+    verdict, cvss, epss = rank_finding(p, f, PriorityRules(), kev, None)
+    assert verdict.tier == 1
+    assert "in CISA KEV" in verdict.reasons and "KEV lists it as CVE-2026-111497" in verdict.reasons
+    assert to_ranked("dev", p, f, verdict, cvss, epss, kev).kev is True
+    verdict, _, _ = rank_finding(p, fake.findings["p1"][3], PriorityRules(), kev, None)
+    assert verdict.tier != 1 and not any("KEV" in r for r in verdict.reasons)
+
+    dt = DependencyTrack("http://dt", "k", transport=fake)
+    rows = {r.vuln_id: r for r in load_findings(inv, dt, kev, [])}  # the TUI and /triage
+    assert [(rows[v].kev, rows[v].kev_source) for v in sorted(rows)] == [
+        (True, "VulnCheck"),  # DEBIAN-CVE-2026-11856
+        (True, "VulnCheck"),  # GHSA-f9vj-2wh5-fj8j
+        (False, ""),  # GHSA-xxxx-yyyy-zzzz
+        (True, "CISA"),  # GO-2026-6888
+    ]
+    found = rp.collect_findings(inv, dt, [], kev)  # the reports and the fixes file
+    assert sorted(f.vuln_id for f in found.values() if rp.is_kev(f, kev)) == [
+        "DEBIAN-CVE-2026-11856",
+        "GHSA-f9vj-2wh5-fj8j",
+        "GO-2026-6888",
+    ]
+
+
+def test_kev_watch_matches_a_new_entry_to_a_finding_filed_under_an_alias(
+    inv, tmp_path, monkeypatch, capsys
+):
+    from vulnflow.__main__ import _kev_watch
+
+    fake, _ = _alias_portfolio()
+    catalog = {"vulnerabilities": [_kev_entry("CVE-2020-0001", "Microsoft", "Windows", "2020-01-01")]}
+    t = FakeTransport(
+        {
+            "GET known_exploited_vulnerabilities.json": lambda m, u, h, b: Response(
+                200, json.dumps(catalog).encode(), {}
+            )
+        }
+    )
+    monkeypatch.setattr("vulnflow.net.urllib_transport", t)
+    monkeypatch.setenv("VULNFLOW_ENRICH_KEV", "1")
+    for k in ("VULNFLOW_CHAT_WEBHOOK", "VULNFLOW_SOC_WEBHOOK", "VULNCHECK_API_TOKEN"):
+        monkeypatch.delenv(k, raising=False)
+    dt = DependencyTrack("http://dt", "k", transport=fake)
+    assert _kev_watch(inv, dt, tmp_path, False) == 0  # first run: records the catalog
+    capsys.readouterr()
+    catalog["vulnerabilities"].append(_kev_entry("CVE-2026-111497", "Google", "Brotli", "2026-12-04"))
+    (tmp_path / "kev.json").unlink()  # the cache would hide the new catalog for an hour
+    assert _kev_watch(inv, dt, tmp_path, True) == 0
+    out = capsys.readouterr().out
+    assert "CVE-2026-111497 Google Brotli (CISA KEV) -> findings in dev" in out, out
+
+
 def test_kev_watch_new_source_is_recorded_quietly(inv, tmp_path):
     """Adding a VulnCheck token must not post its thousands of extra entries; a state file
     from before VulnCheck support counts as CISA's."""

@@ -65,6 +65,32 @@ def kev_source(kev: Collection[str], cve: str) -> str:
     return str((entry or {}).get("kevSource") or CISA)
 
 
+def vuln_ids(vuln: Mapping[str, Any]) -> list[str]:
+    """A DT vulnerability's ids, upper case: its own first, then every alias DT recorded
+    (`aliases` is a list of objects keyed by source, every string value counts). A Debian
+    record DEBIAN-CVE-YYYY-N also counts as CVE-YYYY-N."""
+    own = str(vuln.get("vulnId") or "").upper()
+    aliases: set[str] = set()
+    for alias in vuln.get("aliases") or []:
+        if isinstance(alias, dict):
+            aliases.update(str(v).upper() for v in alias.values() if isinstance(v, str) and v)
+    out: list[str] = []
+    for i in [own, *sorted(aliases)]:
+        for j in (i, i.removeprefix("DEBIAN-")):
+            if j and j not in out:
+                out.append(j)
+    return out
+
+
+def kev_id(kev: Collection[str], vuln: Mapping[str, Any]) -> str:
+    """The id under which a KEV index lists a DT vulnerability, "" when it doesn't.
+
+    DT files a finding under the id of the source that matched it (GO-, GHSA-, PYSEC-,
+    DEBIAN-CVE-...), while the catalogs list CVE ids: checking only `vulnId` missed, on
+    2026-12-05, a CISA KEV entry filed as GO-2026-6888 and two VulnCheck ones."""
+    return next((i for i in vuln_ids(vuln) if i in kev), "")
+
+
 def kev_label(kev: Collection[str], cve: str) -> str:
     """ "CISA KEV" or "VulnCheck KEV", for messages (VulnCheck asks for that attribution)."""
     return f"{kev_source(kev, cve)} KEV"
