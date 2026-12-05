@@ -11,6 +11,10 @@ COPY webapp/requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir --require-hashes --no-deps --only-binary :all: \
       -r /tmp/requirements.txt \
  && rm /tmp/requirements.txt
+# APT_REFRESH: `./vulnflow.sh glue-up` passes the date, so the upgrade below runs again each
+# day instead of reusing a cached layer from the first build (every RUN after an ARG sees it,
+# and a new value is a cache miss there).
+ARG APT_REFRESH=
 # apt-get upgrade: Debian security updates the official image does not have yet.
 RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 10002 --home /app web

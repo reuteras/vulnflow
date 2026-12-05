@@ -596,7 +596,10 @@ glue_compose() {
 cmd_glue_up() {
   load_env
   [[ -n "${VULNFLOW_WEBHOOK_TOKEN:-}" ]] || die "VULNFLOW_WEBHOOK_TOKEN empty"
-  glue_compose up -d --build
+  # a new APT_REFRESH each day reruns the images' apt-get upgrade: with `up --build` the
+  # cached layer kept the Debian packages of whichever build first made it
+  glue_compose build --build-arg "APT_REFRESH=$(date -u +%Y-%m-%d)"
+  glue_compose up -d
   log "Receiver: http://127.0.0.1:${VULNFLOW_PORT:-8380}/opencve"
   log "Start page: http://127.0.0.1:${VULNFLOW_WEB_PORT:-8381}/"
   if docker network inspect "$OPENCVE_NET" >/dev/null 2>&1; then

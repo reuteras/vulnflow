@@ -20,9 +20,13 @@ projects are one group each):
 - deactivate: a project whose last upload is older than `superseded_days` while a newer
   version of the group exists, or older than `gone_days` when it is the newest (nothing
   runs it any more). A project on a host (`host-<h>` tag) goes sooner: as soon as the
-  host's own project `host:<h>` was uploaded `HOST_SCAN_MARGIN` or more after it, the
-  host's last agent run did not find it (a removed container, a code path dropped from the
-  config). One run uploads all of a host's projects within minutes. A container whose scan
+  host's last agent run uploaded `HOST_SCAN_MARGIN` or more after it, that run did not find
+  it (a removed container, a code path dropped from the config). One run uploads all of
+  its projects within minutes. For a code path the run is the host's own project
+  `host:<h>`; for a container it is the newest container upload on the host, because with
+  `containers_as = "root"` a second agent instance scans the containers at its own time
+  and a `host:<h>` upload (the timer, or the user's instance started by hand) says nothing
+  about them. A host's only container is caught by the `gone_days` rule. A container whose scan
   failed is not uploaded either, so it is deactivated too and comes back with its next
   upload (below); the agent's log and exit code show the failure. Its findings in
   DefectDojo are closed by re-importing an empty finding list into its test
@@ -65,8 +69,8 @@ CARRY_STATES = ("NOT_AFFECTED", "FALSE_POSITIVE")
 # comments DT writes itself on every analysis change; the human/vulnflow reason is the rest
 _DT_AUDIT = ("Analysis:", "Justification:", "Vendor Response:", "Details:", "Suppressed", "Unsuppressed")
 DAY = 86400
-# how much later the host's own project must have been uploaded before a project on that
-# host counts as gone: one agent run uploads everything within minutes
+# how much later the host's last agent run must have uploaded before a project on that
+# host counts as gone: one agent run uploads everything it scans within minutes
 HOST_SCAN_MARGIN = 3600
 
 
@@ -280,15 +284,30 @@ def _uploaded_since_deactivation(m: _Proj, newest: bool, age: float, superseded_
     return newest and age < superseded_days * DAY  # no inactiveSince: the old rule
 
 
-def _host_scans(all_groups: list[list[_Proj]]) -> dict[str, float]:
-    """{`host-<h>` tag: last upload of the host's own project `host:<h>`} (newest version)."""
-    out: dict[str, float] = {}
+def _is_container(m: _Proj) -> bool:
+    return "kind-container" in m.p.tags
+
+
+def _host_scans(all_groups: list[list[_Proj]]) -> dict[tuple[str, bool], float]:
+    """{(`host-<h>` tag, containers?): the last upload of the host's agent run for them}.
+
+    Code paths: the host's own project `host:<h>` (newest version). Containers: the newest
+    container upload on the host (inactive ones too: an upload is an upload), since the
+    root instance of `containers_as = "root"` uploads them apart from `host:<h>`.
+    """
+    out: dict[tuple[str, bool], float] = {}
     for group in all_groups:
         for m in group:
             last = m.p.last_bom_import
-            if m.p.name.startswith("host:") and last:
-                key = "host-" + m.p.name.removeprefix("host:")
-                out[key] = max(out.get(key, 0.0), last)
+            if not last:
+                continue
+            if m.p.name.startswith("host:"):
+                key = ("host-" + m.p.name.removeprefix("host:"), False)
+            elif m.host_tag and _is_container(m):
+                key = (m.host_tag, True)
+            else:
+                continue
+            out[key] = max(out.get(key, 0.0), last)
     return out
 
 
@@ -317,7 +336,12 @@ def prune(
             last = m.p.last_bom_import or 0
             age = now - last
             limit = gone_days if m is newest else superseded_days
-            host_last = host_scans.get(m.host_tag) if m.host_tag else None
+            # only on a host with its own project `host:<h>` (an agent host); else the age rule
+            host_last = (
+                host_scans.get((m.host_tag, _is_container(m)))
+                if m.host_tag and (m.host_tag, False) in host_scans
+                else None
+            )
             why = ""
             if not m.p.active and _uploaded_since_deactivation(m, m is newest, age, superseded_days):
                 rep.reactivated.append(f"{m.team.key}/{m.label}")
