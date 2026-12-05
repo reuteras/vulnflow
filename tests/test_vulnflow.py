@@ -6817,8 +6817,10 @@ def test_agent_pushes_host_containers_and_code(tmp_path, monkeypatch, capsys):
         {
             "syft dir:/": (0, syft_doc(("libc6", "2.41")), ""),
             "docker --version": (0, "Docker version 29.1.0, build 1234567\n", ""),
-            "docker ps": (0, "nginx:1.27\nbroken:1\nnginx:1.27\n", ""),
-            "podman ps": (0, "docker.io/library/redis:7.4\nnginx:1.27\n", ""),
+            "docker ps": (0, "c1\ta\tnginx:1.27\nc2\tb\tbroken:1\nc3\tc\tnginx:1.27\n", ""),
+            "docker inspect": (1, "", "daemon too old"),  # no image IDs: the names are scanned
+            "podman ps": (0, "c4\td\tdocker.io/library/redis:7.4\nc5\te\tnginx:1.27\n", ""),
+            "podman inspect": (1, "", ""),
             "syft docker:nginx:1.27": (0, good, ""),
             "syft docker:broken:1": (1, "", "cannot pull"),
             "syft podman:docker.io/library/redis:7.4": (0, syft_doc(("redis", "7.4.2")), ""),
@@ -6976,7 +6978,8 @@ def test_agent_drops_files_and_handles_podman(monkeypatch):
     tools = FakeTools(
         {
             "docker --version": (0, "podman version 5.4.2\n", ""),
-            "podman ps": (0, "quay.io/x/app:2\n", ""),
+            "podman ps": (0, "c1\tapp\tquay.io/x/app:2\n", ""),
+            "podman inspect": (125, "", "no such container"),  # no ID: the name is scanned
             "syft podman:quay.io/x/app:2": (1, "", "cannot connect to podman socket"),
         }
     )
@@ -6995,8 +6998,9 @@ def test_agent_drops_files_and_handles_podman(monkeypatch):
         {
             "podman ps": (125, "", "permission denied"),
             "docker --version": (0, "Docker version 29.1.0\n", ""),
-            "docker ps": (0, "nginx:1.27\n", ""),
-            "syft docker:nginx:1.27": (0, syft_doc(("openssl", "3.0.15")), ""),
+            "docker ps": (0, "c2\tweb\tnginx:1.27\n", ""),
+            "docker inspect": (0, f"c2{'0' * 62}\tsha256:{'1' * 64}\n", ""),
+            f"syft docker:sha256:{'1' * 64}": (0, syft_doc(("openssl", "3.0.15")), ""),
         }
     )
     monkeypatch.setattr(a, "run", tools)
@@ -7009,6 +7013,33 @@ def test_agent_drops_files_and_handles_podman(monkeypatch):
     monkeypatch.setattr(a, "which", lambda tool: None)
     with pytest.raises(a.ScanError, match="neither docker nor podman"):
         a.collect_containers({"host": "h1", "containers": {"tags": []}})
+
+
+def test_agent_scans_the_image_a_container_runs_not_its_tag(monkeypatch):
+    # golink pinned `ghcr.io/tailscale/golink:main@sha256:...`: `docker ps` says
+    # `...golink:main`, and the local `main` tag still pointed at an older pull, so syft
+    # scanned that image (2026-12-05). The container's own image ID is scanned instead;
+    # project name and version still come from the name.
+    a = load_agent()
+    running, cid = "b7" * 32, "3f" * 32
+    tools = FakeTools(
+        {
+            "docker --version": (0, "Docker version 29.1.0\n", ""),
+            "docker ps": (0, f"{cid[:12]}\tgolink\tghcr.io/tailscale/golink:main\n", ""),
+            "docker inspect": (0, f"{cid}\tsha256:{running}\n", ""),
+            f"syft docker:sha256:{running}": (0, syft_doc(("golang.org/x/net", "v0.62.0")), ""),
+        }
+    )
+    monkeypatch.setattr(a, "run", tools)
+    monkeypatch.setattr(a, "which", lambda tool: None if tool == "podman" else f"/usr/bin/{tool}")
+    results, errors = a.collect_containers({"host": "h1", "containers": {"tags": []}})
+    assert errors == []
+    assert [(r.project, r.version) for r in results] == [
+        ("container:ghcr.io/tailscale/golink", "main+h1")
+    ]
+    inspect = next(c for c in tools.calls if c[1] == "inspect")
+    assert inspect[-1] == cid[:12]
+    assert not any(c[0].endswith("syft") and "golink:main" in c[2] for c in tools.calls)
 
 
 def test_agent_skips_every_forgejo_runner_container():
@@ -7043,11 +7074,17 @@ def test_agent_rootless_podman_and_runner_jobs(tmp_path, monkeypatch):
     tools = Tools(
         {
             "docker --version": (0, "Docker version 29.1.0\n", ""),
-            "docker ps": (0, f"{job}\tnode:22\nweb\tnginx:1.27\n", ""),
+            "docker ps": (0, f"j1\t{job}\tnode:22\nw1\tweb\tnginx:1.27\n", ""),
+            "docker inspect": (0, f"w1{'0' * 62}\tsha256:{'a' * 64}\n", ""),
             "podman ps": (0, "", ""),
-            "podman ps as 1000": (0, "grafana\tdocker.io/grafana/grafana:12.3\nweb2\tnginx:1.27\n", ""),
+            "podman ps as 1000": (
+                0,
+                "g1\tgrafana\tdocker.io/grafana/grafana:12.3\nw2\tweb2\tnginx:1.27\n",
+                "",
+            ),
+            "podman inspect as 1000": (0, f"g1{'0' * 62}\t{'b' * 64}\nw2{'0' * 62}\t{'c' * 64}\n", ""),
             "podman image as 1000": (0, "", ""),
-            "syft docker:nginx:1.27": (0, syft_doc(("openssl", "3.0.15")), ""),
+            f"syft docker:sha256:{'a' * 64}": (0, syft_doc(("openssl", "3.0.15")), ""),
         }
     )
     monkeypatch.setattr(a, "run", tools)
@@ -7075,11 +7112,11 @@ def test_agent_rootless_podman_and_runner_jobs(tmp_path, monkeypatch):
     got = {r.project: [c["name"] for c in r.sbom["components"]] for r in results}
     assert got == {"container:nginx": ["openssl"], "container:docker.io/grafana/grafana": ["grafana"]}
     save = next(c for c in tools.calls if c[1:3] == ["image", "save"])
-    assert save[-1] == "docker.io/grafana/grafana:12.3"
+    assert save[-1] == "b" * 64  # the image the container runs, not whatever the tag is now
     as_alice = [
         (c[1], e) for c, e in zip(tools.calls, tools.envs, strict=True) if e and e.get("USER") == "alice"
     ]
-    assert [what for what, _ in as_alice] == ["ps", "image"]
+    assert [what for what, _ in as_alice] == ["ps", "inspect", "image"]
     for _, env in as_alice:
         assert env["XDG_RUNTIME_DIR"] == "/run/user/1000" and env["HOME"] == "/home/alice"
     assert saved and not saved[0].parent.exists()  # the archive dir is removed afterwards

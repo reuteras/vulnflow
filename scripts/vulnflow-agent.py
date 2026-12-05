@@ -1313,11 +1313,12 @@ def as_user(pw: pwd.struct_passwd) -> dict[str, Any]:
     return {"user": pw.pw_uid, "group": pw.pw_gid, "extra_groups": [], "env": env, "cwd": "/"}
 
 
-def running_images() -> tuple[list[tuple[str, str]], list[str]]:
-    """(source, image) for every running container of docker, root's podman and each user's
-    rootless podman, each image once (first source wins), runner job containers left out;
-    plus the errors of a source that could not be listed. source is "docker", "podman" or
-    "podman@<user>"."""
+def running_images() -> tuple[list[tuple[str, str, str]], list[str]]:
+    """(source, image, image ID) for every running container of docker, root's podman and
+    each user's rootless podman, each image once (first source wins), runner job containers
+    left out; plus the errors of a source that could not be listed. source is "docker",
+    "podman" or "podman@<user>". The image ID is the one the container runs, "" when it
+    could not be read (then the name is scanned)."""
     sources: list[tuple[str, str, dict[str, Any]]] = []
     docker, podman = which("docker"), which("podman")
     if docker and not (podman and is_podman_shim(docker)):
@@ -1327,19 +1328,46 @@ def running_images() -> tuple[list[tuple[str, str]], list[str]]:
         sources += [(f"podman@{pw.pw_name}", podman, as_user(pw)) for pw in rootless_podman_users()]
     if not sources:
         raise ScanError("neither docker nor podman is installed")
-    images: dict[str, str] = {}
+    images: dict[str, tuple[str, str]] = {}
     errors: list[str] = []
     for source, exe, kw in sources:
-        fmt = "{{.Names}}\t{{.Image}}"
+        fmt = "{{.ID}}\t{{.Names}}\t{{.Image}}"
         code, out, err = run([exe, "ps", "--format", fmt], timeout=120, **kw)
         if code != 0:
             errors.append(f"{source} ps failed ({code}): {err.strip()[:300]}")
             continue
+        found: list[tuple[str, str]] = []
         for line in out.splitlines():
-            names, _, ref = line.strip().rpartition("\t")
-            if ref and not RUNNER_JOB_RE.search(names):
-                images.setdefault(ref, source)
-    return sorted((src, ref) for ref, src in images.items()), errors
+            cid, _, rest = line.strip().partition("\t")
+            names, _, ref = rest.rpartition("\t")
+            if cid and ref and not RUNNER_JOB_RE.search(names):
+                found.append((cid, ref))
+        ids = container_image_ids(exe, [cid for cid, _ in found], kw)
+        for cid, ref in found:
+            images.setdefault(ref, (source, ids.get(cid, "")))
+    return sorted((src, ref, iid) for ref, (src, iid) in images.items()), errors
+
+
+def container_image_ids(exe: str, containers: list[str], kw: dict[str, Any]) -> dict[str, str]:
+    """{container ID as `ps` shows it: the ID of the image it runs}. `ps` names the image by
+    the reference the container was created from, and syft resolves that name again: when
+    the tag has moved since (an image pinned `name:tag@sha256:...` whose local `tag` still
+    points at an older pull, seen with golink on 2026-12-05, or a `pull` without recreating
+    the container), syft scanned another image than the one that runs. {} when inspect
+    fails: the names are scanned as before."""
+    if not containers:
+        return {}
+    code, out, _ = run(
+        [exe, "inspect", "--format", "{{.Id}}\t{{.Image}}", *containers], timeout=120, **kw
+    )
+    if code != 0:
+        return {}
+    full: dict[str, str] = {}
+    for line in out.splitlines():
+        cid, _, image = line.strip().partition("\t")
+        if cid and IMAGE_ID_RE.match(image):
+            full[cid] = image
+    return {c: next((i for f, i in full.items() if f.startswith(c)), "") for c in containers}
 
 
 # `docker ps` shows the image ID instead of a name once the container's image has lost its
@@ -1348,22 +1376,24 @@ def running_images() -> tuple[list[tuple[str, str]], list[str]]:
 IMAGE_ID_RE = re.compile(r"^(?:sha256:)?[0-9a-f]{12}(?:[0-9a-f]{52})?$")
 
 
-def scan_image(source: str, ref: str) -> list[Doc]:
-    """syft reads docker's and root's podman's images through their sockets; a user's
-    rootless image is exported by that user as an OCI archive on stdout into a file of
-    root's, which that user's syft then scans (root never parses an image a user made; syft
-    is still root's own from ROOT_PATH). The archive is never a path podman has to open:
-    rootless podman runs in the user's own mount namespace, which doesn't see the systemd
-    unit's private /tmp and /var/tmp."""
+def scan_image(source: str, ref: str, image_id: str = "") -> list[Doc]:
+    """The SBOM of the image a container runs: image_id when known (see container_image_ids), else
+    the name ref. syft reads docker's and root's podman's images through their sockets; a
+    user's rootless image is exported by that user as an OCI archive on stdout into a file
+    of root's, which that user's syft then scans (root never parses an image a user made;
+    syft is still root's own from ROOT_PATH). The archive is never a path podman has to
+    open: rootless podman runs in the user's own mount namespace, which doesn't see the
+    systemd unit's private /tmp and /var/tmp."""
     runtime, _, user = source.partition("@")
     if IMAGE_ID_RE.match(ref):
         raise ScanError(
             f"the container runs image {ref}, which has no name any more (rebuilt or "
             "retagged, then removed); recreate the container"
         )
+    target = image_id or ref
     if not user:
         try:
-            return syft(f"{runtime}:{ref}")
+            return syft(f"{runtime}:{target}")
         except ScanError as e:
             raise ScanError(f"{e}; {PODMAN_SOCKET_HINT}" if runtime == "podman" else str(e)) from e
     podman = which("podman")
@@ -1373,7 +1403,7 @@ def scan_image(source: str, ref: str) -> list[Doc]:
     d = Path(tempfile.mkdtemp(prefix="vulnflow-agent-", dir=ARCHIVE_DIR))
     try:
         archive = d / "image.tar"
-        argv = [podman, "image", "save", "--format", "oci-archive", ref]
+        argv = [podman, "image", "save", "--format", "oci-archive", target]
         with archive.open("wb") as fh:
             code, _, err = run(argv, timeout=1800, stdout_file=fh, **as_user(pw))
         if code != 0:
@@ -1488,10 +1518,10 @@ def collect_containers(cfg: Doc) -> tuple[list[Result], list[str]]:
     results: list[Result] = []
     images, problems = running_images()
     errors = [f"containers on {cfg.get('host')}: {p}" for p in problems]
-    for source, ref in images:
+    for source, ref, image_id in images:
         name, version = split_image(ref)
         try:
-            docs = version_from_tag(no_kernel_packages(scan_image(source, ref)), name, version)
+            docs = version_from_tag(no_kernel_packages(scan_image(source, ref, image_id)), name, version)
         except ScanError as e:
             errors.append(f"container:{name}: {e}")
             continue
