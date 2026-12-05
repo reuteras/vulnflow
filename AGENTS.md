@@ -52,6 +52,9 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   with a record per catalog in `kev-seen.json` (`channels`). Entries come from
   `KevCache.by_source()`, each as its catalog lists it. A first run (of the watch, a new
   source or a new channel) only records, so nothing floods the chat.
+  KEV is always matched on a finding's id **and its aliases** (`intel.kev_id` /
+  `intel.vuln_ids`, DEBIAN-CVE-* counts as its CVE): DT files findings under GO-, GHSA-,
+  PYSEC- or DEBIAN- ids while the catalogs list CVEs. Never test `vulnId in kev` alone.
 - Triage from a phone (#198): the start page's `/triage` (`webapp/vulnflow_web/triage_view.py`)
   lists findings with the read-only `DT_WEB_API_KEY` (rows from `vulnflow/findrows.py`,
   shared with the TUI so the web image needs no curses) and queues decisions in

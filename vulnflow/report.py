@@ -64,6 +64,7 @@ from .clients import DependencyTrack, DTProject, project_label
 from .compliance import AppleReleases, ClientStatus
 from .config import AssetContext, Inventory, Machines
 from .fixes import NO_FIX, UPSTREAM, Fix, Fixes
+from .intel import kev_id
 from .machines import host_scans, project_name
 from .patches import open_findings
 from .ranking import VectorCache, rank_finding
@@ -152,6 +153,7 @@ class OpenFinding:
     criticality: str = ""
     attributed: float = 0.0  # when DT first matched it (epoch s; earliest over versions); 0 = ?
     project_uuid: str = ""  # for the image's labels (fixfile,)
+    kev: bool = False  # a KEV catalog lists its id or an alias (set when ranked)
 
     @property
     def key(self) -> str:
@@ -358,8 +360,9 @@ def collect_findings(
     out: dict[str, OpenFinding] = {}
     for team, p, f in open_findings(inv, dt, None, errors):
         comp, vuln = f.get("component") or {}, f.get("vulnerability") or {}
-        tier, reasons, exposure, criticality = 0, [], "", ""
+        tier, reasons, exposure, criticality, listed = 0, [], "", "", False
         if kev is not None:
+            listed = bool(kev_id(kev, vuln))
             verdict, _, _ = rank_finding(p, f, inv.rules, kev, vectors, machines)
             tier, reasons = verdict.tier, verdict.reasons
             exposure, criticality = verdict.exposure, verdict.criticality
@@ -380,6 +383,7 @@ def collect_findings(
             criticality=criticality,
             attributed=_attributed(f),
             project_uuid=p.uuid,
+            kev=listed,
         )
         old = out.get(of.key)
         if old is None or 0 < of.tier < (old.tier or 9):
@@ -424,9 +428,14 @@ def _sev_rank(sev: str) -> int:
     return SEVERITY_ORDER.index(sev) if sev in SEVERITY_ORDER else len(SEVERITY_ORDER)
 
 
+def is_kev(f: OpenFinding, kev: Collection[str]) -> bool:
+    """Whether a KEV catalog lists the finding: by an alias too (`kev`, set when ranked)."""
+    return f.kev or f.vuln_id.upper() in kev
+
+
 def report_group(f: OpenFinding, kev: Collection[str]) -> int:
     """0: internet-facing or exploited (KEV), 1: on a `critical` asset, 2: the rest."""
-    if f.exposure == "internet" or f.vuln_id in kev:
+    if f.exposure == "internet" or is_kev(f, kev):
         return 0
     return 1 if f.criticality == "critical" else 2
 
@@ -475,14 +484,14 @@ def findings_section(
         current = {k: f for k, f in current.items() if k not in hidden}
     new = [current[k] for k in current.keys() - previous.keys()]
     # new P1/P2 (threat and asset context, ranking.py), and as before critical/high/KEV
-    important = [f for f in new if f.severity in IMPORTANT or f.vuln_id in kev or 0 < f.tier <= 2]
-    waiting = [f for f in important if f.key in quiet and f.vuln_id not in kev]
+    important = [f for f in new if f.severity in IMPORTANT or is_kev(f, kev) or 0 < f.tier <= 2]
+    waiting = [f for f in important if f.key in quiet and not is_kev(f, kev)]
     important = [f for f in important if f not in waiting]
     important.sort(
         key=lambda f: (
             report_group(f, kev),
             f.tier or 9,
-            f.vuln_id not in kev,
+            not is_kev(f, kev),
             _sev_rank(f.severity),
             f.team,
             f.vuln_id,
@@ -508,7 +517,7 @@ def findings_section(
     if important:
         header = ["Tier", "Severity", "CVE", "KEV", "Component", "Project", "Why", "Projects"]
         blast = blast_radius(current)
-        rows = [[*f.row(f.vuln_id in kev), blast(f)] for f in important]
+        rows = [[*f.row(is_kev(f, kev)), blast(f)] for f in important]
         if links is not None or paths is not None:
             header.append("Where")
             shown = important[:LIST_MAX]  # paths only for the rows that are listed
@@ -711,7 +720,7 @@ def update_cadence(
     if fx.errors:
         fixes = {**fixes_old, **fixes}
     kev_old: dict[str, str] = dict(old.get("kev_open") or {})
-    kev_open = {k: str(kev_old.get(k) or day) for k, f in current.items() if f.vuln_id.upper() in kev}
+    kev_open = {k: str(kev_old.get(k) or day) for k, f in current.items() if is_kev(f, kev)}
     closed = [
         c
         for c in old.get("kev_closed") or []

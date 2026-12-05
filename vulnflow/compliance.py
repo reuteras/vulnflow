@@ -41,6 +41,7 @@ from typing import Any
 from .brewfix import prop
 from .clients import DependencyTrack, DTProject
 from .config import Machines
+from .intel import kev_id
 from .machines import HOST_KINDS, project_name
 from .ranking import Ranker
 
@@ -251,9 +252,8 @@ def client_fpf(fpf: bytes, p: DTProject, ranker: Ranker, team: str) -> tuple[byt
     findings = doc.get("findings") or []
     kept = []
     for f in findings:
-        vid = str((f.get("vulnerability") or {}).get("vulnId", "")).upper()
         tier = ranker.rank(p, f, team).tier
-        if vid in ranker.kev or tier == 1:
+        if kev_id(ranker.kev, f.get("vulnerability") or {}) or tier == 1:
             kept.append(f)
     doc["findings"] = kept
     return json.dumps(doc).encode(), len(findings) - len(kept)

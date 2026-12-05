@@ -252,11 +252,11 @@ def update(
     rows = [
         f
         for f in current.values()
-        if not is_hidden(f.project, f.tier, f.vuln_id.upper() in kev, clients)
+        if not is_hidden(f.project, f.tier, f.kev or f.vuln_id.upper() in kev, clients)
     ]
 
     def is_kev(r: Any) -> bool:
-        return str(r.vuln_id).upper() in kev
+        return bool(getattr(r, "kev", False)) or str(r.vuln_id).upper() in kev
 
     fx = group_fixes(rows, FixLookup(dt, tracker, records=ranker.vectors), is_kev)
     if ranker.vectors is not None:

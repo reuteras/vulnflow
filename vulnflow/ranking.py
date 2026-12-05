@@ -49,7 +49,7 @@ from .config import (
 )
 from .duplicates import vulnerability_ids
 from .gomap import compact_ranges, is_unmapped, unmapped_reason
-from .intel import Signals, kev_source
+from .intel import Signals, kev_id, kev_source
 from .patches import open_findings
 from .priority import Verdict, assess
 
@@ -214,10 +214,11 @@ def rank_finding(
     severity = str(v.get("severity") or "").upper()
     if cvss is None and severity in SEVERITY_SCORES:
         cvss, label = SEVERITY_SCORES[severity], f"severity {severity} (no CVSS score)"
+    listed = kev_id(kev, v)
     sig = Signals(
         cve=vid,
-        kev=vid.upper() in kev,
-        kev_source=kev_source(kev, vid),
+        kev=bool(listed),
+        kev_source=kev_source(kev, listed or vid),
         epss=epss,
         epss_percentile=_num(v.get("epssPercentile")),
     )
@@ -232,6 +233,8 @@ def rank_finding(
     ctx, pattern = package_context(machines, p, component, ctx)
     vector = vectors.get(str(v.get("source", "")), vid) if vectors is not None and ctx else ""
     verdict = assess(cvss, sig, rules, ctx, vector, laptop, label)
+    if listed and listed != vid.upper():
+        verdict.reasons.append(f"KEV lists it as {listed}")
     verdict.criticality = ctx.criticality if ctx else ""
     verdict.exposure = ctx.exposure if ctx else ""
     if pattern:
@@ -296,7 +299,8 @@ def to_ranked(
 ) -> Ranked:
     c, v = f.get("component") or {}, f.get("vulnerability") or {}
     vid = str(v.get("vulnId", ""))
-    entry = kev.get(vid.upper()) if isinstance(kev, Mapping) else None
+    listed = kev_id(kev, v)
+    entry = kev.get(listed) if isinstance(kev, Mapping) and listed else None
     return Ranked(
         team=team,
         project=p.name,
@@ -310,7 +314,7 @@ def to_ranked(
         reasons=verdict.reasons,
         cvss=cvss,
         epss=epss,
-        kev=vid.upper() in kev,
+        kev=bool(listed),
         criticality=verdict.criticality,
         title=finding_title(v, str((entry or {}).get("vulnerabilityName", ""))),
         cpe=str(c.get("cpe") or ""),
