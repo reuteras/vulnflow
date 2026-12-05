@@ -59,6 +59,8 @@ from .patches import cve_id, open_findings
 log = logging.getLogger(__name__)
 
 TRACKER_URL = "https://security-tracker.debian.org/tracker/data/json"
+# a whole export lists tens of thousands of source packages (DebianTracker._check_whole)
+MIN_PACKAGES = 1000
 CODENAMES = {"10": "buster", "11": "bullseye", "12": "bookworm", "13": "trixie", "14": "forky"}
 IGNORABLE = ("unimportant", "end-of-life")
 _URGENCY_ORDER = ("high", "medium", "low", "not yet assigned", "unimportant", "end-of-life")
@@ -119,9 +121,11 @@ class DebianTracker:
         transport: Transport | None = None,
         ttl_seconds: int = 24 * 3600,
         url: str = TRACKER_URL,
+        min_packages: int | None = None,
     ):
         self.path = cache_dir / "debian-tracker.json"
         self.ttl = ttl_seconds
+        self.min_packages = MIN_PACKAGES if min_packages is None else min_packages
         self.http = Http(url, transport=transport, timeout=180)
         self._index: dict[str, dict[str, dict[str, Any]]] | None = None
 
@@ -136,6 +140,24 @@ class DebianTracker:
     def _fresh_on_disk(self) -> bool:
         return self.path.is_file() and (time.time() - self.path.stat().st_mtime) < self.ttl
 
+    def _check_whole(self, body: bytes) -> None:
+        """Refuse a download that is not the whole tracker, so it never replaces a good copy.
+
+        On 2026-12-05 Debian served, from 06:04 UTC, a valid export of 46 source packages
+        (1.4 MB, contrib/non-free only) instead of the usual tens of thousands (~70 MB).
+        Taken as is, every other package looked unknown to the tracker for a day.
+        """
+        data = json.loads(body)
+        n = len(data) if isinstance(data, dict) else 0
+        if n < self.min_packages:
+            raise ValueError(f"tracker export has {n} source packages, expected {self.min_packages}+")
+        try:
+            have = self.path.stat().st_size
+        except OSError:
+            return
+        if len(body) * 2 < have:
+            raise ValueError(f"tracker export is {len(body)} bytes, less than half of the cached {have}")
+
     def index(self) -> dict[str, dict[str, dict[str, Any]]]:
         """{CVE id: {source package: releases}}"""
         if self._index is not None:
@@ -143,6 +165,7 @@ class DebianTracker:
         if not self._fresh_on_disk():
             try:
                 r = self.http.get("")
+                self._check_whole(r.body)
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 tmp = self.path.with_suffix(".tmp")
                 tmp.write_bytes(r.body)

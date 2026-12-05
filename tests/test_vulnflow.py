@@ -1982,7 +1982,7 @@ def test_debian_tracker_matches_on_cve_source_package_and_release(inv, tmp_path)
 
     dt = DependencyTrack("http://dt", "k", transport=FakeTransport({"GET /api/v1/": dt_route}))
     tt = FakeTransport({"GET /tracker/data/json": tracker_doc})
-    tracker = DebianTracker(tmp_path, transport=tt)
+    tracker = DebianTracker(tmp_path, transport=tt, min_packages=0)
 
     rows, unmatched, errors = debian_findings(inv, dt, tracker)
     assert errors == []
@@ -2554,6 +2554,35 @@ def test_disputed_uses_nvd_tags_and_counts_what_nvd_cannot_answer(inv, tmp_path)
     assert res.rows[2].reason == 'CVE-2018-20225 is marked DISPUTED in NVD: "NOTE: intended."'
 
 
+def test_debian_tracker_refuses_a_partial_export(tmp_path, caplog):
+    """2026-12-05: Debian served a valid export of 46 source packages for hours; it must
+    not replace the cached tracker, nor be used when there is no copy yet."""
+    from vulnflow.debian import DebianTracker
+
+    def doc(n: int) -> dict[str, Any]:
+        rel = {"releases": {"trixie": {"status": "open", "urgency": "low"}}}
+        return {f"pkg{i}": {f"CVE-2026-{i}": rel} for i in range(n)}
+
+    partial = FakeTransport({"GET /tracker/data/json": doc(46)})
+    with pytest.raises(ValueError, match="46 source packages, expected 100"):
+        DebianTracker(tmp_path, transport=partial, min_packages=100).index()
+    assert not (tmp_path / "debian-tracker.json").exists()
+
+    whole = FakeTransport({"GET /tracker/data/json": doc(400)})
+    assert len(DebianTracker(tmp_path, transport=whole, min_packages=100).index()) == 400
+    cached = (tmp_path / "debian-tracker.json").read_bytes()
+
+    # a stale copy and a download above the floor but under half its size: the copy stays
+    old = time.time() - 2 * 86400
+    os.utime(tmp_path / "debian-tracker.json", (old, old))
+    shrunk = FakeTransport({"GET /tracker/data/json": doc(150)})
+    with caplog.at_level("WARNING"):
+        idx = DebianTracker(tmp_path, transport=shrunk, min_packages=100).index()
+    assert len(idx) == 400
+    assert (tmp_path / "debian-tracker.json").read_bytes() == cached
+    assert "less than half of the cached" in caplog.text
+
+
 def test_debian_cli_shows_project_version_and_why_debian_has_no_fix(inv, tmp_path, monkeypatch, capsys):
     import secrets
 
@@ -2604,6 +2633,7 @@ def test_debian_cli_shows_project_version_and_why_debian_has_no_fix(inv, tmp_pat
         )
 
     monkeypatch.setattr("vulnflow.net.urllib_transport", FakeTransport({"GET ": route}))
+    monkeypatch.setattr("vulnflow.debian.MIN_PACKAGES", 1)  # a one-package tracker
     args = ["--env-file", str(env_file), "--inventory", str(INV), "--data-dir", str(tmp_path)]
     assert main([*args, "debian"]) == 0
     out = capsys.readouterr().out.splitlines()
@@ -3636,7 +3666,9 @@ def test_debian_fix_actions_and_ignore_comment(inv, tmp_path):
         return Response(200, json.dumps(findings).encode(), {})
 
     dt = DependencyTrack("http://dt", "k", transport=FakeTransport({"GET /api/v1/": dt_route}))
-    tracker = DebianTracker(tmp_path, transport=FakeTransport({"GET /tracker/data/json": doc}))
+    tracker = DebianTracker(
+        tmp_path, transport=FakeTransport({"GET /tracker/data/json": doc}), min_packages=0
+    )
     rows, _, errors = debian_findings(inv, dt, tracker)
     assert errors == []
     assert {r.vuln_id: (r.action, r.installed, r.fixed) for r in rows} == {
@@ -3757,7 +3789,9 @@ def test_debian_auto_marks_fixed_and_carries_acceptances(inv, tmp_path):
     ]  # fmt: skip
     fake = FakePortfolio(projects, {"p1": [finding(f"CVE-2025-{i}") for i in range(1, 8)]})
     dt = DependencyTrack("http://dt", "k", transport=fake)
-    tracker = DebianTracker(tmp_path, transport=FakeTransport({"GET /tracker/data/json": doc}))
+    tracker = DebianTracker(
+        tmp_path, transport=FakeTransport({"GET /tracker/data/json": doc}), min_packages=0
+    )
 
     def accepted(cve, urgency, review, op="ignore"):
         return {
@@ -8534,7 +8568,7 @@ def test_tui_details_say_whether_a_fix_exists(tmp_path):
         }
     }
     t = FakeTransport({"GET /tracker/data/json": doc})
-    tracker = DebianTracker(tmp_path, transport=t, ttl_seconds=10**9)
+    tracker = DebianTracker(tmp_path, transport=t, ttl_seconds=10**9, min_packages=0)
 
     def fix(r, dt=None):
         return tui.fix_lines(r, dt, tracker)
@@ -8560,7 +8594,7 @@ def test_tui_details_say_whether_a_fix_exists(tmp_path):
     old = time.time() - 9 * 86400
     os.utime(tracker.path, (old, old))
     gone = FakeTransport({"GET /tracker/data/json": Response(404, b"", {})})
-    down = DebianTracker(tmp_path, transport=gone)
+    down = DebianTracker(tmp_path, transport=gone, min_packages=0)
     lines = tui.fix_lines(row(deb.format(ver), ver, "CVE-2026-9"), None, down)
     assert lines == [
         "Fix:        unknown (no Debian tracker entry for CVE-2026-9 in trixie)",
