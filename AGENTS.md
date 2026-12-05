@@ -28,156 +28,43 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   keys for any team). A container project's version is `<tag>+<host>` (the agent's
   `project_version`), so the same image on two hosts is two projects and `acl_wanted` maps
   a host only to its own; a version without `+` is a legacy shared project (old agents).
-- TUI: `vulnflow tui` (`vulnflow/tui.py`, stdlib `curses`); its screen logic takes any object
-  with curses' window methods so tests drive it with a fake. Marking goes through
-  `triage.apply_ignores` like `ignore`; keep the two writing the same analysis and ledger.
-- Email reports: `vulnflow report daily|weekly` (`vulnflow/report.py`) builds the digest;
-  `./vulnflow.sh report` mails it with the host's `sendmail` (no SMTP code or credentials in
-  vulnflow) and `./vulnflow.sh schedule` installs the systemd units in `deploy/timers/`.
-- Noisy-product chat channels: `[chat.<name>]` in `machines.toml` (`config.ChatChannel`,
-  routing in `receiver.route_channels`). Matching alerts leave the team channel for
-  `VULNFLOW_CHAT_WEBHOOK_<NAME>` (written by `mm-bootstrap`); the SOC channel is unaffected.
-  A channel is shared by all teams: each CVE change is posted once (`receiver.ChannelSeen`,
-  24 h, `data/alerts.channels-seen.json`) naming every team whose subscriptions cover it,
-  although OpenCVE sends one webhook per team project. The match is on the change's
-  `cve.subscriptions.raw` (`vendor` / `vendor$PRODUCT$product`: the project's subscriptions
-  in the CVE's vendors, v3.1.0 `BaseNotifier.prepare_payload`), so a team subscribed to a
-  whole vendor never matches `vendor:product`; `config.chat_channel_warnings` says so.
-  `finding-watch` (`vulnflow/findwatch.py`) routes Dependency-Track findings to the same
-  channels by the component's CPE (`ChatChannel.matches`), one line per vulnerability across
-  hosts; the team and `[chat.*]` channels share one record in `data/findings-notified.json`.
-  It holds back NVD "every version" matches (`disputed.any_version_reason`, offline
-  `NvdFeeds`: cached indexes only, never a feed download in a round).
-- KEV channels: `kev-watch` (`vulnflow/kevwatch.py`, every `dt2dojo` round) posts new KEV
-  entries to the team and SOC channels once per CVE, and to a channel per catalog
-  (`CATALOG_CHANNELS`: `VULNFLOW_KEV_WEBHOOK_CISA` / `_VULNCHECK`, created by `mm-bootstrap`)
-  with a record per catalog in `kev-seen.json` (`channels`). Entries come from
-  `KevCache.by_source()`, each as its catalog lists it. A first run (of the watch, a new
-  source or a new channel) only records, so nothing floods the chat.
-  KEV is always matched on a finding's id **and its aliases** (`intel.kev_id` /
-  `intel.vuln_ids`, DEBIAN-CVE-* counts as its CVE): DT files findings under GO-, GHSA-,
-  PYSEC- or DEBIAN- ids while the catalogs list CVEs. Never test `vulnId in kev` alone.
-- Triage from a phone (#198): the start page's `/triage` (`webapp/vulnflow_web/triage_view.py`)
-  lists findings with the read-only `DT_WEB_API_KEY` (rows from `vulnflow/findrows.py`,
-  shared with the TUI so the web image needs no curses) and queues decisions in
-  `data/triage-requests.jsonl` (`vulnflow/triagequeue.py`, host file bind-mounted into
-  `web` and `dt2dojo`, created group-writable by `glue_compose`). Every `dt2dojo` round
-  after the triage rules re-checks each request (roles from the recorded `groups`, the
-  finding still open in that team) and writes it with the maintenance key through
-  `triage.apply_ignores`. Keep it that way: `web` never gets a key that writes.
-- Tab completion: `./vulnflow.sh completion` (`vulnflow/completion.py`) generates a bash/zsh
-  script from `vulnflow.sh`'s top-level `case` block and `build_parser()`. A new
-  `vulnflow.sh` command with fixed arguments needs an entry in `SCRIPT_ARGS`; the Python
-  CLI needs nothing. Checked by tests in a real bash and by hand in zsh.
-  `./vulnflow.sh cli ARGS` runs the Python CLI on the host the way the script's own
-  `vulnflow` function does (`.env`, `VULNFLOW_CHAT_HOOK_BASE`).
-- Newsletters: `vulnflow newsletter weekly|daily|alert <id>` (`vulnflow/news.py`): feeds from
-  `[news.*]` in `machines.toml`, matched per team. Feeds are always downloaded whole and
-  filtered locally; never add a request that carries a team's keywords, products or CVEs
-  (it would show their stack). Feed XML goes through `xml.etree` (expat's limits); keep it
-  without generated summaries.
-- Device list (`vulnflow/devices.py`, `device-sboms`, every `dt2dojo` round): network and
-  appliance devices from `devices.csv` (gitignored and dockerignored like `machines.toml`;
-  `devices.example.csv` is the committed template) become one-component SBOMs `net:<name>`
-  with the device's NVD CPE. `config.load_machines` loads the list too, so the asset
-  context of `net:` projects reaches ranking, reports and finding-watch; every device is
-  flagged `vendor` (the list's `vendor` column is the NVD vendor name). Uploads use
-  `DT_API_KEY`, like `github-sboms`; re-upload at least daily or `prune` retires them.
-- `prune` (`vulnflow/prune.py`, run by every `dt2dojo` round) carries analyses to new project
-  versions and deactivates stale ones with its own team `vulnflow-maintenance`
-  (`DT_MAINTENANCE_API_KEY`). The glue team `vulnflow` stays read-only: don't give it
-  `VULNERABILITY_ANALYSIS` or `PORTFOLIO_MANAGEMENT`.
-- Duplicates (`vulnflow/duplicates.py`, every `dt2dojo` round after `prune`, maintenance
-  key): OSV's PyPI data has a PYSEC and a GHSA record per issue, so DT makes two findings.
-  `dt-bootstrap` turns on OSV `aliasSyncEnabled` (with one full mirror run the first time);
-  findings whose ids alias each other on one component are an alias group, one stays open
-  and the rest are suppressed with state NOT_SET and a "Duplicate of" comment. Groups
-  somebody triaged are left alone; `data/duplicates.json` records what vulnflow suppressed.
-  `stats` counts per alias group via the same `alias_groups`.
-- Fixes (#208, `vulnflow/fixes.py`, `vulnflow fixes`, the report's first findings section and
-  the TUI's tab 5): open findings grouped by the change that closes them (Debian package on
-  hosts, container image, dependency version), the rest counted. It works on any row with
-  purl/source/tier (`findrows.FindingRow`, `report.OpenFinding`); osv.dev only with `--osv`.
-  Never add a per-product upstream release lookup (it would show what we run). Carriers
-  (#217): the agent's `add_carriers` records which apt/Homebrew package carries a bundled
-  component and whether the host's own index has a newer version (`vulnflow:carrier`);
-  `fixes.parse_carrier` moves a dependency fix to WAITING_RELEASE only when every row's
-  carriers are known, current and from an index at most 7 days old.
-  The start page's `/fixes` (#216, `webapp/vulnflow_web/fixes_view.py`) reads
-  `data/fixes.json`, which every `dt2dojo` round writes (`vulnflow/fixfile.py`, findings as
-  the reports, the round's Debian tracker, records through `ranking.VectorCache`); per team,
-  so a viewer sees only their teams' places. The file is bind-mounted (rw into dt2dojo, ro
-  into `web`, created by `glue_compose`): rewrite it **in place**, never rename; the reader
-  retries a half-written file. Never give `web` the tracker, `data/` or a DT key for this.
-  Each fix links upstream (`vulnflow/purllinks.py`: a fixed mapping from purl, image name
-  and the image's OCI labels, which the agent keeps in its `vulnflow-image` data component)
-  and to our tools (built by `fixes_view.Tools` from the page's browser-facing URLs). Never
-  fetch anything to find a link; a label is shown only as an absolute http(s) URL.
-- Go reachability (#211, `docs/reachability.md`): with `govulncheck = "<path>"` on a host in
-  `machines.toml`, the agent's `go_check` runs govulncheck on each Go binary (offline, against
-  the whole vulndb zip cached a day; never its online mode, which asks per module) and adds
-  `vulnflow:govulncheck:*` properties; `vulnflow/goreach.py` (`go-reach`, dt2dojo round after
-  brew-backports, only with `VULNFLOW_GO_REACH=1`) closes module/package level and reopens
-  what it closed when a later scan says symbol. Never close on `symbol` or on a module with
-  an unscanned binary.
-- VEX (#212, `vulnflow/vex.py`): `vex export` writes our decisions as CycloneDX VEX with the
-  latest comment as `detail` (read-only key); `vex import FILE` applies only `not_affected`/
-  `false_positive` statements through `triage.apply_ignores` (maintenance key, ledger).
-  Never use DT's own VEX upload (overwrites analyses, no ledger), never import `affected`,
-  and never fetch VEX per image or package.
-- Needs action (#209): every view opens on P1/P2 and KEV (`fixes.ACTION_TIER`): the reports'
-  first section (`report.needs_action_section`: those fixes, and those findings without
-  a fix except non-KEV Debian no-fix), `priorities` without `--all`, the TUI's default `p`
-  filter. The long tail is counted; the weekly's "Patch speed" (`report.cadence_section`)
-  reads first-seen dates that both report kinds keep in `report-state.json` (`cadence`).
-- Unmapped Go advisories (#210, `vulnflow/gomap.py`): an OSV `GO-*` record with the Go
-  database's "could not be automatically mapped" note is checked against the aliased GITHUB
-  record's ranges in DT (through `ranking.VectorCache`, which keeps a record's PURL ranges
-  next to its vector). Outside them, or none to check: P4 at most with the reason, and
-  `disputed` lists it as UNMAPPED-GO. Unorderable versions count as affected; KEV is never
-  capped; nothing is suppressed.
-- Clients (#213, `vulnflow/compliance.py`): a host with `client = true` (default for
-  `kind = "macos"`) gets patch compliance in the weekly report (macOS against Apple's newest
-  release of its line from `gdmf.apple.com/v2/pmv`, fetched by the server only, trusting
-  only the committed `vulnflow/certs/apple-root-ca.pem` after a fingerprint check, cached a
-  day and kept when Apple is away; Homebrew's own `outdated` count from the agent's
-  `vulnflow-client-status` data component). Its findings that are neither KEV nor P1
-  (`compliance.is_hidden`) stay out of DefectDojo (`client_fpf`, ranked once there so
-  finding-watch still sees them), `priorities` (unless `--all`), the TUI (unless `c`) and
-  the reports' Needs action, new findings and patch speed. Never ask Apple or Homebrew per
-  package or per host.
-- DT metrics: DT 5.2.2 recalculates a project's metrics about once a day (the hourly task
-  skips projects with a row for today), so a `dt2dojo` round that wrote analyses (prune,
-  triage rules, duplicates) ends with `jobs.refresh_metrics` (maintenance key,
-  PORTFOLIO_MANAGEMENT); otherwise the dashboard lags a day behind DefectDojo. Manual writes
-  (`ignore`, `unignore`, the TUI's mark) do the same for the projects they touched with
-  `triage.refresh_touched_metrics` (admin session).
-- Go modules have no CPE in DT (#196): `drop_go_cpe` in the agent's `merge_boms` and
-  `clients.drop_go_cpes` in `DependencyTrack.upload_bom` (every vulnflow upload) remove the
-  `cpe` and syft's `syft:cpe23` properties of `pkg:golang` components; NVD matched them by
-  name against other products and version schemes, OSV covers them by purl. Keep both in step.
-- Homebrew backports (`vulnflow/brewfix.py`, `brew-backports`, every `dt2dojo` round after
-  `debian-auto`): the agent keeps Homebrew's version without `_N` for NVD and adds
-  `vulnflow:homebrew:revision` / `vulnflow:homebrew:resolves` (the installed formula's
-  `resolves` lines, read from the Cellar, no network); findings whose id or alias is listed
-  become NOT_AFFECTED (CODE_NOT_PRESENT). Never fetch formulae per package: that would tell
-  GitHub what the hosts run.
-- Debian tracker verdicts (`vulnflow/debauto.py`, `debian-auto`, every `dt2dojo` round
-  between `prune` and the triage rules, maintenance key): a package update is a new DT
-  component, so the round marks `fixed` rows NOT_AFFECTED and carries a person's accepted
-  `no-fix` risk (an EXPLOITABLE "Debian tracker:" ledger entry) to the new version only
-  while package, release, urgency (not higher) and review date still hold. It never
-  accepts a risk nobody accepted. The tracker is parsed only when a Debian component has a
-  CVE finding (~2 s, a few hundred MB per round).
-- Triage rules (`[triage.<name>]` in `machines.toml`, `config.TriageRule`, `vulnflow/rules.py`,
-  every `dt2dojo` round between `prune` and duplicates): reviewed decisions applied
-  unattended through `triage.apply_ignores` (same ledger as `ignore`: dt2dojo bind-mounts
-  the host's `data/ignored.jsonl` over the one in its volume, with the operator's group
-  (`group_add`), and `glue_compose` creates the file group-writable first, #181; don't
-  give the container its own ledger again, the host-side readers wouldn't see it). Parsing is strict on
-  purpose (reason and `review_by` required, at most a year ahead); KEV is skipped unless
-  `allow_kev`. The comment carries `rule triage.<name>` (the report's "Closed by triage
-  rules" reads it from the ledger) and "review by", which `prune` uses to reopen.
+- Subsystems: the details of each one (what it does, which `dt2dojo` round step runs it,
+  which key it uses) are in [docs/agents/subsystems.md](docs/agents/subsystems.md). Read
+  the entry before changing one. The rules that must hold everywhere:
+  - TUI (`vulnflow/tui.py`): marking goes through `triage.apply_ignores` like `ignore`.
+  - Email reports (`vulnflow/report.py`): mailed with the host's `sendmail`; no SMTP code or
+    credentials in vulnflow.
+  - Chat channels (`receiver.route_channels`) and `finding-watch` (`vulnflow/findwatch.py`).
+  - KEV (`vulnflow/kevwatch.py`): always match a finding's id **and its aliases**
+    (`intel.kev_id` / `intel.vuln_ids`). Never test `vulnId in kev` alone.
+  - Phone triage (`webapp/vulnflow_web/triage_view.py`, `vulnflow/triagequeue.py`): `web`
+    never gets a key that writes.
+  - Tab completion (`vulnflow/completion.py`): a new `vulnflow.sh` command with fixed
+    arguments needs an entry in `SCRIPT_ARGS`.
+  - Newsletters (`vulnflow/news.py`): feeds are downloaded whole and filtered locally; never
+    add a request that carries a team's keywords, products or CVEs.
+  - Devices (`vulnflow/devices.py`): `devices.csv` is gitignored; only the example is committed.
+  - `prune` (`vulnflow/prune.py`) uses team `vulnflow-maintenance`. The glue team `vulnflow`
+    stays read-only: don't give it `VULNERABILITY_ANALYSIS` or `PORTFOLIO_MANAGEMENT`.
+  - Duplicates (`vulnflow/duplicates.py`): groups somebody triaged are left alone.
+  - Fixes (`vulnflow/fixes.py`, `fixfile.py`, `webapp/vulnflow_web/fixes_view.py`): never add a
+    per-product upstream release lookup or fetch anything to find a link; rewrite
+    `data/fixes.json` **in place**, never rename; never give `web` the tracker, `data/` or a
+    DT key for this.
+  - Go reachability (`vulnflow/goreach.py`): never govulncheck's online mode; never close on
+    `symbol` or on a module with an unscanned binary.
+  - VEX (`vulnflow/vex.py`): never DT's own VEX upload, never import `affected`, never fetch
+    VEX per image or package.
+  - Needs action (`fixes.ACTION_TIER`) and unmapped Go advisories (`vulnflow/gomap.py`: KEV is
+    never capped, nothing is suppressed).
+  - Clients (`vulnflow/compliance.py`): never ask Apple or Homebrew per package or per host.
+  - DT metrics: a round that wrote analyses ends with `jobs.refresh_metrics`; manual writes
+    call `triage.refresh_touched_metrics`.
+  - Go CPEs: `drop_go_cpe` (agent) and `clients.drop_go_cpes` stay in step.
+  - Homebrew backports (`vulnflow/brewfix.py`): never fetch formulae per package.
+  - Debian tracker (`vulnflow/debauto.py`): never accepts a risk nobody accepted.
+  - Triage rules (`vulnflow/rules.py`): dt2dojo writes the host's bind-mounted
+    `data/ignored.jsonl`; don't give the container its own ledger again.
 - The operator's hosts and groups, and the detailed OpenCVE subscriptions
   (`[subscriptions.<team>]`, merged into the teams by `sync`/`opencve-bootstrap`/
   `suggest-subscriptions`), are in `machines.toml` (repo root), which is gitignored and
@@ -297,35 +184,10 @@ Things that keep CI and the hooks in agreement. Don't undo them without a reason
   `init`, `check`, `dtrack-up`, `dojo-up`, `opencve-prepare`, `opencve-start`,
   `opencve-bootstrap`, `vulnflow sync --create-projects` and `status`, and relies on each step
   being safe to rerun so a rerun resumes after a failure.
-- `opencve-start` runs upstream `install.sh` subcommands (`init-docker-stack`,
-  `clone-repositories`, `import-opencve-kb`, `start-opencve-dag`) instead of `start`, whose
-  last step is an interactive `createsuperuser`; it re-implements upstream's
-  `verify-container-versions`. When bumping `OPENCVE_REF`, diff the `start)` case in
-  upstream `docker/install.sh` and mirror any new steps.
-- `opencve-prepare` patches upstream's `scheduler/Dockerfile` to pin `celery`/`kombu`
-  (`opencve_pin_celery` in `vulnflow.sh`; Celery 5.7 breaks Airflow 2.10.4, opencve/opencve#810).
-  It restores the file before each checkout and skips itself once upstream's
-  `requirements.txt` pins celery. Remove it when an `OPENCVE_REF` with the fix is adopted.
-- OpenCVE single sign-on (#143): `opencve_sso_env`/`opencve_sso_settings` in `vulnflow.sh`
-  add allauth's OpenID Connect provider `tsidp` to the marked `settings.py` block, with the
-  adapter `stacks/opencve/vulnflow_sso.py` (mounted by the overlay; sign-up only with a
-  `vulnflow-*` claim, organisation role from the claims, no linking by email). The client
-  secret goes to OpenCVE's `conf/.env`, never to `settings.py`. Invalid values fail closed
-  (no SSO settings). When bumping `OPENCVE_REF`, check the allauth version, the adapter
-  hooks it overrides, `Membership` roles, and the callback path (`settings/oidc/<id>/...`).
-  allauth builds the callback from the request: `ACCOUNT_DEFAULT_HTTP_PROTOCOL = "https"` in
-  the block, and `opencve_nginx_host` patches upstream's nginx template to `Host $http_host`
-  (its `$host` drops the port); check both still hold after a bump.
-- `opencve-prepare` also patches upstream's `web/Dockerfile` to upgrade Django to the latest
-  5.2 LTS patch release after the requirements install (`opencve_pin_django`; v3.1.0 pins
-  5.2.11). It skips itself once upstream pins that version or newer. Bump
-  `OPENCVE_DJANGO_PIN` for new 5.2.x releases; remove it when `OPENCVE_REF` catches up.
-- `opencve-prepare` also replaces upstream's shared Airflow Fernet key and webserver
-  `secret_key` and binds OpenCVE's ports to 127.0.0.1 (`opencve_harden_airflow`). A key
-  change on an existing install needs `opencve_reset_airflow_connections` (SQL delete of the
-  two Airflow connections before `init-docker-stack`): `airflow connections delete` can't
-  decrypt them. When bumping `OPENCVE_REF`, check the default Fernet key, the `ports:` lines,
-  the connection names in `set-airflow-connections`, and that nothing else is encrypted.
+- OpenCVE patches in `vulnflow.sh` (`opencve-start`, celery/Django pins, SSO, Airflow
+  hardening, the redis overlay) and what to re-check when bumping `OPENCVE_REF`: see
+  [.claude/skills/bump-upstream/SKILL.md](.claude/skills/bump-upstream/SKILL.md). Read it
+  before touching those functions or any upstream pin.
 - Every bootstrap (`dt-bootstrap`, `dd-bootstrap`, `opencve-bootstrap`) is idempotent and
   only replaces a key/token when the one in `.env` no longer works.
 - Secrets never go on a command line: values go to `.env` through
@@ -351,10 +213,6 @@ Things that keep CI and the hooks in agreement. Don't undo them without a reason
   upstream's compose file where `docker compose` loads it by itself). One-shot jobs
   (DefectDojo `initializer`, OpenCVE `airflow-init`) keep none. When bumping a stack, check
   that new long-running services get the policy.
-- The OpenCVE overlay also replaces upstream's `redis/redis-stack:latest` (not rebuilt since
-  2025-11) with an exact `redis:8.x` tag. OpenCVE needs the JSON module, built into Redis 8.
-  When bumping `OPENCVE_REF`, check the redis service and any new Redis module commands
-  (`json()`, `ft()`, `ts()`) in upstream's code.
 - Optional local chat: `stacks/mattermost` (compose project `vulnflow-chat`, Mattermost
   Team Edition + postgres), started by `./vulnflow.sh chat-up`, not by `setup`. The receiver
   joins its network through `deploy/docker-compose.glue-chat.yml`, and `mm-bootstrap`
