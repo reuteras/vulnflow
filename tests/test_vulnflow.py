@@ -6856,9 +6856,9 @@ def test_agent_pushes_host_containers_and_code(tmp_path, monkeypatch, capsys):
             ["team-sysadm", "kind-host", "group-servers"],
             ["libc6", "linux_kernel"],  # the running kernel isn't a package in this SBOM
         ),
-        "container:nginx": ("1.27", ["team-dev", "kind-container", "host-web1"], ["openssl"]),
+        "container:nginx": ("1.27+web1", ["team-dev", "kind-container", "host-web1"], ["openssl"]),
         "container:docker.io/library/redis": (
-            "7.4",
+            "7.4+web1",
             ["team-dev", "kind-container", "host-web1"],
             ["redis"],
         ),
@@ -7002,6 +7002,8 @@ def test_agent_drops_files_and_handles_podman(monkeypatch):
     monkeypatch.setattr(a, "run", tools)
     results, errors = a.collect_containers({"host": "h1", "containers": {"tags": []}})
     assert [r.project for r in results] == ["container:nginx"]
+    # the host in the version: the same image and tag on another host is another project
+    assert [r.version for r in results] == ["1.27+h1"]
     assert errors == ["containers on h1: podman ps failed (125): permission denied"]
 
     monkeypatch.setattr(a, "which", lambda tool: None)
@@ -10229,7 +10231,9 @@ def _acl_dt() -> FakeDT:
             ("host:web1", "debian-13"),
             ("host:db1", "pinned-1"),
             ("host:mbp", "macos-27"),
-            ("container:nginx", "1.27"),
+            ("container:nginx", "1.27"),  # from an agent before per-host versions: shared
+            ("container:redis", "8.1+web1"),  # web1's own
+            ("container:redis", "8.1+db9"),  # the same image on another host: not web1's
             ("code:myapp", "v1"),
             ("myapp", "v2.0"),
             ("net:router", "7.2"),
@@ -10262,12 +10266,17 @@ def test_dt_acl_maps_each_upload_team_to_its_own_projects(tmp_path):
         owned.setdefault(team.removeprefix("uuid-"), set()).add(names[project])
     assert owned == {
         # web1: its host (every version), its code and, with the containers scan, containers
-        "agent-web1": {"host:web1", "code:myapp", "container:nginx"},
+        "agent-web1": {"host:web1", "code:myapp", "container:nginx", "container:redis"},
         "agent-db1": {"host:db1"},  # no containers scan
         "agent-mbp": {"host:mbp"},
         "ci-myapp": {"myapp"},
     }
     assert sum(1 for t, p in dt.acl if t == "uuid-agent-web1" and names[p] == "host:web1") == 2
+    versions = {p["uuid"]: p["version"] for p in dt.projects}
+    web1_redis = {
+        versions[p] for t, p in dt.acl if t == "uuid-agent-web1" and names[p] == "container:redis"
+    }
+    assert web1_redis == {"8.1+web1"}  # never another host's container project
     assert "agent-lone" in res.missing_teams  # in machines.toml, no team yet
     # bypass and mappings first, access control last: nothing loses its view meanwhile
     last_map = max(i for i, c in enumerate(dt.calls) if c == ("PUT", "api/v1/acl/mapping"))

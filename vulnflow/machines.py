@@ -116,25 +116,37 @@ def agent_root_config(
     }
 
 
-def acl_wanted(machines: Machines, ci_names: list[str]) -> dict[str, Callable[[str], bool]]:
-    """The projects each upload-only DT team may write once portfolio access control is on
-    (bootstrap.dt_acl_sync): an agent's host project, its code projects and, with the
-    containers scan, every container project, since one image's project is shared by the
-    hosts that run it (DT maps an auto-created project only to the team that created it);
-    a CI pipeline's team ci-<name> the project <name> (deploy/forgejo/sbom.yml names it
-    after the repository). Every version of a project name."""
-    want: dict[str, Callable[[str], bool]] = {}
+def acl_wanted(machines: Machines, ci_names: list[str]) -> dict[str, Callable[[str, str], bool]]:
+    """The projects (name, version) each upload-only DT team may write once portfolio access
+    control is on (bootstrap.dt_acl_sync): an agent's host project and code projects (every
+    version), and with the containers scan its own container projects, version
+    `<tag>+<host>` (the agent's project_version). A container version without a `+` is from
+    an agent that predates per-host versions, when one image's project was shared by the
+    hosts that ran it: those stay writable by every container-scanning host until they are
+    retired. A CI pipeline's team ci-<name> the project <name> (deploy/forgejo/sbom.yml
+    names it after the repository)."""
+    want: dict[str, Callable[[str, str], bool]] = {}
     for m in machines.hosts.values():
         own = {project_name(m)} | {f"code:{c.name}" for c in machines.code.values() if c.host == m.name}
         containers = "containers" in m.scans
 
-        def match(name: str, own: set[str] = own, containers: bool = containers) -> bool:
-            return name in own or (containers and name.startswith("container:"))
+        def match(
+            name: str,
+            version: str,
+            own: set[str] = own,
+            containers: bool = containers,
+            host: str = m.name,
+        ) -> bool:
+            if name in own:
+                return True
+            if not (containers and name.startswith("container:")):
+                return False
+            return version.endswith(f"+{host}") or "+" not in version
 
         want[f"{DT_AGENT_TEAM_PREFIX}{m.name}"] = match
     for name in ci_names:
 
-        def same(project: str, name: str = name) -> bool:
+        def same(project: str, version: str, name: str = name) -> bool:
             return project == name
 
         want[f"{DT_CI_TEAM_PREFIX}{name}"] = same

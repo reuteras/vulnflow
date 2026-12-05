@@ -330,10 +330,11 @@ and every key of that host, for example when a laptop is lost.
 With Dependency-Track's portfolio access control on (`vulnflow dt-acl`, run by
 `dt-bootstrap`, `agent-bundle`, `ci-key` and hourly by `./vulnflow.sh schedule`), such a key
 can also only **write its own projects**: `host:<host>`, its `code:*` projects and, with the
-`containers` scan, the `container:*` projects (one image's project is shared by the hosts
-that run it). Without it, any upload key could replace any project's SBOM, e.g. empty
-`host:vulnflow`'s. DT maps a project an upload creates to that key's team; `dt-acl` maps the
-rest, so a container project the first host creates reaches the others within the hour.
+`containers` scan, its own `container:*` projects (version `<tag>+<host>`; legacy versions
+without a host stay shared by every container-scanning host). Without it, any upload key
+could replace any project's SBOM, e.g. empty `host:vulnflow`'s. DT maps a project an upload
+creates to that key's team, so a host's new container project is writable at once; `dt-acl`
+maps the rest within the hour.
 Only upload keys are confined: every team that holds neither `BOM_UPLOAD` nor
 `PROJECT_CREATION_UPLOAD` (people who view or manage, new teams included within the hour),
 vulnflow's own teams (`vulnflow`, `vulnflow-maintenance`) and Administrators get
@@ -395,14 +396,22 @@ Tailscale ACLs: the machines only need to reach the vulnflow server on TCP 8180.
 | Project | From | Owner (tag) | Version |
 | --- | --- | --- | --- |
 | `host:<host>` (`kind-host` / `kind-laptop`, `group-<group>`) | the host scans, merged into one SBOM | the host's `team` (sysadm, users) | probed from the OS, e.g. `debian-13`, `macos-15.1` |
-| `container:<image>` (`kind-container`, `host-<host>`) | the `containers` scan: every running image of docker, root's podman and users' rootless podman (once; runner jobs skipped) | `containers_team` (dev) | the image tag |
+| `container:<image>` (`kind-container`, `host-<host>`) | the `containers` scan: every running image of docker, root's podman and users' rootless podman (once; runner jobs skipped) | `containers_team` (dev) | the image tag and the host: `<tag>+<host>` |
 | `code:<name>` (`kind-app`, `host-<host>`) | `[code.<name>]`: a directory with the code and its installed dependencies | the entry's `team` (dev) | `git describe`, or `version` |
 
-A container project is the image name plus its tag, so the same image at different tags on
-two hosts is two projects (`container:nginx@1.31.8`, `container:nginx@trixie`; the triage
-commands print the version for that reason). The same image name *and* tag on two hosts is
-one project, and each host's upload replaces the other's components; for images pulled from
-a registry those are the same anyway.
+A container project is the image name, with the image tag and the host as its version:
+`container:nginx@1.31.10-alpine+hetzner`. The same image and tag on two hosts is two
+projects, each ranked with its own host's context (exposure, criticality) and writable only
+by that host's upload key; the triage commands print the version for that reason. An image
+tag can't contain `+`, so the host part is unambiguous.
+
+Before 2026-12-05 the version was the tag alone, and the same image and tag on two hosts was
+one shared project: each host's upload replaced the other's components, it was ranked with
+the context of the host that created it, and the other hosts got HTTP 403 until the hourly
+`dt-acl` mapped them. An agent still on the old version keeps uploading such shared
+projects, and `dt-acl` still maps every container-scanning host to them. When an updated
+agent uploads, `prune` treats `<tag>+<host>` as a new version of the same image on that host:
+it carries the decisions over and retires the old project.
 
 New versions and old ones (`prune`, run by `dt2dojo` at the start of every round, every 30
 minutes, so shortly after the agents' daily uploads). Dependency-Track keeps a decision per
