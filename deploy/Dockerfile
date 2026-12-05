@@ -13,6 +13,10 @@ ARG COSIGN_SHA256_AMD64=318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b
 ARG COSIGN_SHA256_ARM64=bbb2ebc765f483cf9fac42da8763dddc2b55b350ee12ea0c44a520a6d6d52334
 COPY deploy/install-cosign.py /tmp/install-cosign.py
 RUN python /tmp/install-cosign.py && rm /tmp/install-cosign.py
+# APT_REFRESH: `./vulnflow.sh glue-up` passes the date, so the upgrade below runs again each
+# day instead of reusing a cached layer from the first build (every RUN after an ARG sees it,
+# and a new value is a cache miss there).
+ARG APT_REFRESH=
 # apt-get upgrade: Debian security updates the official image does not have yet.
 RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/* \
  && useradd --system --uid 10001 --home /app vulnflow \

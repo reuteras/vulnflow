@@ -3349,6 +3349,47 @@ def test_prune_retires_what_the_hosts_last_scan_did_not_upload(inv):
     assert len(posts) == 1 and b"container:airflow" in posts[0][3]  # closed in DefectDojo first
 
 
+def test_prune_judges_containers_by_the_hosts_last_container_run(inv):
+    """containers_as = "root": a root instance uploads the containers, the user's instance
+    `host:<h>` and code paths, each at its own time. A later `host:<h>` upload (the user's
+    instance started by hand) must not retire the containers."""
+    from vulnflow.prune import prune
+
+    now = 1_800_000_000.0
+    hour = 3600 * 1000
+
+    def proj(uuid, name, version, tags, age_h):
+        return {
+            "uuid": uuid,
+            "name": name,
+            "version": version,
+            "active": True,
+            "tags": [{"name": t} for t in tags],
+            "lastBomImport": int(now * 1000 - age_h * hour),
+            "inactiveSince": None,
+        }
+
+    box = ["kind-container", "team-dev", "host-h4"]
+    code = ["kind-code", "team-dev", "host-h4"]
+    projects = [
+        proj("h4", "host:h4", "debian-13", ["kind-host", "team-sysadm"], 0.5),  # started by hand
+        proj("proxy", "container:localhost/proxy", "latest", box, 3.5),  # root run, 3.5 h ago
+        proj("worker", "container:localhost/worker", "latest", box, 3.45),
+        proj("removed", "container:grafana", "13.3.1", box, 27.5),  # not in the root run
+        proj("app", "code:app", "1", code, 0.52),  # the user's run: kept
+        proj("dropped", "code:old", "1", code, 3.5),  # not in the user's run
+    ]
+    fake = FakePortfolio(projects, {p["uuid"]: [] for p in projects})
+    dt = DependencyTrack("http://dt", "k", transport=fake)
+
+    rep = prune(inv, dt, now=now)
+    assert rep.errors == []
+    assert sorted(rep.deactivated) == [
+        "dev/code:old@1 (not in the host's last scan, 0.5 h ago; last 0.1 days ago)",
+        "dev/container:grafana@13.3.1 (not in the host's last scan, 3.5 h ago; last 1.1 days ago)",
+    ]
+
+
 def test_set_active_accepts_dt_304_only_when_the_project_changed():
     from vulnflow.net import HttpError
 
