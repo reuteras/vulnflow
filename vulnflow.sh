@@ -431,6 +431,7 @@ cmd_opencve_start() {
     (cd "$UP/opencve/docker" && ./install.sh $(opencve_args) "$step") \
       || die "OpenCVE install.sh $step failed"
   done
+  recreate_stale opencve_compose
   opencve_fix_nginx "$web0"
   # Same check as upstream's verify-container-versions (only built into "start")
   local want web sched
@@ -595,6 +596,28 @@ glue_compose() {
   docker compose --env-file .env "${files[@]}" "$@"
 }
 
+# Recreate the containers of a compose project that still run an older build of their
+# image. With Docker's containerd image store, `up -d` can leave a container on its old
+# image when only the image behind the tag changed (the glue `web` on 2026-12-05, OpenCVE
+# before), and the nightly `docker system prune` then deletes that nameless image under
+# the running container (the agent can't scan it, a restart has nothing to start). Only
+# images this project built (their com.docker.compose.project label): a pulled image whose
+# tag moved is left alone, so nothing gets upgraded here by surprise.
+recreate_stale() { # compose-function (glue_compose, opencve_compose)
+  local fn="$1" c project svc ref run want built stale=()
+  for c in $("$fn" ps -q 2>/dev/null); do
+    IFS=$'\t' read -r project svc ref run < <(docker inspect -f \
+      '{{index .Config.Labels "com.docker.compose.project"}}{{"\t"}}{{index .Config.Labels "com.docker.compose.service"}}{{"\t"}}{{.Config.Image}}{{"\t"}}{{.Image}}' \
+      "$c" 2>/dev/null) || continue
+    want="$(docker image inspect -f '{{.Id}}' "$ref" 2>/dev/null)" || continue
+    built="$(docker image inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$ref" 2>/dev/null)" || continue
+    if [[ -n "$want" && "$want" != "$run" && "$built" == "$project" ]]; then stale+=("$svc"); fi
+  done
+  ((${#stale[@]})) || return 0
+  log "Recreating on their rebuilt images: ${stale[*]}"
+  "$fn" up -d --no-deps --force-recreate "${stale[@]}"
+}
+
 cmd_glue_up() {
   load_env
   [[ -n "${VULNFLOW_WEBHOOK_TOKEN:-}" ]] || die "VULNFLOW_WEBHOOK_TOKEN empty"
@@ -602,6 +625,7 @@ cmd_glue_up() {
   # rebuild only picks up repository changes; base updates arrive as Dependabot digest PRs.
   glue_compose build
   glue_compose up -d
+  recreate_stale glue_compose
   log "Receiver: http://127.0.0.1:${VULNFLOW_PORT:-8380}/opencve"
   log "Start page: http://127.0.0.1:${VULNFLOW_WEB_PORT:-8381}/"
   if docker network inspect "$OPENCVE_NET" >/dev/null 2>&1; then
@@ -1042,6 +1066,7 @@ cmd_up() {
   local web0
   web0="$(opencve_webserver_id)"
   opencve_compose up -d
+  recreate_stale opencve_compose
   # settings.py is a bind mount: a running webserver only sees a change after a restart
   if ((OPENCVE_SETTINGS_CHANGED)); then opencve_compose restart webserver; fi
   opencve_fix_nginx "$web0"

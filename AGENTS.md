@@ -408,5 +408,9 @@ tests or test plugins without asking.
 - The Docker daemon may not be reachable where agents run. `docker compose config`
   validates compose files without it; say explicitly when something could not be run
   against the real services.
+- Docker runs the containerd image store: `up -d` can keep a container on the old build
+  of a rebuilt image, and `docker system prune` then deletes that image under it. After
+  `up -d` of a stack we build (glue, OpenCVE) call `recreate_stale <compose-fn>`; it
+  recreates only containers of images that project built.
 - `vulnflow.sh` must work with both GNU and BSD (macOS) tools: use `sed -i.bak … && rm`, not
   `sed -i`.
