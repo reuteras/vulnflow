@@ -276,3 +276,98 @@ def report(statuses: list[Status]) -> str:
     if not any(s.actionable or s.error for s in statuses):
         lines.append("Nothing to do.")
     return "\n".join(lines)
+
+
+# --- ./vulnflow.sh upgrade auto: pinned vs running, per stack, offline -----------------
+#
+# The shell collects, for one stack, `docker compose config --format json` of the files in
+# the repository (the pins) and "<service>\t<Config.Image>" of the stack's containers
+# (`docker inspect`: compose creates a container with the image reference of its file, tag
+# and digest, so a Dependabot digest bump counts too). DefectDojo and OpenCVE also have a
+# reviewed ref in .env.example ahead of the one in .env. Nothing here asks the network.
+
+STACK_REFS = {"dojo": "DD_REF", "opencve": "OPENCVE_REF"}
+
+
+@dataclass(frozen=True)
+class PlanLine:
+    action: str  # "upgrade": ./vulnflow.sh upgrade auto deploys it; "manual": it must not
+    stack: str
+    what: str
+
+    def __str__(self) -> str:
+        return f"{self.action} {self.stack} {self.what}"
+
+
+def pinned_images(compose_config: dict[str, object]) -> dict[str, str]:
+    """{service: image} of `docker compose config --format json` (services without one: none)."""
+    services = compose_config.get("services")
+    if not isinstance(services, dict):
+        return {}
+    out = {}
+    for name, svc in services.items():
+        image = svc.get("image") if isinstance(svc, dict) else None
+        if isinstance(image, str) and image:
+            out[str(name)] = image
+    return out
+
+
+def running_images(text: str) -> dict[str, str]:
+    """{service: image} from "<service>\\t<image>" lines (one per container)."""
+    out = {}
+    for line in text.splitlines():
+        service, _, image = line.strip().partition("\t")
+        if service and image:
+            out[service] = image
+    return out
+
+
+def _postgres_major(ref: str) -> int | None:
+    """The major version of a postgres image reference (postgres:18.7-alpine@sha256:... -> 18)."""
+    base = ref.split("@", 1)[0]
+    if ":" in base.rsplit("/", 1)[-1]:
+        base = base.rsplit(":", 1)[0]
+    if base.rsplit("/", 1)[-1] != "postgres":
+        return None
+    return _major(image_version(image_tag(ref)))
+
+
+def upgrade_plan(
+    stack: str,
+    compose_config: dict[str, object],
+    containers: str,
+    env_file: Path,
+    example: Path,
+) -> list[PlanLine]:
+    """What `upgrade auto` would change in one stack.
+
+    A service counts only when it has a container (a stack or service that is not
+    installed is left alone). A postgres image with another major version is "manual": its
+    data directory does not start under the new major without a dump and restore, so the
+    whole stack waits for a person.
+    """
+    out: list[PlanLine] = []
+    key = STACK_REFS.get(stack)
+    if key:
+        cur, pin = read_env_value(env_file, key), read_env_value(example, key)
+        # only forward: a version deployed by hand with --now stays until the pin passes it
+        if cur and pin and _newer(pin, cur):
+            out.append(PlanLine("upgrade", stack, f"{key} {cur} -> {pin}"))
+    running = running_images(containers)
+    for service, want in sorted(pinned_images(compose_config).items()):
+        have = running.get(service)
+        if have is None or have == want:
+            continue
+        old, new = _postgres_major(have), _postgres_major(want)
+        if old is not None and new is not None and old != new:
+            out.append(
+                PlanLine(
+                    "manual",
+                    stack,
+                    f"{service} postgres {old} -> {new}: a major upgrade needs a dump and "
+                    "restore into a new volume (not done automatically)",
+                )
+            )
+        else:
+            out.append(PlanLine("upgrade", stack, f"{service} {have} -> {want}"))
+    return out

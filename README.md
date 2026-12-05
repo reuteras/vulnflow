@@ -126,6 +126,7 @@ Upgrading a stack to a version pinned in the repository (database dump first):
 git pull
 ./vulnflow.sh check-updates          # what is pinned, running and released
 ./vulnflow.sh upgrade dojo           # or opencve, dtrack
+./vulnflow.sh upgrade auto           # every stack with a pending pin, unattended (cron)
 ```
 
 See [Updates](docs/operations.md#updates) for what the output means.

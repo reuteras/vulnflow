@@ -30,7 +30,7 @@ SCRIPT_ARGS: dict[str, tuple[str, ...]] = {
     "report": ("daily", "weekly", "--always"),
     "newsletter": ("weekly", "daily", "alert"),
     "schedule": ("install", "remove", "status"),
-    "upgrade": ("dojo", "opencve", "dtrack", "--now"),
+    "upgrade": ("dojo", "opencve", "dtrack", "auto", "--now", "--dry-run"),
     "destroy": ("--yes",),
 }
 # Python CLI positionals that take host names from machines.toml

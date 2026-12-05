@@ -28,6 +28,8 @@
 #   check-updates     newer upstream releases (7-day cooldown) and pinned versions not deployed
 #   upgrade C [V] [--now]  back up C's database, then deploy C (dojo|opencve|dtrack) at the
 #                     version pinned in the repo, or at V (--now: V is not the reviewed pin)
+#   upgrade auto [--dry-run]  every stack whose pinned images/refs the server does not run
+#                     yet: dump, deploy, health check, result mailed (the update script)
 #   tui               terminal UI: findings (filter, details, mark), alerts, hosts, updates
 #   report K [--always]  K = daily|weekly digest, mailed to VULNFLOW_REPORT_TO with sendmail
 #   newsletter M      M = weekly|daily|alert <id>: per-team OSINT newsletter ([news.*] in
@@ -141,7 +143,7 @@ check_filesystem() {
   fi
 }
 
-port_free() { ! (ss -ltnH 2>/dev/null || netstat -ltn 2>/dev/null) | awk '{print $4}' | grep -qE "[:.]$1\$"; }
+port_free() { ! grep -qE "[:.]$1\$" < <( (ss -ltnH 2>/dev/null || netstat -ltn 2>/dev/null) | awk '{print $4}'); }
 
 # Listening TCP sockets that are reachable from outside loopback and the tailnet
 # (Tailscale: 100.64.0.0/10 and fd7a:115c:a1e0::/48). Docker-published ports bypass an
@@ -761,7 +763,7 @@ ts_serve() { # on|off
     done < <(ts_services)
   else
     while IFS=: read -r pub loc; do
-      if ! ts_ports services | grep -q "^$pub:"; then
+      if ! grep -q "^$pub:" <<<"$(ts_ports services)"; then
         tailscale serve --https="$pub" off >/dev/null 2>&1 || true
       fi
     done < <(ts_ports ports)
@@ -1263,6 +1265,193 @@ cmd_newsletter() {
   return "$rc"
 }
 
+# ---- upgrade auto: deploy what the repository pins and the server does not run yet ------
+# For the server's update script after `git pull` and glue-up. Per stack (DT, DefectDojo,
+# OpenCVE, the chat when installed) `vulnflow upgrade-plan` compares the pinned images (the
+# stack's compose files in this repository) and refs (.env.example) with the running
+# containers and .env. A stack with something pending: database dump, the same deploy as
+# `upgrade`, then its health URL must answer within UPGRADE_HEALTH_WAIT seconds. A stack
+# whose postgres would change major version is left alone and reported. The result is mailed
+# to VULNFLOW_REPORT_TO when anything was pending (the caller's own output may go nowhere);
+# exit 1 when a stack failed, needs a manual upgrade, or the mail could not be sent.
+UPGRADE_HEALTH_WAIT=900
+UPGRADE_STACKS=(dtrack dojo opencve chat)
+
+upgrade_compose() { # stack: its compose function
+  case "$1" in
+    dtrack) echo dt_compose ;; dojo) echo dojo_compose ;;
+    opencve) echo opencve_compose ;; chat) echo chat_compose ;;
+  esac
+}
+
+# The stack's compose configuration from the files in this repository: OpenCVE's overlay is
+# copied into upstream's checkout only by opencve-prepare, so a new pin is read from here.
+upgrade_pinned_config() { # stack
+  case "$1" in
+    dtrack) dt_compose config --format json ;;
+    dojo) dojo_compose config --format json ;;
+    opencve)
+      opencve_compose -f docker-compose.yaml -f "$ROOT/stacks/opencve/docker-compose.override.yaml" \
+        config --format json
+      ;;
+    chat) chat_compose config --format json ;;
+  esac
+}
+
+upgrade_installed() { # stack
+  case "$1" in
+    dojo) [[ -d "$UP/defectdojo" ]] ;;
+    opencve) [[ -d "$UP/opencve/docker" ]] ;;
+    chat) chat_installed ;;
+    *) true ;;
+  esac && [[ -n "$("$(upgrade_compose "$1")" ps -aq 2>/dev/null)" ]]
+}
+
+# The newest dump of a stack (backup_pg's names sort by their UTC timestamp)
+upgrade_last_dump() { # stack
+  local dumps=("$ROOT/data/backups/$1-"*.sql.gz)
+  [[ -e "${dumps[0]}" ]] && echo "${dumps[${#dumps[@]} - 1]}" || echo "none"
+}
+
+upgrade_health_url() { # stack
+  case "$1" in
+    dtrack) echo "http://localhost:${DT_API_PORT:-8180}/health" ;;
+    dojo) echo "http://localhost:${DD_PORT:-8280}/login" ;;
+    opencve) echo "$(opencve_local_url)/" ;;
+    chat) echo "http://localhost:${MM_PORT:-8065}/api/v4/system/ping" ;;
+  esac
+}
+
+upgrade_wait_healthy() { # stack
+  local url code t0=$SECONDS
+  url="$(upgrade_health_url "$1")"
+  while ((SECONDS - t0 < UPGRADE_HEALTH_WAIT)); do
+    code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "$url" || true)"
+    [[ "$code" =~ ^[23] ]] && {
+      log "$1: $url answers $code"
+      return 0
+    }
+    sleep 10
+  done
+  die "$1: $url did not answer within ${UPGRADE_HEALTH_WAIT}s (last: ${code:-none})"
+}
+
+# One stack's upgrade, in a subshell with its own `set -e`. dojo/opencve with a new ref go
+# through cmd_upgrade (dump, ref into .env, deploy); otherwise dump and the same deploy.
+upgrade_stack() { # stack plan-file
+  local stack="$1" plan="$2"
+  if [[ "$stack" == dojo || "$stack" == opencve ]] && grep -q "^upgrade $stack [A-Z_]*REF " "$plan"; then
+    cmd_upgrade "$stack"
+  else
+    backup_pg "$stack" "$(upgrade_compose "$stack")"
+    case "$stack" in
+      dtrack) cmd_dtrack_up ;;
+      dojo) cmd_dojo_up ;;
+      opencve)
+        cmd_opencve_prepare
+        cmd_opencve_start
+        cmd_glue_up # the receiver is attached to OpenCVE's network
+        ;;
+      chat) cmd_chat_up ;;
+    esac
+  fi
+  upgrade_wait_healthy "$stack"
+}
+
+cmd_upgrade_auto() {
+  local dry=0 a stack tmp plan cfg ctr log rc failed=0 sent=0 report="" lock c sendmail status
+  for a in "$@"; do
+    case "$a" in
+      --dry-run) dry=1 ;;
+      *) die "usage: ./vulnflow.sh upgrade auto [--dry-run]" ;;
+    esac
+  done
+  load_env
+  lock="$ROOT/data/upgrade.lock"
+  mkdir -p "$ROOT/data"
+  if ! mkdir "$lock" 2>/dev/null; then
+    a="$(cat "$lock/pid" 2>/dev/null || true)"
+    [[ -n "$a" ]] && kill -0 "$a" 2>/dev/null && die "another upgrade runs (pid $a)"
+    rm -rf "$lock"
+    mkdir "$lock" || die "cannot take $lock"
+  fi
+  echo $$ >"$lock/pid"
+  tmp="$(mktemp -d)"
+  # shellcheck disable=SC2064 # expand now: the paths are fixed
+  trap "rm -rf '$tmp' '$lock'" EXIT
+  for stack in "${UPGRADE_STACKS[@]}"; do
+    upgrade_installed "$stack" || continue
+    plan="$tmp/$stack.plan" cfg="$tmp/$stack.json" ctr="$tmp/$stack.containers"
+    if ! upgrade_pinned_config "$stack" >"$cfg" 2>"$tmp/$stack.err"; then
+      report+="$stack: FAILED to read its compose configuration"$'\n'"$(tail -5 "$tmp/$stack.err")"$'\n\n'
+      failed=1
+      continue
+    fi
+    : >"$ctr"
+    for c in $("$(upgrade_compose "$stack")" ps -aq 2>/dev/null); do
+      docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}{{"\t"}}{{.Config.Image}}' "$c" >>"$ctr"
+    done
+    vulnflow upgrade-plan "$stack" --config "$cfg" --containers "$ctr" >"$plan"
+    [[ -s "$plan" ]] || continue
+    sed 's/^/  /' "$plan"
+    if grep -q '^manual ' "$plan"; then
+      report+="$stack: NOT UPGRADED, needs a person"$'\n'"$(sed 's/^/  /' "$plan")"$'\n\n'
+      failed=1
+      continue
+    fi
+    ((dry)) && continue
+    log "Upgrading $stack"
+    log="$tmp/$stack.log"
+    set +e
+    (
+      set -e
+      upgrade_stack "$stack" "$plan"
+    ) >"$log" 2>&1
+    rc=$?
+    set -e
+    cat "$log"
+    if ((rc == 0)); then
+      report+="$stack: upgraded"$'\n'"$(sed 's/^/  /' "$plan")"$'\n'
+      report+="  dump: $(upgrade_last_dump "$stack")"$'\n\n'
+    else
+      failed=1
+      report+="$stack: FAILED (exit $rc)"$'\n'"$(sed 's/^/  /' "$plan")"$'\n'
+      report+="  dump: $(upgrade_last_dump "$stack")"$'\n'
+      report+="  back out: restore the dump into a fresh volume (see backup_pg in vulnflow.sh)"
+      report+=" and redeploy the previous pin; last lines of the log:"$'\n'
+      report+="$(tail -30 "$log" | sed 's/^/    /')"$'\n\n'
+    fi
+  done
+  if ((dry)); then
+    [[ -n "$report" ]] && printf '%s' "$report"
+    log "dry run: nothing changed"
+    return 0
+  fi
+  if [[ -z "$report" ]]; then
+    log "Every stack runs what the repository pins"
+    return 0
+  fi
+  printf '%s' "$report"
+  if [[ -n "${VULNFLOW_REPORT_TO:-}" ]]; then
+    sendmail="$(find_sendmail)"
+    status="done"
+    ((failed)) && status=FAILED
+    if [[ -n "$sendmail" ]] && printf 'To: %s\nSubject: vulnflow upgrade auto on %s: %s\nContent-Type: text/plain; charset=utf-8\n\n%s' \
+      "$VULNFLOW_REPORT_TO" "$(hostname)" "$status" "$report" |
+      "$sendmail" -t -oi; then
+      sent=1
+      log "result mailed to $VULNFLOW_REPORT_TO"
+    fi
+    ((sent)) || {
+      warn "could not mail the result (no sendmail?)"
+      failed=1
+    }
+  else
+    warn "VULNFLOW_REPORT_TO is empty: the result above is not mailed"
+  fi
+  return "$failed"
+}
+
 # Upgrade one stack: database dump first, then the same steps as setup, which are safe to
 # rerun. dojo/opencve: version = DD_REF/OPENCVE_REF in .env.example (reviewed in the repo,
 # AGENTS.md "Bootstrap invariants"), or an explicit one with --now. dtrack: the image tags in
@@ -1270,6 +1459,10 @@ cmd_newsletter() {
 cmd_upgrade() {
   local comp="${1:-}" ver="" now=0 key="" cur pinned a
   [[ $# -gt 0 ]] && shift
+  if [[ "$comp" == auto ]]; then
+    cmd_upgrade_auto "$@"
+    return
+  fi
   for a in "$@"; do
     case "$a" in
       --now) now=1 ;;
@@ -1288,7 +1481,7 @@ cmd_upgrade() {
       cmd_status
       return
       ;;
-    *) die "usage: ./vulnflow.sh upgrade dojo|opencve|dtrack [version] [--now]" ;;
+    *) die "usage: ./vulnflow.sh upgrade dojo|opencve|dtrack [version] [--now] | auto [--dry-run]" ;;
   esac
   cur="${!key:-}"
   pinned="$(sed -n "s/^$key=//p" .env.example | tr -d "'\"")"
