@@ -78,7 +78,9 @@ channel of its own: `VULNFLOW_KEV_WEBHOOK_CISA` and, with a VulnCheck token,
 `kev-cisa` and `kev-vulncheck` channels and sets both; with another chat, create the channels
 and set the webhook URLs yourself. Each channel gets every new entry in its catalog, as that
 catalog lists it (name, date), with the same matches as the SOC message, in one message per
-round: at most 25 entries, those that hit something first, then a "+N more" line. VulnCheck
+round listing every entry, those that hit something first. A message longer than 15,000
+characters (Mattermost refuses posts over 16,383 by default) goes out as numbered parts,
+"New in VulnCheck KEV (120), part 1/2:", split between entries. VulnCheck
 adds about 13 entries a day, and up to about 100 on a busy day (measured over the 60 days to
 2026-11-29); CISA about one. Each channel keeps its own record in `kev-seen.json`: CISA adding
 a CVE that VulnCheck listed weeks earlier is posted in `kev-cisa` (the team and SOC channels
