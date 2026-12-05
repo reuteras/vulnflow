@@ -25,9 +25,10 @@ Each catalog can also have a channel of its own (CATALOG_CHANNELS: `kev-cisa`, a
 `kev-vulncheck` with a token): every new entry in that catalog, as the catalog lists it, with
 the same matches as the SOC message. These keep their own record per catalog (`channels` in
 the state file), so CISA adding a CVE that VulnCheck listed weeks ago is still posted in the
-CISA channel; the first run of a channel only records; delivery is tracked per channel. One
-message per run, at most CATALOG_LINES entries (matches first): VulnCheck adds about 13 a
-day, up to ~100 on a busy day (measured over 60 days to 2026-11-29).
+CISA channel; the first run of a channel only records; delivery is tracked per channel. Every
+new entry is listed (matches first): VulnCheck adds about 13 a day, up to ~100 on a busy day
+(measured over 60 days to 2026-11-29). A message longer than MAX_POST is sent as numbered
+parts, split between entries (Mattermost refuses a post over 16383 characters by default).
 """
 
 from __future__ import annotations
@@ -52,7 +53,8 @@ CATALOG_CHANNELS = {
     CISA: ("VULNFLOW_KEV_WEBHOOK_CISA", "kev-cisa"),
     VULNCHECK: ("VULNFLOW_KEV_WEBHOOK_VULNCHECK", "kev-vulncheck"),
 }
-CATALOG_LINES = 25
+# under Mattermost's default MaxPostSize (16383 runes), with room for the part header
+MAX_POST = 15000
 LOG_FILE = "kev-new.jsonl"  # next to the state: one line per entry posted, for the reports
 
 # (team, project label, component and version, CVE id) of one open finding
@@ -192,20 +194,37 @@ def format_team(hits: list[KevHit], inv: Inventory, opencve_url: str = "") -> st
     return "\n".join(lines)
 
 
-def format_catalog(source: str, hits: list[KevHit], limit: int = CATALOG_LINES) -> str | None:
-    """A catalog's own channel: its new entries, the ones that hit something first."""
+def format_catalog(source: str, hits: list[KevHit]) -> str | None:
+    """A catalog's own channel: all its new entries, the ones that hit something first."""
     if not hits:
         return None
     ordered = [h for h in hits if h.matched] + [h for h in hits if not h.matched]
     lines = [f"New in {source} KEV ({len(hits)}):"]
-    lines += [f"- {_head(h)} -> {h.where()}" for h in ordered[:limit]]
-    if len(ordered) > limit:
-        lines.append(
-            f"(+{len(ordered) - limit} more, all matching nothing of ours)"
-            if not any(h.matched for h in ordered[limit:])
-            else f"(+{len(ordered) - limit} more)"
-        )
+    lines += [f"- {_head(h)} -> {h.where()}" for h in ordered]
     return "\n".join(lines)
+
+
+def split_post(msg: str, limit: int = MAX_POST) -> list[str]:
+    """A message as posts of at most `limit` characters, split between lines. Each part
+    repeats the first line as "<first line>, part i/n:"; a single line over the limit is
+    cut (KEV names and products are short; this only guards the post)."""
+    if len(msg) <= limit:
+        return [msg]
+    head, *lines = msg.split("\n")
+    label = head.rstrip(":")
+    room = limit - len(label) - len(", part 999/999:") - 1
+    chunks: list[list[str]] = [[]]
+    size = 0
+    for line in lines:
+        if len(line) > room:
+            line = line[: room - 1] + "…"
+        if chunks[-1] and size + len(line) + 1 > room:
+            chunks.append([])
+            size = 0
+        chunks[-1].append(line)
+        size += len(line) + 1
+    n = len(chunks)
+    return ["\n".join([f"{label}, part {i}/{n}:", *c]) for i, c in enumerate(chunks, 1)]
 
 
 def format_soc(hits: list[KevHit]) -> str | None:
@@ -308,13 +327,16 @@ def watch(
 def _deliver(
     res: WatchResult, messages: list[tuple[Callable[[str], None] | None, str | None, str]]
 ) -> bool:
-    """Send each message that has a sender; False (and an error) when any delivery failed."""
+    """Send each message that has a sender, in parts when it is long (split_post); False
+    (and an error) when any delivery failed. A failed part stops that message: the entries
+    are retried whole on the next run."""
     ok = True
     for send, msg, what in messages:
         if send is None or msg is None:
             continue
         try:
-            send(msg)
+            for part in split_post(msg):
+                send(part)
         except Exception as e:
             ok = False
             res.errors.append(f"{what} delivery failed: {e}")

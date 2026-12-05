@@ -9759,21 +9759,54 @@ def test_kev_watch_catalog_channels_per_source_record_and_retry(inv, tmp_path):
     assert not res.channel_new and "VulnCheck" in kevwatch.load_channels(state)
 
 
-def test_kev_catalog_message_lists_matches_first_and_caps():
+def test_kev_catalog_message_lists_every_entry_matches_first():
     from vulnflow import kevwatch
 
     hits = [
         kevwatch.KevHit(f"CVE-2026-{i:04d}", "Acme", "Widget", "bug", "2026-11-01", False, "VulnCheck")
-        for i in range(30)
+        for i in range(43)
     ]
     hits[28].follows = ["network"]
-    msg = kevwatch.format_catalog("VulnCheck", hits, limit=25)
+    msg = kevwatch.format_catalog("VulnCheck", hits)
     assert msg is not None
     lines = msg.splitlines()
-    assert lines[0] == "New in VulnCheck KEV (30):" and len(lines) == 27
+    assert lines[0] == "New in VulnCheck KEV (43):" and len(lines) == 44  # every entry
     assert lines[1].startswith("- CVE-2026-0028") and lines[1].endswith("-> network follows")
-    assert lines[-1] == "(+5 more, all matching nothing of ours)"
+    assert lines[-1].startswith("- CVE-2026-0042")
+    assert kevwatch.split_post(msg) == [msg]  # short enough for one post
     assert kevwatch.format_catalog("CISA", []) is None
+
+
+def test_kev_long_message_is_posted_in_numbered_parts(inv):
+    from vulnflow import kevwatch
+
+    hits = [
+        kevwatch.KevHit(
+            f"CVE-2026-{i:04d}", "Acme", "Widget " * 20, "bug", "2026-11-01", False, "VulnCheck"
+        )
+        for i in range(300)
+    ]
+    msg = kevwatch.format_catalog("VulnCheck", hits)
+    assert msg is not None and len(msg) > kevwatch.MAX_POST
+    parts = kevwatch.split_post(msg)
+    assert len(parts) > 1 and all(len(p) <= kevwatch.MAX_POST for p in parts)
+    assert parts[0].startswith(f"New in VulnCheck KEV (300), part 1/{len(parts)}:\n- CVE-2026-0000")
+    assert parts[1].startswith(f"New in VulnCheck KEV (300), part 2/{len(parts)}:\n- CVE-")
+    entries = [line for p in parts for line in p.splitlines()[1:]]
+    assert entries == msg.splitlines()[1:]  # nothing lost, nothing repeated, in order
+
+    sent: list[str] = []
+    res = kevwatch.WatchResult()
+    assert kevwatch._deliver(res, [(sent.append, msg, "VulnCheck KEV channel")])
+    assert sent == parts and res.errors == []
+
+    def flaky(text: str) -> None:
+        if ", part 2/" in text:
+            raise OSError("hook down")
+
+    res = kevwatch.WatchResult()
+    assert not kevwatch._deliver(res, [(flaky, msg, "VulnCheck KEV channel")])
+    assert res.errors == ["VulnCheck KEV channel delivery failed: hook down"]  # retried next run
 
 
 def test_kev_watch_cli_catalog_webhook_and_mm_bootstrap_channels(tmp_path, monkeypatch, capsys):
