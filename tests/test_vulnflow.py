@@ -6712,12 +6712,13 @@ class FakeUrlopen:
         return FakeResponse(b'{"token": "tok-1"}')
 
 
-def test_go_modules_lose_their_cpe_before_upload():
-    """#196: NVD matches syft's CPE on Go modules by name (google:protobuf = protobuf's C++
-    code, Prometheus 3.x = module v0.315.x); OSV matches them by purl, which stays."""
+def test_go_cargo_pypi_lose_their_cpe_before_upload():
+    """#196: NVD matches syft's CPE on Go modules, Rust crates and Python packages by name
+    (google:protobuf = protobuf's C++ code, tokio:tokio = mio's CVEs, the http-body crate =
+    Perl's HTTP::Body); OSV matches them by purl, which stays."""
     import base64
 
-    from vulnflow.clients import drop_go_cpes
+    from vulnflow.clients import NO_CPE_PURLS, drop_pkg_cpes
 
     go = {
         "type": "library", "name": "google.golang.org/protobuf", "version": "v1.36.12",
@@ -6734,24 +6735,38 @@ def test_go_modules_lose_their_cpe_before_upload():
         "purl": "pkg:deb/debian/openssl@3",
         "cpe": "cpe:2.3:a:openssl:openssl:3:*:*:*:*:*:*:*",
     }
+    crate = {
+        "name": "tokio", "version": "1.54.1", "purl": "pkg:cargo/tokio@1.54.1",
+        "cpe": "cpe:2.3:a:tokio:tokio:1.54.1:*:*:*:*:rust:*:*",
+        "properties": [{"name": "syft:cpe23", "value": "cpe:2.3:a:tokio:tokio:1.54.1:*:*:*:*:*:*:*"}],
+    }  # fmt: skip
+    py = {
+        "name": "marshmallow", "version": "3.26.2", "purl": "pkg:pypi/marshmallow@3.26.2",
+        "cpe": "cpe:2.3:a:marshmallow_project:marshmallow:3.26.2:*:*:*:*:python:*:*",
+    }  # fmt: skip
     nested = {"name": "app", "purl": "pkg:generic/app@1", "components": [dict(go)]}
 
     # the agent
     a = load_agent()
-    merged = a.merge_boms([{"components": [go, deb]}])["components"]
+    assert a.NO_CPE_PURLS == NO_CPE_PURLS  # the two stay in step
+    merged = a.merge_boms([{"components": [go, deb, crate, py]}])["components"]
     assert "cpe" not in merged[0] and merged[0]["purl"] == go["purl"]
     assert merged[0]["properties"] == [{"name": "syft:location:0:path", "value": "/usr/bin/x"}]
     assert merged[1]["cpe"] == deb["cpe"]  # other ecosystems keep theirs
+    assert "cpe" not in merged[2] and merged[2]["properties"] == []
+    assert "cpe" not in merged[3] and merged[3]["purl"] == py["purl"]
 
     # vulnflow's own uploads
-    raw = json.dumps({"bomFormat": "CycloneDX", "components": [go, deb, nested]}).encode()
-    out = json.loads(drop_go_cpes(raw))
+    raw = json.dumps({"bomFormat": "CycloneDX", "components": [go, deb, nested, crate, py]}).encode()
+    out = json.loads(drop_pkg_cpes(raw))
     assert "cpe" not in out["components"][0] and out["components"][1]["cpe"] == deb["cpe"]
     assert "cpe" not in out["components"][2]["components"][0]  # nested too
+    assert "cpe" not in out["components"][3] and out["components"][3]["properties"] == []
+    assert "cpe" not in out["components"][4]
     untouched = json.dumps({"bomFormat": "CycloneDX", "components": [deb]}, indent=1).encode()
-    assert drop_go_cpes(untouched) is untouched  # nothing to drop: byte for byte
+    assert drop_pkg_cpes(untouched) is untouched  # nothing to drop: byte for byte
     xml = b"<bom xmlns='http://cyclonedx.org/schema/bom/1.5'/>"
-    assert drop_go_cpes(xml) is xml
+    assert drop_pkg_cpes(xml) is xml
 
     sent: list[dict] = []
 

@@ -127,10 +127,13 @@ listed there apply; this file explains them.
   PORTFOLIO_MANAGEMENT); otherwise the dashboard lags a day behind DefectDojo. Manual writes
   (`ignore`, `unignore`, the TUI's mark) do the same for the projects they touched with
   `triage.refresh_touched_metrics` (admin session).
-- Go modules have no CPE in DT (#196): `drop_go_cpe` in the agent's `merge_boms` and
-  `clients.drop_go_cpes` in `DependencyTrack.upload_bom` (every vulnflow upload) remove the
-  `cpe` and syft's `syft:cpe23` properties of `pkg:golang` components; NVD matched them by
-  name against other products and version schemes, OSV covers them by purl. Keep both in step.
+- Go modules, Rust crates and Python packages have no CPE in DT (#196): `drop_pkg_cpe` in the
+  agent's `merge_boms` and `clients.drop_pkg_cpes` in `DependencyTrack.upload_bom` (every
+  vulnflow upload) remove the `cpe` and syft's `syft:cpe23` properties of the components whose
+  purl starts with `NO_CPE_PURLS` (`pkg:golang/`, `pkg:cargo/`, `pkg:pypi/`); NVD matched
+  syft's guessed CPEs by name against other products and version schemes (`tokio:tokio` got
+  mio's CVEs, the `http-body` crate Perl's HTTP::Body), OSV covers them by purl. Keep both
+  tuples in step (a test checks).
 - Homebrew backports (`vulnflow/brewfix.py`, `brew-backports`, every `dt2dojo` round after
   `debian-auto`): the agent keeps Homebrew's version without `_N` for NVD and adds
   `vulnflow:homebrew:revision` / `vulnflow:homebrew:resolves` (the installed formula's

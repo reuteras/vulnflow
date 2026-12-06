@@ -442,13 +442,17 @@ def add_locations(kept: Doc, dup: Doc) -> None:
     kept["properties"] = props
 
 
-def drop_go_cpe(c: Doc) -> Doc:
-    """A Go module without syft's CPE (#196): Dependency-Track's NVD analyzer matches a CPE by
-    name, and for Go modules that name is often another product or version scheme
-    (google:protobuf is protobuf's C++/Java/Python code; Prometheus 3.x is module v0.315.x).
-    OSV covers Go modules by package URL, which stays. Same rule as vulnflow's
-    clients.drop_go_cpes for SBOMs vulnflow uploads itself."""
-    if not str(c.get("purl") or "").startswith("pkg:golang/"):
+# Package types whose syft CPE is dropped (#196); clients.NO_CPE_PURLS is the same tuple.
+NO_CPE_PURLS = ("pkg:golang/", "pkg:cargo/", "pkg:pypi/")
+
+
+def drop_pkg_cpe(c: Doc) -> Doc:
+    """A Go module, Rust crate or Python package without syft's CPE (#196): Dependency-Track's
+    NVD analyzer matches a CPE by name, and for these the name is often another product or
+    version scheme (google:protobuf is protobuf's C++/Java/Python code, Prometheus 3.x is
+    module v0.315.x, tokio:tokio gets mio's CVEs). OSV covers them by package URL, which
+    stays. Same rule as vulnflow's clients.drop_pkg_cpes for SBOMs vulnflow uploads itself."""
+    if not str(c.get("purl") or "").startswith(NO_CPE_PURLS):
         return c
     out = {k: v for k, v in c.items() if k != "cpe"}
     props = [p for p in c.get("properties") or [] if p.get("name") != "syft:cpe23"]
@@ -459,8 +463,8 @@ def drop_go_cpe(c: Doc) -> Doc:
 
 def merge_boms(docs: list[Doc]) -> Doc:
     """The union of all components, duplicates and `file` entries dropped, in one CycloneDX
-    document. A duplicate's file locations are kept on the component that stays. Go modules
-    lose syft's CPE (drop_go_cpe).
+    document. A duplicate's file locations are kept on the component that stays. Go modules,
+    Rust crates and Python packages lose syft's CPE (drop_pkg_cpe).
 
     Metadata and the dependency graph are dropped (not needed for matching); specVersion is
     the highest of the inputs so newer syft fields stay valid."""
@@ -475,7 +479,7 @@ def merge_boms(docs: list[Doc]) -> Doc:
             if key in seen:
                 add_locations(seen[key], c)
                 continue
-            kept = {**drop_go_cpe(c), "bom-ref": f"s{n}:{c.get('bom-ref') or len(comps)}"}
+            kept = {**drop_pkg_cpe(c), "bom-ref": f"s{n}:{c.get('bom-ref') or len(comps)}"}
             seen[key] = kept
             comps.append(kept)
     return {

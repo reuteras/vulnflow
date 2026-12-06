@@ -60,7 +60,7 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   - Clients (`vulnflow/compliance.py`): never ask Apple or Homebrew per package or per host.
   - DT metrics: a round that wrote analyses ends with `jobs.refresh_metrics`; manual writes
     call `triage.refresh_touched_metrics`.
-  - Go CPEs: `drop_go_cpe` (agent) and `clients.drop_go_cpes` stay in step.
+  - Package CPEs: `drop_pkg_cpe` (agent) and `clients.drop_pkg_cpes` (`NO_CPE_PURLS`) stay in step.
   - Homebrew backports (`vulnflow/brewfix.py`): never fetch formulae per package.
   - Debian tracker (`vulnflow/debauto.py`): never accepts a risk nobody accepted.
   - Triage rules (`vulnflow/rules.py`): dt2dojo writes the host's bind-mounted
