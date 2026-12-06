@@ -18,15 +18,16 @@ services:
   postgres:
     <<: *restart
     image: postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
-  # Upstream pins valkey with DD_REF; pinned here ahead of it (9.2.0, 2026-11-19, taken
-  # inside the cooldown at the owner's request; 9.1.4 before it fixed CVE-2026-130822).
+  # Upstream pins valkey with DD_REF; pinned here ahead of it (9.2.1, released 2026-11-26,
+  # bug fixes; the 9.2.1-alpine image was rebuilt 2026-12-05 and that digest taken inside
+  # the cooldown at the owner's request; 9.1.4 fixed CVE-2026-130822).
   # Bumped by hand: Dependabot does not watch this file (the name is not a compose file
   # name); `vulnflow check-updates` reports new releases. Valkey holds only
   # DefectDojo's Celery broker and cache.
   # When bumping DD_REF, drop this if upstream's pin is as new.
   valkey:
     <<: *restart
-    image: valkey/valkey:9.2.0-alpine@sha256:c8e2d17498838af5d91e12eb7c11220b3434a7b7131a333e3af52ad5e0b80882
+    image: valkey/valkey:9.2.1-alpine@sha256:89a978dab433c98ba6dfcd06cb94a8adb57ccc465306d35e4e03bd3ce5083b66
   celerybeat: *restart
   celeryworker: *restart
   initializer:
