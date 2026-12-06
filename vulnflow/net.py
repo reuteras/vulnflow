@@ -35,8 +35,9 @@ Transport = Callable[[str, str, Mapping[str, str], bytes | None, float], Respons
 # headers that may go to any origin; every other header of a client (Authorization,
 # X-Api-Key, tokens) goes only to the origin of its base URL
 SAFE_HEADERS = frozenset({"user-agent", "accept", "content-type"})
-# a response body is read up to this; a client can set a smaller limit (Http(max_bytes=))
-MAX_RESPONSE_BYTES = 512 * 1024 * 1024
+# a response body is read up to this; a client can set a smaller limit (Http(max_bytes=)),
+# e.g. news.py's feeds at 10 MB; the biggest catalog (VulnCheck KEV) stays well under this
+MAX_RESPONSE_BYTES = 64 * 1024 * 1024
 
 
 def origin(url: str) -> tuple[str, str, int | None]:

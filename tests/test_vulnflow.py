@@ -1075,7 +1075,11 @@ def test_http_receiver_auth_and_pipeline(inv, tmp_path):
         assert len(lines) == 3 and json.loads(lines[0])["cve"] == "CVE-2024-3400"
         assert sent and "CVE-2024-3400" in sent[0]
         with urllib.request.urlopen(f"{url}/healthz") as r:
-            assert json.loads(r.read())["status"] == "ok"
+            body = json.loads(r.read())
+        assert body == {"status": "ok"}  # without the token: no queue depth
+        healthz = urllib.request.Request(f"{url}/healthz", headers={"X-Vulnflow-Token": token})
+        with urllib.request.urlopen(healthz) as r:
+            assert json.loads(r.read())["queued"] == 0
     finally:
         httpd.shutdown()
 

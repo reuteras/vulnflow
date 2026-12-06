@@ -527,7 +527,14 @@ def make_handler(pipeline: Pipeline, token: str) -> type[BaseHTTPRequestHandler]
 
         def do_GET(self) -> None:
             if self.path == "/healthz":
-                self._reply(200, {"status": "ok", "queued": pipeline.q.qsize()})
+                # status ok for the healthcheck (no token there); the queue depth only
+                # with the webhook token, so callers on OpenCVE's network learn no more
+                # than that the receiver is up
+                body: dict[str, Any] = {"status": "ok"}
+                given = self.headers.get("X-Vulnflow-Token", "")
+                if hmac.compare_digest(given.encode(), token.encode()):
+                    body["queued"] = pipeline.q.qsize()
+                self._reply(200, body)
             else:
                 self._reply(404, {"error": "not found"})
 
