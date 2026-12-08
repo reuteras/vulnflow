@@ -41,9 +41,7 @@ from typing import Any
 from .brewfix import prop
 from .clients import DependencyTrack, DTProject
 from .config import Machines
-from .intel import kev_id
 from .machines import HOST_KINDS, project_name
-from .ranking import Ranker
 
 APPLE_URL = "https://gdmf.apple.com/v2/pmv"
 APPLE_ROOT = Path(__file__).parent / "certs" / "apple-root-ca.pem"
@@ -238,22 +236,3 @@ def client_status(
         days = (now - p.last_bom_import) / 86400 if p.last_bom_import else None
         out.append(ClientStatus(m.name, m.team, shown, state, outdated, listing, days))
     return out
-
-
-# ---- DefectDojo -------------------------------------------------------------------------
-
-
-def client_fpf(fpf: bytes, p: DTProject, ranker: Ranker, team: str) -> tuple[bytes, int]:
-    """A client's FPF export with only its KEV-listed and P1 findings, and how many were
-    left out. Every finding is ranked for `team`, so finding-watch still sees them all
-    (dt2dojo then calls apply_tiers without a team, or they would be recorded twice). The
-    re-import's close_old_findings closes in DefectDojo what is left out."""
-    doc = json.loads(fpf) or {}
-    findings = doc.get("findings") or []
-    kept = []
-    for f in findings:
-        tier = ranker.rank(p, f, team).tier
-        if kev_id(ranker.kev, f.get("vulnerability") or {}) or tier == 1:
-            kept.append(f)
-    doc["findings"] = kept
-    return json.dumps(doc).encode(), len(findings) - len(kept)

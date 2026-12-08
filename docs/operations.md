@@ -203,6 +203,21 @@ The list is cached for ten minutes ("reload" fetches it again, at most once a mi
 a finding decided elsewhere can show for a while. finding-watch's chat lines link to the
 view, filtered to the vulnerability, when `VULNFLOW_WEB_URL` is set.
 
+### Findings held back
+
+Some findings can't affect us, and `dt2dojo` doesn't forward them (#225). Today that means
+findings Debian's security tracker rates `unimportant` or `end-of-life` for the release
+and source package, plus clients' findings that are neither KEV nor P1. Dependency-Track
+still has them all: nothing is suppressed or written there, and every round checks again,
+so a finding comes back by itself when the facts change. A finding in a KEV catalog is
+always forwarded.
+
+A held-back finding that was open in DefectDojo is closed by the next re-import, tagged
+`vulnflow-held-back` and `held-back-<reason>` (e.g. `held-back-debian-unimportant`) so it
+doesn't look fixed. The tags come off when it is forwarded again. The reports count held-back
+findings by reason. `priorities --all` and the TUI's `c` show them. The last round's list is
+in `data/held-back.json`.
+
 ### Fixes on the start page
 
 `https://<VULNFLOW_TS_HOST>/fixes` shows [what to fix first](#what-to-fix-first) for your
@@ -211,8 +226,8 @@ closes, the lower-priority fixes (up to 50; `python3 -m vulnflow fixes` lists al
 many findings wait for somebody else. A fix shared with another team shows only your
 team's places and findings. The list is what the last `dt2dojo` round wrote to
 `data/fixes.json` ("as of …"), so it is at most 30 minutes old; older than two hours, the
-page asks whether `dt2dojo` is running. Clients' findings that are neither KEV nor P1 are
-left out, as in the reports. `dt2dojo --no-fixes-file` skips writing it.
+page asks whether `dt2dojo` is running. Clients' findings that are neither KEV nor P1 and
+[held-back findings](#findings-held-back) are left out, as in the reports. `dt2dojo --no-fixes-file` skips writing it.
 
 Each fix links to where the component is made, to check for a newer release: the Debian
 package tracker, the Go module's repository and pkg.go.dev, the PyPI/npm/crates.io/

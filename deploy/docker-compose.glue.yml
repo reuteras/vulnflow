@@ -101,6 +101,8 @@ services:
       - ../data/triage-requests.jsonl:/app/data/triage-requests.jsonl
       # the fixes for the start page (#216), rewritten in place every round
       - ../data/fixes.json:/app/data/fixes.json
+      # the findings it held back (#225), rewritten in place, read by the host's views
+      - ../data/held-back.json:/app/data/held-back.json
     group_add: ["${VULNFLOW_GID:?set by vulnflow.sh}"]
     healthcheck:
       disable: true  # no HTTP server; the image's /healthz check doesn't apply

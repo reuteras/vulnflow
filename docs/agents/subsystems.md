@@ -117,10 +117,24 @@ listed there apply; this file explains them.
   only the committed `vulnflow/certs/apple-root-ca.pem` after a fingerprint check, cached a
   day and kept when Apple is away; Homebrew's own `outdated` count from the agent's
   `vulnflow-client-status` data component). Its findings that are neither KEV nor P1
-  (`compliance.is_hidden`) stay out of DefectDojo (`client_fpf`, ranked once there so
-  finding-watch still sees them), `priorities` (unless `--all`), the TUI (unless `c`) and
+  (`compliance.is_hidden`) stay out of DefectDojo (the hold-back reason `client`, below;
+  finding-watch still posts them), `priorities` (unless `--all`), the TUI (unless `c`) and
   the reports' Needs action, new findings and patch speed. Never ask Apple or Homebrew per
   package or per host.
+- Held back (#225, `vulnflow/holdback.py`): every `dt2dojo` round splits each project's FPF
+  export (`HoldBack.split`) into what goes to DefectDojo and what can't affect us, with a
+  reason from `REASONS`: `client` (above) and Debian's `unimportant` / `end-of-life`
+  urgency (the round's `DebianTracker`; if it can't load, everything is forwarded). KEV
+  (id or alias) is never held back, and without a ranker nothing is. Every finding is
+  ranked there once for the team, so finding-watch's record stays complete. The re-import
+  then closes a held-back finding that was open in DefectDojo; `dojo_tiers.apply_tiers`
+  tags it `vulnflow-held-back` + `held-back-<reason>` so the close doesn't read as fixed,
+  and takes the tags off when it is forwarded again. The round writes `data/held-back.json`
+  (bind-mounted like `fixes.json`, rewritten **in place**; failed projects and unlisted
+  teams keep their entries; `since` per finding). `HeldRecord` is what the views read:
+  finding-watch holds them (not `client`), the reports, `priorities` (unless `--all`), the
+  TUI (unless `c`) and the fixes file leave them out and count them by reason. Nothing is
+  written to DT and nothing is suppressed: DT's own dashboard still shows the raw count.
 - DT metrics: DT 5.2.2 recalculates a project's metrics about once a day (the hourly task
   skips projects with a row for today), so a `dt2dojo` round that wrote analyses (prune,
   triage rules, duplicates) ends with `jobs.refresh_metrics` (maintenance key,

@@ -58,6 +58,9 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   - Needs action (`fixes.ACTION_TIER`) and unmapped Go advisories (`vulnflow/gomap.py`: KEV is
     never capped, nothing is suppressed).
   - Clients (`vulnflow/compliance.py`): never ask Apple or Homebrew per package or per host.
+  - Held back (`vulnflow/holdback.py`): never hold back KEV, never write to DT or suppress
+    for it; tag what the re-import closes in DefectDojo in the same round;
+    `data/held-back.json` is rewritten **in place**.
   - DT metrics: a round that wrote analyses ends with `jobs.refresh_metrics`; manual writes
     call `triage.refresh_touched_metrics`.
   - Package CPEs: `drop_pkg_cpe` (agent) and `clients.drop_pkg_cpes` (`NO_CPE_PURLS`) stay in step.

@@ -11935,7 +11935,7 @@ def test_dt_to_dojo_sends_only_kev_and_p1_of_clients(tmp_path):
         ranker=ranker,
     )
     assert not rep.errors, rep.errors
-    assert "1 client finding(s) neither KEV nor P1 left out" in rep.done[0]
+    assert rep.done[0].endswith(", 1 held back (client, neither KEV nor P1: 1))")
     assert b"CVE-K" in sent[0] and b"CVE-1" not in sent[0]
     # both still reach finding-watch, once each
     assert ranker.record is not None
@@ -11995,9 +11995,12 @@ def test_priorities_and_tui_hide_client_findings(tmp_path, monkeypatch, capsys):
     assert sorted(r.vuln_id for r in app.visible()) == ["CVE-3", "CVE-K"]
     scr = FakeScreen([])
     app.draw(scr)
-    assert "clients=KEV/P1 (c: all)" in scr.lines[1]
+    assert "hidden=1 (clients, held back; c: show)" in scr.lines[1]
     app.handle(scr, ord("c"))
     assert sorted(r.vuln_id for r in app.visible()) == ["CVE-2", "CVE-3", "CVE-K"]
+    scr = FakeScreen([])
+    app.draw(scr)
+    assert "hidden=shown (c: hide)" in scr.lines[1]
 
 
 # ---- the fixes file for the start page (#216) ----------------------------------------------
@@ -12505,3 +12508,300 @@ def test_fixes_file_image_label_failure_is_counted_not_fatal(inv, tmp_path):
     assert doc["errors"][0].startswith("3 image label lookup(s) failed")
     web = next(f for f in doc["fixes"] if f["fix"].startswith("container:web@1"))
     assert web["links"] == [["Docker Hub", "https://hub.docker.com/_/web"]]
+
+
+# ---- findings held back from DefectDojo and the views (#225) -------------------------------
+
+
+class _FakeDebTracker:
+    """debian.DebianTracker's index/lookup: {CVE: urgency} for package libxml2 on trixie."""
+
+    def __init__(self, urgency: dict[str, str], fail: bool = False):
+        self.urgency, self.fail, self.lookups = urgency, fail, 0
+
+    def index(self) -> dict[str, Any]:
+        if self.fail:
+            raise OSError("no tracker file")
+        return {}
+
+    def lookup(self, cve: str, packages: set[str], release: str) -> Any:
+        from vulnflow.debian import DebianInfo
+
+        self.lookups += 1
+        if cve not in self.urgency or "libxml2" not in packages or release != "trixie":
+            return None
+        return DebianInfo("libxml2", release, "open", self.urgency[cve], "")
+
+
+def _held_finding(vid: str, comp: str = "c1", purl: str = "") -> dict[str, Any]:
+    purl = purl or "pkg:deb/debian/libxml2@2.9.14%2Bdfsg-1.3?arch=amd64&distro=debian-13"
+    return {
+        "component": {"uuid": comp, "name": "libxml2", "version": "2.9.14", "purl": purl},
+        "vulnerability": {"vulnId": vid, "severity": "MEDIUM", "cvssV3BaseScore": 5.0},
+        "matrix": f"p1:{comp}:{vid}",
+    }
+
+
+def _held_project() -> Any:
+    from vulnflow.clients import DTProject
+
+    return DTProject(uuid="p1", name="container:app", version="1+h1", active=True, tags=["team-sysadm"])
+
+
+def test_holdback_split_keeps_kev_and_holds_debian_unimportant(inv):
+    from vulnflow.holdback import HoldBack
+    from vulnflow.ranking import Ranker
+
+    ranker = Ranker(inv.rules, kev={"CVE-2026-9": {"cveID": "CVE-2026-9"}}, record=[])
+    tracker = _FakeDebTracker(
+        {
+            "CVE-2026-1": "unimportant",
+            "CVE-2026-2": "end-of-life",
+            "CVE-2026-9": "unimportant",
+            "CVE-2026-3": "low",
+        }
+    )
+    hb = HoldBack(ranker, tracker=tracker)
+    findings = [
+        _held_finding("DEBIAN-CVE-2026-1", "c1"),  # DT's OSV id for a Debian record
+        _held_finding("CVE-2026-2", "c2"),
+        _held_finding("CVE-2026-9", "c3"),  # KEV: always forwarded
+        _held_finding("CVE-2026-3", "c4"),  # low: forwarded
+        _held_finding("CVE-2026-1", "c5", purl="pkg:npm/x@1"),  # not Debian
+    ]
+    fpf = json.dumps({"version": "1.2", "findings": findings}).encode()
+    kept, held = hb.split(fpf, _held_project(), "sysadm")
+    assert [f["vulnerability"]["vulnId"] for f in json.loads(kept)["findings"]] == [
+        "CVE-2026-9",
+        "CVE-2026-3",
+        "CVE-2026-1",
+    ]
+    assert held == {
+        "p1:c1:DEBIAN-CVE-2026-1": "debian-unimportant",
+        "p1:c2:CVE-2026-2": "debian-end-of-life",
+    }
+    assert sorted(hb.held) == ["c1|DEBIAN-CVE-2026-1", "c2|CVE-2026-2"]
+    assert not hb.errors
+    # every finding ranked once for the team, held back or not (finding-watch's record)
+    assert ranker.record is not None and len(ranker.record) == 5
+
+
+def test_holdback_forwards_everything_when_the_tracker_fails(inv):
+    from vulnflow.holdback import HoldBack
+    from vulnflow.ranking import Ranker
+
+    tracker = _FakeDebTracker({"CVE-2026-1": "unimportant"}, fail=True)
+    hb = HoldBack(Ranker(inv.rules, record=[]), tracker=tracker)
+    fpf = json.dumps({"findings": [_held_finding("CVE-2026-1"), _held_finding("CVE-2026-1", "c2")]})
+    kept, held = hb.split(fpf.encode(), _held_project(), "sysadm")
+    assert len(json.loads(kept)["findings"]) == 2 and held == {}
+    assert hb.errors == ["Debian tracker: no tracker file; Debian findings all forwarded"]
+    assert tracker.lookups == 0
+
+
+def test_held_record_carries_since_and_keeps_failed_projects(tmp_path):
+    from datetime import date
+
+    from vulnflow.holdback import Held, HeldRecord, write
+
+    path = tmp_path / "held-back.json"
+    path.write_text("")  # vulnflow.sh creates it empty before the bind mount
+    assert HeldRecord.load(path).entries == {} and not HeldRecord.load(path).problem
+    write(
+        path,
+        {
+            "c1|CVE-1": Held("p1", "container:a", "sysadm", "debian-unimportant", "p1:c1:v1"),
+            "c2|CVE-2": Held("p2", "container:b", "sysadm", "debian-unimportant", "p2:c2:v2"),
+            "c3|CVE-3": Held("p3", "host:c", "users", "client", "p3:c3:v3"),
+        },
+        set(),
+        today=date(2026, 12, 1),
+    )
+    inode = path.stat().st_ino
+    write(
+        path,
+        {  # c1 again with the same reason, c2 now for another reason; p3 failed this round
+            "c1|CVE-1": Held("p1", "container:a", "sysadm", "debian-unimportant", "p1:c1:v1"),
+            "c2|CVE-2": Held("p2", "container:b", "sysadm", "debian-end-of-life", "p2:c2:v2"),
+        },
+        {"p3"},
+        today=date(2026, 12, 8),
+    )
+    assert path.stat().st_ino == inode  # in place: the bind mount pins the inode
+    rec = HeldRecord.load(path)
+    assert {k: (e["reason"], e["since"]) for k, e in rec.entries.items()} == {
+        "c1|CVE-1": ("debian-unimportant", "2026-12-01"),
+        "c2|CVE-2": ("debian-end-of-life", "2026-12-08"),
+        "c3|CVE-3": ("client", "2026-12-01"),
+    }
+    assert rec.reason("c1", "cve-1") == "debian-unimportant"
+    assert rec.reason("c1", "CVE-1", kev=True) == ""  # KEV is always shown
+    assert rec.reason("c9", "CVE-1") == ""
+    # a team whose projects couldn't be listed keeps its entries too
+    write(path, {}, {"team:users"}, today=date(2026, 12, 9))
+    assert sorted(HeldRecord.load(path).entries) == ["c3|CVE-3"]
+    path.write_text('{"format": 1, "findi')  # caught mid-write
+    assert HeldRecord.load(path).problem.endswith("nothing held back this time")
+
+
+def test_apply_tiers_tags_held_back_findings_and_untags_forwarded(inv):
+    from vulnflow.dojo_tiers import apply_tiers
+    from vulnflow.ranking import Ranker
+
+    forwarded = _held_finding("CVE-2026-3", "c4")
+    fpf = json.dumps({"findings": [forwarded]}).encode()
+    patched: dict[str, Any] = {}
+
+    def patch_(m, url, h, b):
+        patched[url.rsplit("/", 2)[-2]] = json.loads(b)
+        return Response(200, b"{}", {})
+
+    dojo_rows = [
+        # held back this round, closed by the re-import: tagged so it doesn't read as fixed
+        {"id": 1, "unique_id_from_tool": "p1:c1:CVE-2026-1", "tags": ["team-sysadm", "tier-p3"]},
+        # held back before, already tagged: left alone
+        {
+            "id": 2,
+            "unique_id_from_tool": "p1:c2:CVE-2026-2",
+            "tags": ["held-back-debian-end-of-life", "vulnflow-held-back"],
+        },
+        # forwarded again (reopened by the re-import): the held-back tags come off
+        {
+            "id": 3,
+            "unique_id_from_tool": "p1:c4:CVE-2026-3",
+            "date": "2026-12-01",
+            "tags": ["held-back-debian-unimportant", "tier-p3", "vulnflow-held-back"],
+        },
+        # neither: a finding fixed for real, not touched
+        {"id": 4, "unique_id_from_tool": "p1:c9:CVE-2026-8", "tags": []},
+    ]
+    t = FakeTransport(
+        {
+            "GET /api/v2/findings/": {"results": dojo_rows, "next": None},
+            "PATCH /api/v2/findings/": patch_,
+        }
+    )
+    held = {"p1:c1:CVE-2026-1": "debian-unimportant", "p1:c2:CVE-2026-2": "debian-end-of-life"}
+    updated, ranked = apply_tiers(
+        DefectDojo("http://dd", "k", transport=t), 7, _held_project(), fpf,
+        Ranker(inv.rules), held=held,
+    )  # fmt: skip
+    assert (updated, ranked) == (2, 1)
+    assert patched["1"] == {
+        "tags": ["held-back-debian-unimportant", "team-sysadm", "tier-p3", "vulnflow-held-back"]
+    }
+    assert patched["3"]["tags"] == ["tier-p4"]  # held-back tags off, tier as ranked
+    assert set(patched) == {"1", "3"}
+
+
+def test_dt_to_dojo_holds_back_debian_unimportant_and_records_it(inv, tmp_path):
+    from vulnflow.holdback import FILE, HeldRecord
+    from vulnflow.ranking import Ranker
+
+    fpf = {"version": "1.2", "findings": [_held_finding("CVE-2026-1", "c1"),
+                                          _held_finding("CVE-2026-3", "c4")]}  # fmt: skip
+
+    def by_tag(m, url, h, b):
+        if "/tag/team-sysadm" not in url:
+            return Response(200, b"[]", {"X-Total-Count": "0"})
+        row = {"uuid": "p1", "name": "container:app", "version": "1+h1", "active": True,
+               "tags": [{"name": "team-sysadm"}]}  # fmt: skip
+        return Response(200, json.dumps([row]).encode(), {"X-Total-Count": "1"})
+
+    sent: list[bytes] = []
+    patched: list[Any] = []
+
+    def reimport(m, url, h, b):
+        sent.append(b)
+        return Response(200, json.dumps({"test_id": 7, "statistics": {}}).encode(), {})
+
+    def patch_(m, url, h, b):
+        patched.append((url, json.loads(b)))
+        return Response(200, b"{}", {})
+
+    t = FakeTransport(
+        {
+            "GET /api/v1/project/tag/": by_tag,
+            "GET /export": fpf,
+            "POST /reimport-scan/": reimport,
+            "GET /api/v2/findings/": {
+                "results": [{"id": 1, "unique_id_from_tool": "p1:c1:CVE-2026-1", "tags": []}],
+                "next": None,
+            },
+            "PATCH /api/v2/findings/": patch_,
+        }
+    )
+    rep = dt_to_dojo(
+        inv,
+        DependencyTrack("http://dt", "k", transport=t),
+        DefectDojo("http://dd", "k", transport=t),
+        ranker=Ranker(inv.rules, record=[]),
+        data_dir=tmp_path,
+        tracker=_FakeDebTracker({"CVE-2026-1": "unimportant"}),
+    )
+    assert not rep.errors, rep.errors
+    assert rep.done[0].endswith(", 1 held back (Debian unimportant: 1))")
+    assert b"CVE-2026-3" in sent[0] and b"CVE-2026-1" not in sent[0]
+    assert patched == [
+        ("http://dd/api/v2/findings/1/",
+         {"tags": ["held-back-debian-unimportant", "vulnflow-held-back"]}),
+    ]  # fmt: skip
+    rec = HeldRecord.load(tmp_path / FILE)
+    assert rec.reason("c1", "CVE-2026-1") == "debian-unimportant" and len(rec.entries) == 1
+
+
+def test_report_counts_held_back_findings_by_reason():
+    from vulnflow.report import OpenFinding, findings_section
+
+    def f(project, vuln, tier):
+        return OpenFinding("users", project, "1", "curl", "8.1", vuln, "HIGH", tier)
+
+    shown, held, client = (
+        f("container:a", "CVE-1", 2),
+        f("container:a", "CVE-2", 2),
+        f("host:mbp", "CVE-3", 2),
+    )
+    current = {x.key: x for x in (shown, held, client)}
+    s = findings_section(
+        {}, current, set(), weekly=False, hidden={held.key, client.key},
+        held={"debian-unimportant": 1},
+    )  # fmt: skip
+    text = " ".join(b.text for b in s.blocks if hasattr(b, "text"))
+    assert "1 open findings on clients" in text
+    assert "1 held back (Debian unimportant: 1): findings that can't affect us" in text
+    assert "**1** new" in text
+
+
+def test_priorities_leave_out_held_back_findings(tmp_path, monkeypatch, capsys):
+    from vulnflow.__main__ import main
+    from vulnflow.holdback import FILE, Held, write
+
+    inv_file = tmp_path / "inv.toml"
+    inv_file.write_text(TEAMS_TOML, encoding="utf-8")
+    (tmp_path / "machines.toml").write_text(MACHINES_TOML, encoding="utf-8")
+    rows = [
+        _ranked(project="container:a", vuln_id="CVE-1", tier=2, kev=False, component_uuid="c1"),
+        _ranked(project="container:a", vuln_id="CVE-2", tier=2, kev=True, component_uuid="c2"),
+        _ranked(project="container:a", vuln_id="CVE-3", tier=2, kev=False, component_uuid="c3"),
+    ]
+    monkeypatch.setattr("vulnflow.ranking.rank_findings", lambda *a, **k: list(rows))
+    monkeypatch.setattr(
+        "vulnflow.__main__._dtrack",
+        lambda required=False: DependencyTrack("http://dt", "k", transport=FakeTransport({})),
+    )
+    # CVE-2 was held back while it wasn't in KEV yet: KEV now shows it anyway
+    write(
+        tmp_path / FILE,
+        {f"c{i}|CVE-{i}": Held("p", "container:a", "sysadm", "debian-unimportant") for i in (1, 2)},
+        set(),
+    )
+    (tmp_path / ".env").write_text("")
+    args = ["--env-file", str(tmp_path / ".env"), "--inventory", str(inv_file), "--data-dir",
+            str(tmp_path), "--machines", str(tmp_path / "machines.toml")]  # fmt: skip
+    assert main([*args, "priorities", "--json"]) == 0
+    out = capsys.readouterr()
+    assert [r["vuln_id"] for r in json.loads(out.out)] == ["CVE-2", "CVE-3"]
+    assert main([*args, "priorities"]) == 0
+    assert "1 held back (Debian unimportant: 1): --all lists them" in capsys.readouterr().err
+    assert main([*args, "priorities", "--all", "--json"]) == 0
+    assert len(json.loads(capsys.readouterr().out)) == 3
