@@ -95,7 +95,7 @@ listed there apply; this file explains them.
   brew-backports, only with `VULNFLOW_GO_REACH=1`) closes module/package level and reopens
   what it closed when a later scan says symbol. Never close on `symbol` or on a module with
   an unscanned binary. Container images (#225): `container_go_check` copies each image's Go
-  binaries out of the running container (`docker cp -L … -`, tar read by data, never
+  binaries out of the running container (`docker cp -L … -`; podman's cp has no `-L`; tar read by data, never
   extracted by name; a path in `docker diff` is unscanned) and runs govulncheck on the
   copies, in the root instance as `nobody` or the binary's owner, never root
   (`govulncheck_runner`); root's database is in `/var/cache/vulnflow-agent`. Rootless

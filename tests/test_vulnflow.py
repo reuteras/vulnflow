@@ -12858,8 +12858,10 @@ def test_agent_container_go_check_copies_binaries_out_and_skips_changed_ones(tmp
             # replaced at runtime: not the binary syft found in the image
             return 0, "C /usr\nC /usr/local/bin\nA /usr/local/bin/patched\n", ""
         if argv[1] == "cp":
-            assert argv[2] == "-L" and argv[4] == "-" and argv[3].startswith("c0ffee:")
-            stdout_file.write(tars[argv[3].split(":", 1)[1]])
+            src = argv[-2]
+            assert argv[-1] == "-" and src.startswith("c0ffee:")
+            assert (argv[2] == "-L") == argv[0].endswith("docker")  # podman's cp has no -L
+            stdout_file.write(tars[src.split(":", 1)[1]])
             return 0, "", ""
         assert argv[0] == str(gvc)
         checked.append(Path(argv[-1]).read_bytes())
@@ -12884,6 +12886,14 @@ def test_agent_container_go_check_copies_binaries_out_and_skips_changed_ones(tmp
     assert props["golang.org/x/net"] == set() and props["golang.org/x/sys"] == set()
     assert not any(c[0][1] in ("exec", "run", "start") for c in calls)  # nothing ran inside
     assert list(tmp_path.glob("vulnflow-go-*")) == []  # the copies are gone
+
+    # root's podman: its cp has no -L (podman 5.4.2), so none is passed
+    calls.clear()
+    tars["/usr/bin/app"] = _tar_of({"app": b"\x7fELF app"})
+    notes = agent.container_go_check({"govulncheck": str(gvc)}, "podman", "c0ffee", docs[:1], sbom)
+    assert notes == ["govulncheck: 1 Go module(s) checked in 1 binary(ies)"]
+    cp = next(c[0] for c in calls if c[0][1] == "cp")
+    assert cp == ["/usr/bin/podman", "cp", "c0ffee:/usr/bin/app", "-"]
 
     # rootless podman: root would parse what a user made, so not checked
     assert agent.container_go_check({"govulncheck": str(gvc)}, "podman@ann", "c1", docs, sbom) == [

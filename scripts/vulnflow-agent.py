@@ -1591,15 +1591,17 @@ def container_changes(exe: str, cid: str) -> set[str]:
     return {line[2:].strip() for line in out.splitlines() if line[:2] in ("A ", "C ")}
 
 
-def copy_out(exe: str, cid: str, path: str, dest: Path) -> None:
+def copy_out(exe: str, cid: str, path: str, dest: Path, follow: bool = True) -> None:
     """One file of a running container, by its path in the image, to dest: `docker cp -L`
-    (podman cp alike) writes a tar to stdout (into a file of ours); only its one regular
-    file is read, by its data, never extracted by name. Symlinks are followed in the
-    container (-L)."""
+    writes a tar to stdout (into a file of ours); only its one regular file is read, by its
+    data, never extracted by name. follow: -L, follow a symlink in the container; podman's
+    cp has no -L (5.4.2: "unknown shorthand flag", seen 2026-12-08), and a symlink it sends
+    is not one regular file, so that binary counts as unscanned."""
     tar = dest.with_suffix(".tar")
     try:
         with tar.open("wb") as fh:
-            code, _, err = run([exe, "cp", "-L", f"{cid}:{path}", "-"], timeout=600, stdout_file=fh)
+            argv = [exe, "cp", *(["-L"] if follow else []), f"{cid}:{path}", "-"]
+            code, _, err = run(argv, timeout=600, stdout_file=fh)
         if code != 0:
             raise ScanError(f"cp {path} failed ({code}): {err.strip()[:200]}")
         import tarfile
@@ -1656,7 +1658,7 @@ def container_go_check(cfg: Doc, source: str, cid: str, docs: list[Doc], sbom: D
             if path in changed:
                 raise ScanError("changed in the running container, not the image's binary")
             dest = d / f"bin{len(copies)}"
-            copy_out(rt, cid, path, dest)
+            copy_out(rt, cid, path, dest, follow=runtime == "docker")
             copies[path] = str(dest)
             return str(dest)
 

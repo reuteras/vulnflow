@@ -71,8 +71,8 @@ Containers (`container_go_check`): syft scanned the image the container runs (it
 so each Go binary it found there is copied out of that running container and checked as
 above. Nothing runs inside the container.
 
-- `docker cp -L <container>:<path> -` (podman's alike) writes a tar to a file of the
-  agent's. The agent reads the data of its one regular file into a private directory
+- `docker cp -L <container>:<path> -` (podman's `cp`, which has no `-L`, alike; a symlink
+  it sends counts as not scanned) writes a tar to a file of the agent's. The agent reads the data of its one regular file into a private directory
   (mode 711, files 644); names in the tar are never used as paths. A binary over 512 MB,
   or a tar that isn't exactly one file, counts as not scanned.
 - A path the container added or changed at runtime (`docker diff`) is not the binary syft
