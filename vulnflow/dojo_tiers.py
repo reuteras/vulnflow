@@ -16,7 +16,7 @@ DefectDojo's own SLA dates still follow severity; replacing that would need code
 DefectDojo (its FINDING_SLA_PERIOD_METHOD hook), which vulnflow doesn't add.
 
 The match is exact: DefectDojo stores Dependency-Track's finding `matrix` as
-`unique_id_from_tool` (dojo/tools/dependency_track/parser.py, 3.5.300).
+`unique_id_from_tool` (dojo/tools/dependency_track/parser.py, 3.5.400).
 """
 
 from __future__ import annotations
