@@ -20,9 +20,10 @@ Reasons today:
 
 - `client`: a client machine's finding that is neither KEV-listed nor P1 (#213,
   `compliance.is_hidden`);
-- `debian-unimportant`, `debian-end-of-life`: the Debian security tracker's urgency for the
-  finding's CVE, source package and release (`debian.IGNORABLE`). Only with the round's
-  tracker loaded; if it can't load, everything is forwarded.
+- `debian-unimportant`: the Debian security tracker's urgency for the finding's CVE, source
+  package and release. Only with the round's tracker loaded; if it can't load, everything
+  is forwarded. `end-of-life` (no security support for the package in that release) is
+  forwarded on purpose: such a finding is to be handled or accepted, not hidden.
 
 The file is bind-mounted from the host into dt2dojo like fixes.json (the host's `report`,
 `priorities` and TUI read it), so it is rewritten **in place** (`fixfile.write`). Keys are
@@ -42,7 +43,7 @@ from typing import Any
 
 from .clients import DTProject
 from .compliance import is_hidden
-from .debian import IGNORABLE, parse_deb_purl
+from .debian import parse_deb_purl
 from .fixfile import write as write_in_place
 from .intel import kev_id
 from .patches import cve_id
@@ -51,11 +52,11 @@ FILE = "held-back.json"
 FORMAT = 1
 TAG = "vulnflow-held-back"
 REASON_TAG = "held-back-"  # + reason
-REASONS = ("client", *(f"debian-{u.replace(' ', '-')}" for u in IGNORABLE))
+HELD_URGENCIES = ("unimportant",)  # Debian's; never end-of-life, see the module docstring
+REASONS = ("client", *(f"debian-{u}" for u in HELD_URGENCIES))
 REASON_TEXT = {
     "client": "client, neither KEV nor P1",
     "debian-unimportant": "Debian unimportant",
-    "debian-end-of-life": "Debian end-of-life",
 }
 
 
@@ -105,9 +106,9 @@ class HoldBack:
                 self.errors.append(f"Debian tracker: {e}; Debian findings all forwarded")
                 return ""
         info = self.tracker.lookup(cve, parsed[0], parsed[1])
-        if info is None or info.urgency not in IGNORABLE:
+        if info is None or info.urgency not in HELD_URGENCIES:
             return ""
-        return "debian-" + info.urgency.replace(" ", "-")
+        return "debian-" + info.urgency
 
     def reason(self, p: DTProject, f: dict[str, Any], team: str) -> str:
         """Why this finding is held back, "" to forward it. Ranks it for `team` (the

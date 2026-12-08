@@ -12564,7 +12564,7 @@ def test_holdback_split_keeps_kev_and_holds_debian_unimportant(inv):
     hb = HoldBack(ranker, tracker=tracker)
     findings = [
         _held_finding("DEBIAN-CVE-2026-1", "c1"),  # DT's OSV id for a Debian record
-        _held_finding("CVE-2026-2", "c2"),
+        _held_finding("CVE-2026-2", "c2"),  # end-of-life: forwarded, to handle or accept
         _held_finding("CVE-2026-9", "c3"),  # KEV: always forwarded
         _held_finding("CVE-2026-3", "c4"),  # low: forwarded
         _held_finding("CVE-2026-1", "c5", purl="pkg:npm/x@1"),  # not Debian
@@ -12572,15 +12572,13 @@ def test_holdback_split_keeps_kev_and_holds_debian_unimportant(inv):
     fpf = json.dumps({"version": "1.2", "findings": findings}).encode()
     kept, held = hb.split(fpf, _held_project(), "sysadm")
     assert [f["vulnerability"]["vulnId"] for f in json.loads(kept)["findings"]] == [
+        "CVE-2026-2",
         "CVE-2026-9",
         "CVE-2026-3",
         "CVE-2026-1",
     ]
-    assert held == {
-        "p1:c1:DEBIAN-CVE-2026-1": "debian-unimportant",
-        "p1:c2:CVE-2026-2": "debian-end-of-life",
-    }
-    assert sorted(hb.held) == ["c1|DEBIAN-CVE-2026-1", "c2|CVE-2026-2"]
+    assert held == {"p1:c1:DEBIAN-CVE-2026-1": "debian-unimportant"}
+    assert sorted(hb.held) == ["c1|DEBIAN-CVE-2026-1"]
     assert not hb.errors
     # every finding ranked once for the team, held back or not (finding-watch's record)
     assert ranker.record is not None and len(ranker.record) == 5
@@ -12622,7 +12620,7 @@ def test_held_record_carries_since_and_keeps_failed_projects(tmp_path):
         path,
         {  # c1 again with the same reason, c2 now for another reason; p3 failed this round
             "c1|CVE-1": Held("p1", "container:a", "sysadm", "debian-unimportant", "p1:c1:v1"),
-            "c2|CVE-2": Held("p2", "container:b", "sysadm", "debian-end-of-life", "p2:c2:v2"),
+            "c2|CVE-2": Held("p2", "container:b", "sysadm", "client", "p2:c2:v2"),
         },
         {"p3"},
         today=date(2026, 12, 8),
@@ -12631,7 +12629,7 @@ def test_held_record_carries_since_and_keeps_failed_projects(tmp_path):
     rec = HeldRecord.load(path)
     assert {k: (e["reason"], e["since"]) for k, e in rec.entries.items()} == {
         "c1|CVE-1": ("debian-unimportant", "2026-12-01"),
-        "c2|CVE-2": ("debian-end-of-life", "2026-12-08"),
+        "c2|CVE-2": ("client", "2026-12-08"),
         "c3|CVE-3": ("client", "2026-12-01"),
     }
     assert rec.reason("c1", "cve-1") == "debian-unimportant"
@@ -12663,7 +12661,7 @@ def test_apply_tiers_tags_held_back_findings_and_untags_forwarded(inv):
         {
             "id": 2,
             "unique_id_from_tool": "p1:c2:CVE-2026-2",
-            "tags": ["held-back-debian-end-of-life", "vulnflow-held-back"],
+            "tags": ["held-back-client", "vulnflow-held-back"],
         },
         # forwarded again (reopened by the re-import): the held-back tags come off
         {
@@ -12681,7 +12679,7 @@ def test_apply_tiers_tags_held_back_findings_and_untags_forwarded(inv):
             "PATCH /api/v2/findings/": patch_,
         }
     )
-    held = {"p1:c1:CVE-2026-1": "debian-unimportant", "p1:c2:CVE-2026-2": "debian-end-of-life"}
+    held = {"p1:c1:CVE-2026-1": "debian-unimportant", "p1:c2:CVE-2026-2": "client"}
     updated, ranked = apply_tiers(
         DefectDojo("http://dd", "k", transport=t), 7, _held_project(), fpf,
         Ranker(inv.rules), held=held,

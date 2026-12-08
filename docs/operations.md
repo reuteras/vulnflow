@@ -206,8 +206,10 @@ view, filtered to the vulnerability, when `VULNFLOW_WEB_URL` is set.
 ### Findings held back
 
 Some findings can't affect us, and `dt2dojo` doesn't forward them (#225). Today that means
-findings Debian's security tracker rates `unimportant` or `end-of-life` for the release
-and source package, plus clients' findings that are neither KEV nor P1. Dependency-Track
+findings Debian's security tracker rates `unimportant` for the release and source
+package, plus clients' findings that are neither KEV nor P1. Debian's `end-of-life` (no
+security support for the package) is shown: update or replace the package, or accept the
+risk with `ignore`. Dependency-Track
 still has them all: nothing is suppressed or written there, and every round checks again,
 so a finding comes back by itself when the facts change. A finding in a KEV catalog is
 always forwarded.
