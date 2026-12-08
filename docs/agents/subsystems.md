@@ -96,7 +96,7 @@ listed there apply; this file explains them.
   what it closed when a later scan says symbol. Never close on `symbol` or on a module with
   an unscanned binary. Container images (#225): `container_go_check` copies each image's Go
   binaries out of the running container (`docker cp -L … -`; podman's cp has no `-L`; tar read by data, never
-  extracted by name; a path in `docker diff` is unscanned) and runs govulncheck on the
+  extracted by name; a path `docker diff` lists as added or deleted is unscanned, a changed one counts only with the image's build info, `same_build`) and runs govulncheck on the
   copies, in the root instance as `nobody` or the binary's owner, never root
   (`govulncheck_runner`); root's database is in `/var/cache/vulnflow-agent`. Rootless
   podman: every step as the container's user (`copy_out` with `pw`, `--extract-one`), the
