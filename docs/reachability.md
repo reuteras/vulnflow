@@ -75,8 +75,12 @@ above. Nothing runs inside the container.
   it sends counts as not scanned) writes a tar to a file of the agent's. The agent reads the data of its one regular file into a private directory
   (mode 711, files 644); names in the tar are never used as paths. A binary over 512 MB,
   or a tar that isn't exactly one file, counts as not scanned.
-- A path the container added or changed at runtime (`docker diff`) is not the binary syft
-  saw in the image: not scanned, so its modules get no properties.
+- A path the container added or deleted at runtime (`docker diff`) is not the binary syft
+  saw in the image: not scanned, so its modules get no properties. A changed path (`C`) is
+  checked, but its result counts only when govulncheck's build info (the Go version and
+  every module with its version) is exactly what syft recorded for that path in the image.
+  `C` also covers a change of owner or mode only: forgejo's startup runs
+  `chown -R` on `/app/gitea`.
 - In the root instance (`containers_as = "root"`) govulncheck never runs as root: as
   `nobody` when root can trust the binary (root owns it and every directory above it), else
   as the user who owns it (who could replace it anyway). A root-owned binary others can

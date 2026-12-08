@@ -12833,6 +12833,76 @@ def _go_comp(name: str, version: str, path: str) -> dict[str, Any]:
     }
 
 
+def test_agent_container_go_check_changed_binary_counts_only_as_the_image_build(tmp_path, monkeypatch):
+    """forgejo's startup chowns its binary, so docker diff marks it changed (C): it's
+    checked, and counts only when its build info is what syft found in the image. A
+    deleted (D) binary is unscanned with its own note."""
+    agent = load_agent()
+    text, net = "golang.org/x/text", "golang.org/x/net"
+    gvc = tmp_path / "govulncheck"
+    gvc.write_text("#!/bin/sh\n")
+    gvc.chmod(0o755)
+    same = [("forgejo.org", "v1.0.0"), (text, "v0.3.0")]
+    docs = [
+        {"components": [_go_comp(m, v, "/app/same") for m, v in same]},
+        {"components": [_go_comp(net, "v0.3.0", "/app/rebuilt")]},
+        {"components": [_go_comp("golang.org/x/sys", "v0.2.0", "/app/gone")]},
+    ]
+    sbom = agent.merge_boms(docs)
+    builds = {
+        # stdlib comes with govulncheck's go_version; syft doesn't always list it
+        "/app/same": same,
+        "/app/rebuilt": [(net, "v0.4.0")],  # another build: syft's components don't apply
+    }
+    sources: dict[str, str] = {}
+
+    def fake_run(argv, timeout=0, stdout_file=None, **kw):
+        if argv[1] == "diff":
+            return 0, "C /app\nC /app/same\nC /app/rebuilt\nD /app/gone\n", ""
+        if argv[1] == "cp":
+            path = argv[-2].split(":", 1)[1]
+            assert path != "/app/gone"
+            stdout_file.write(_tar_of({"bin": path.encode()}))
+            return 0, "", ""
+        path = Path(argv[-1]).read_text()
+        sources[argv[-1]] = path
+        mods = [{"path": m, "version": v} for m, v in builds[path]]
+        sb = json.dumps({"SBOM": {"go_version": "go1.26.11", "modules": mods, "roots": ["x"]}})
+        out = _govulncheck_out([("GO-2022-1059", text, f"{text}/language", "")])
+        return 0, sb + "\n" + out, ""
+
+    monkeypatch.setattr(agent, "run", fake_run)
+    monkeypatch.setattr(agent, "which", lambda tool: f"/usr/bin/{tool}")
+    monkeypatch.setattr(agent, "govulndb", lambda cache, now: tmp_path / "db")
+    monkeypatch.setattr(agent, "ARCHIVE_DIR", str(tmp_path))
+    notes = agent.container_go_check({"govulncheck": str(gvc)}, "docker", "c0ffee", docs, sbom)
+    assert notes[0] == "govulncheck: 2 Go module(s) checked in 2 binary(ies)"
+    assert sorted(notes[1:]) == [
+        "govulncheck /app/gone: deleted in the running container",
+        "govulncheck /app/rebuilt: changed in the running container, and not the image's build",
+    ]
+    assert sorted(sources.values()) == ["/app/rebuilt", "/app/same"]
+    props = {
+        c["name"]: {p["name"] for p in c.get("properties") or [] if "govulncheck" in p["name"]}
+        for c in sbom["components"]
+    }
+    assert props[text] == {"vulnflow:govulncheck:scanned", "vulnflow:govulncheck:GO-2022-1059"}
+    assert props["forgejo.org"] == {"vulnflow:govulncheck:scanned"}
+    assert props[net] == set() and props["golang.org/x/sys"] == set()
+
+
+def test_agent_same_build():
+    agent = load_agent()
+    msgs = [{"SBOM": {"go_version": "go1.26.11", "modules": [{"path": "m", "version": "v1.2.0"}]}}]
+    assert agent.same_build(msgs, {("m", "1.2.0")})
+    assert agent.same_build(msgs, {("m", "1.2.0"), ("stdlib", "1.26.11")})
+    assert not agent.same_build(msgs, {("m", "1.2.0"), ("stdlib", "1.26.10")})
+    assert not agent.same_build(msgs, {("m", "1.1.0")})
+    assert not agent.same_build(msgs, set())  # syft found no module there: not the same
+    assert not agent.same_build(msgs, {("m", "1.2.0"), ("n", "1.0.0")})
+    assert not agent.same_build([{"config": {}}], {("m", "1.2.0")})  # no build info
+
+
 def test_agent_container_go_check_copies_binaries_out_and_skips_changed_ones(tmp_path, monkeypatch):
     agent = load_agent()
     text = "golang.org/x/text"
@@ -12875,7 +12945,7 @@ def test_agent_container_go_check_copies_binaries_out_and_skips_changed_ones(tmp
     assert notes[0] == "govulncheck: 1 Go module(s) checked in 1 binary(ies)"
     assert sorted(notes[1:]) == [
         "govulncheck /usr/bin/two: cp /usr/bin/two: not one regular file of at most 512 MB",
-        "govulncheck /usr/local/bin/patched: changed in the running container, not the image's binary",
+        "govulncheck /usr/local/bin/patched: added in the running container, not the image's binary",
     ]
     assert checked == [b"\x7fELF app"]  # govulncheck read the copy, by its data
     props = {

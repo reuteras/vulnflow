@@ -104,7 +104,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Container
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -600,6 +600,28 @@ def _gover(v: str) -> str:
     return v
 
 
+def go_build(msgs: list[Doc]) -> set[tuple[str, str]]:
+    """The modules govulncheck read from a binary's build info (its SBOM message), with the
+    Go version as `stdlib`, versions as _gover gives them."""
+    for m in msgs:
+        sbom = m.get("SBOM")
+        if isinstance(sbom, dict):
+            mods = {
+                (str(x.get("path") or ""), _gover(str(x.get("version") or "")))
+                for x in sbom.get("modules") or []
+                if isinstance(x, dict)
+            }
+            return mods | {("stdlib", _gover(str(sbom.get("go_version") or "")))}
+    return set()
+
+
+def same_build(msgs: list[Doc], mods: set[tuple[str, str]]) -> bool:
+    """Whether govulncheck read the build syft found: every module syft recorded for the
+    path with the same version, and no other module (syft lists `stdlib` only sometimes)."""
+    got = go_build(msgs)
+    return bool(got) and mods <= got and not (got - mods - {m for m in got if m[0] == "stdlib"})
+
+
 def govulncheck_levels(msgs: list[Doc]) -> tuple[Doc, dict[tuple[str, str], dict[str, list[str]]]]:
     """(config message, {(module, version): {GO-id: [level, where, aliases]}}): the highest
     level govulncheck reached for each advisory, where = the function, package or module."""
@@ -646,13 +668,15 @@ def go_reachability(
     db: Path,
     local: Callable[[str], str] | None = None,
     run_kw: dict[str, Any] | None = None,
+    verify: Container[str] = (),
 ) -> tuple[dict[tuple[str, str], Doc], list[str]]:
     """Run govulncheck on every Go binary in the (unmerged) scan results: ({(module,
     version): {"scanned": text, GO-id: [level, where, aliases]}}, notes). A module is left
     out when any binary that carries it could not be scanned: only a complete answer may
     close a finding. local: the file to check for a binary's path in the SBOM (a copy out
     of a container; ScanError when there is none), default the path itself; run_kw: run()
-    keywords for govulncheck (the user it runs as)."""
+    keywords for govulncheck (the user it runs as); verify: paths whose result counts only
+    when the binary's build info is the one syft recorded for the path (same_build)."""
     binaries: dict[str, set[tuple[str, str]]] = {}
     for d in docs:
         for c in d.get("components") or []:
@@ -675,7 +699,10 @@ def go_reachability(
             code, out, err = run(argv, timeout=600, **dict(run_kw or {}))
             if code != 0:
                 raise ScanError(f"exit {code}: {err.strip()[-200:]}")
-            config, levels = govulncheck_levels(json_stream(out))
+            msgs = json_stream(out)
+            if path in verify and not same_build(msgs, mods):
+                raise ScanError("changed in the running container, and not the image's build")
+            config, levels = govulncheck_levels(msgs)
         except (ScanError, ValueError) as e:
             notes.append(f"govulncheck {path}: {e}")
             failed |= mods
@@ -1583,14 +1610,14 @@ def govulncheck_runner(exe: str) -> tuple[str, dict[str, Any]]:
     return exe, as_user(pw)
 
 
-def container_changes(exe: str, cid: str, kw: dict[str, Any] | None = None) -> set[str]:
-    """Paths added or changed in the container's writable layer (`docker diff`, podman's
-    too): a binary there is not the one syft found in the image. kw: run() keywords (the
-    rootless container's user)."""
+def container_changes(exe: str, cid: str, kw: dict[str, Any] | None = None) -> dict[str, str]:
+    """{path: A, C or D}: paths added, changed or deleted in the container's writable layer
+    (`docker diff`, podman's too). C includes a change of owner or mode only (forgejo's
+    startup chowns its binary). kw: run() keywords (the rootless container's user)."""
     code, out, err = run([exe, "diff", cid], timeout=120, **dict(kw or {}))
     if code != 0:
         raise ScanError(f"diff of container {cid} failed ({code}): {err.strip()[:200]}")
-    return {line[2:].strip() for line in out.splitlines() if line[:2] in ("A ", "C ")}
+    return {line[2:].strip(): line[0] for line in out.splitlines() if line[:2] in ("A ", "C ", "D ")}
 
 
 def extract_one(tar: Path, dest: Path) -> None:
@@ -1664,8 +1691,10 @@ def copy_out(
 def container_go_check(cfg: Doc, source: str, cid: str, docs: list[Doc], sbom: Doc) -> list[str]:
     """Go reachability for a container image (#225): each Go binary syft found in the image
     is copied out of the running container that runs it and checked like the host's
-    (go_reachability, add_go_reachability), never run. A binary the container changed at
-    runtime (container_changes) is not the image's and counts as unscanned. As root,
+    (go_reachability, add_go_reachability), never run. A binary the container added or
+    deleted at runtime (container_changes) counts as unscanned; one it changed is checked,
+    but counts only when its build info is the one syft found in the image (same_build:
+    a change of owner or mode, not a new build). As root,
     govulncheck runs as `nobody` (govulncheck_runner) on copies in a directory only root
     can list.
 
@@ -1708,14 +1737,17 @@ def container_go_check(cfg: Doc, source: str, cid: str, docs: list[Doc], sbom: D
         copies: dict[str, str] = {}
 
         def local(path: str) -> str:
-            if path in changed:
-                raise ScanError("changed in the running container, not the image's binary")
+            if changed.get(path) == "A":
+                raise ScanError("added in the running container, not the image's binary")
+            if changed.get(path) == "D":
+                raise ScanError("deleted in the running container")
             dest = out / f"bin{len(copies)}"
             copy_out(rt, cid, path, dest, follow=runtime == "docker", pw=pw, work=d)
             copies[path] = str(dest)
             return str(dest)
 
-        verdicts, notes = go_reachability(docs, exe, db, local=local, run_kw=kw)
+        verify = {p for p, kind in changed.items() if kind == "C"}
+        verdicts, notes = go_reachability(docs, exe, db, local=local, run_kw=kw, verify=verify)
     finally:
         shutil.rmtree(d, ignore_errors=True)
     n = add_go_reachability(sbom, verdicts)
