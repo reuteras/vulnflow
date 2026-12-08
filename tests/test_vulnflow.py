@@ -12858,8 +12858,10 @@ def test_agent_container_go_check_copies_binaries_out_and_skips_changed_ones(tmp
             # replaced at runtime: not the binary syft found in the image
             return 0, "C /usr\nC /usr/local/bin\nA /usr/local/bin/patched\n", ""
         if argv[1] == "cp":
-            assert argv[2] == "-L" and argv[4] == "-" and argv[3].startswith("c0ffee:")
-            stdout_file.write(tars[argv[3].split(":", 1)[1]])
+            src = argv[-2]
+            assert argv[-1] == "-" and src.startswith("c0ffee:")
+            assert (argv[2] == "-L") == argv[0].endswith("docker")  # podman's cp has no -L
+            stdout_file.write(tars[src.split(":", 1)[1]])
             return 0, "", ""
         assert argv[0] == str(gvc)
         checked.append(Path(argv[-1]).read_bytes())
@@ -12885,10 +12887,83 @@ def test_agent_container_go_check_copies_binaries_out_and_skips_changed_ones(tmp
     assert not any(c[0][1] in ("exec", "run", "start") for c in calls)  # nothing ran inside
     assert list(tmp_path.glob("vulnflow-go-*")) == []  # the copies are gone
 
-    # rootless podman: root would parse what a user made, so not checked
+    # root's podman: its cp has no -L (podman 5.4.2), so none is passed
+    calls.clear()
+    tars["/usr/bin/app"] = _tar_of({"app": b"\x7fELF app"})
+    notes = agent.container_go_check({"govulncheck": str(gvc)}, "podman", "c0ffee", docs[:1], sbom)
+    assert notes == ["govulncheck: 1 Go module(s) checked in 1 binary(ies)"]
+    cp = next(c[0] for c in calls if c[0][1] == "cp")
+    assert cp == ["/usr/bin/podman", "cp", "c0ffee:/usr/bin/app", "-"]
+
+    # rootless podman needs root to act for the user: not from a user instance
     assert agent.container_go_check({"govulncheck": str(gvc)}, "podman@ann", "c1", docs, sbom) == [
-        "govulncheck: rootless podman containers are not checked"
+        "govulncheck: rootless podman needs the root instance"
     ]
+
+
+def test_agent_container_go_check_rootless_podman_runs_as_its_user(tmp_path, monkeypatch):
+    """A rootless container is its user's: podman diff and cp, reading the tar and
+    govulncheck run as them, never as root; the tar is created in root's directory and
+    handed over by descriptor, the copy is written in theirs."""
+    import pwd
+
+    agent = load_agent()
+    me = pwd.getpwuid(os.getuid())
+    text = "golang.org/x/text"
+    gvc = tmp_path / "govulncheck"
+    gvc.write_text("#!/bin/sh\n")
+    gvc.chmod(0o755)
+    docs = [{"components": [_go_comp(text, "v0.3.0", "/bin/grafana")]}]
+    sbom = agent.merge_boms(docs)
+    seen: list[tuple[str, Any]] = []
+
+    def fake_run(argv, timeout=0, stdout_file=None, **kw):
+        who = kw.get("user")
+        if argv[1:2] == ["diff"]:
+            seen.append(("diff", who))
+            return 0, "", ""
+        if argv[1:2] == ["cp"]:
+            seen.append(("cp", who))
+            assert argv == ["/usr/bin/podman", "cp", "ab12:/bin/grafana", "-"]  # no -L
+            stdout_file.write(_tar_of({"grafana": b"\x7fELF grafana"}))
+            return 0, "", ""
+        if "--extract-one" in argv:
+            seen.append(("extract", who))
+            tar, dest = Path(argv[-2]), Path(argv[-1])
+            assert tar.parent != dest.parent  # the tar in root's directory, the copy in theirs
+            return agent.main(argv[3:]), "", ""
+        seen.append(("govulncheck", who))
+        assert Path(argv[-1]).read_bytes() == b"\x7fELF grafana"
+        return 0, _govulncheck_out([("GO-2022-1059", text, f"{text}/language", "")]), ""
+
+    monkeypatch.setattr(agent, "run", fake_run)
+    monkeypatch.setattr(agent, "which", lambda tool: f"/usr/bin/{tool}")
+    monkeypatch.setattr(agent, "govulndb", lambda cache, now: tmp_path / "db")
+    monkeypatch.setattr(agent, "ARCHIVE_DIR", str(tmp_path))
+    monkeypatch.setattr(agent, "_untrusted_by", lambda path: None)  # root's own govulncheck
+    monkeypatch.setattr(agent.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(agent.pwd, "getpwnam", lambda name: me)
+    notes = agent.container_go_check({"govulncheck": str(gvc)}, "podman@ann", "ab12", docs, sbom)
+    assert notes == ["govulncheck: 1 Go module(s) checked in 1 binary(ies)"]
+    assert seen == [("diff", me.pw_uid), ("cp", me.pw_uid), ("extract", me.pw_uid),
+                    ("govulncheck", me.pw_uid)]  # fmt: skip
+    assert list(tmp_path.glob("vulnflow-go-*")) == []
+
+    # a govulncheck root can't trust is not run for a rootless container
+    monkeypatch.setattr(agent, "_untrusted_by", lambda path: me.pw_uid)
+    assert agent.container_go_check({"govulncheck": str(gvc)}, "podman@ann", "ab12", docs, sbom) == [
+        f"govulncheck: {gvc} is not root's; rootless podman not checked"
+    ]
+
+
+def test_agent_extract_one_reads_only_one_regular_file(tmp_path):
+    agent = load_agent()
+    tar = tmp_path / "x.tar"
+    tar.write_bytes(_tar_of({"../../etc/evil": b"data"}))
+    assert agent.main(["--extract-one", str(tar), str(tmp_path / "out")]) == 0
+    assert (tmp_path / "out").read_bytes() == b"data" and not (tmp_path.parent / "etc").exists()
+    tar.write_bytes(_tar_of({"a": b"1", "b": b"2"}))
+    assert agent.main(["--extract-one", str(tar), str(tmp_path / "out2")]) == 1
 
 
 def test_agent_govulncheck_never_runs_as_root(tmp_path, monkeypatch):

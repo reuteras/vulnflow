@@ -71,8 +71,8 @@ Containers (`container_go_check`): syft scanned the image the container runs (it
 so each Go binary it found there is copied out of that running container and checked as
 above. Nothing runs inside the container.
 
-- `docker cp -L <container>:<path> -` (podman's alike) writes a tar to a file of the
-  agent's. The agent reads the data of its one regular file into a private directory
+- `docker cp -L <container>:<path> -` (podman's `cp`, which has no `-L`, alike; a symlink
+  it sends counts as not scanned) writes a tar to a file of the agent's. The agent reads the data of its one regular file into a private directory
   (mode 711, files 644); names in the tar are never used as paths. A binary over 512 MB,
   or a tar that isn't exactly one file, counts as not scanned.
 - A path the container added or changed at runtime (`docker diff`) is not the binary syft
@@ -82,8 +82,12 @@ above. Nothing runs inside the container.
   as the user who owns it (who could replace it anyway). A root-owned binary others can
   write is refused. Root's database is in `/var/cache/vulnflow-agent` (readable by that user;
   root's home is not).
-- Rootless podman containers are not checked: root would have to parse what a user made
-  (as `scan_image` avoids for the image itself).
+- Rootless podman containers (root instance only): root never parses what a user made
+  (as `scan_image` for the image itself), so `podman diff` and `cp`, reading the tar (this
+  script with `--extract-one`, under root's own python) and govulncheck all run as the
+  container's user. Root creates the tar in its own directory (`O_EXCL|O_NOFOLLOW`) and
+  hands it over by descriptor; the copy goes into a directory of the user's inside it.
+  govulncheck must be root's own here, so a user can't change the verdicts.
 
 Glue (`vulnflow/goreach.py`, `go-reach`, every `dt2dojo` round after `brew-backports`,
 maintenance key, only with `VULNFLOW_GO_REACH=1`):
@@ -117,4 +121,3 @@ maintenance key, only with `VULNFLOW_GO_REACH=1`):
   not affected) are left alone here; #210's unmapped-Go check covers the known case.
 - A cache per binary hash (option 2) is a later step; the same image on several hosts is
   checked on each.
-- Rootless podman containers are not checked yet.

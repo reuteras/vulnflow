@@ -24,7 +24,8 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   scans to the root instance. The one addition (#225, owner's decision): it copies the
   images' Go binaries out of running containers (`docker cp`, never exec) and runs
   govulncheck on the copies as `nobody`, or as the binary's owner, never as root
-  (`container_go_check`); rootless podman is not checked. Each host has its own DT team
+  (`container_go_check`); for rootless podman every step runs as that user (root never
+  parses what a user made). Each host has its own DT team
   `agent-<host>` with only `BOM_UPLOAD` + `PROJECT_CREATION_UPLOAD`, and DT's portfolio access
   control (`dt-acl`, `machines.acl_wanted`) limits it to its own projects. Mapping needs the
   admin login on the host: never give a container's key `ACCESS_MANAGEMENT*` (it can mint

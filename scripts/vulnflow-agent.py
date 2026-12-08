@@ -74,7 +74,8 @@ about each module). The levels go on the module's component as properties
 module whose every binary was scanned; vulnflow's `go-reach` closes what isn't reachable.
 Container images too (#225, container_go_check): their Go binaries are copied out of the
 running container and checked as `nobody` (never root); one the container changed at
-runtime is skipped, and rootless podman isn't checked. docs/reachability.md has the design.
+runtime is skipped; for rootless podman every step runs as the container's user.
+docs/reachability.md has the design.
 
 Upstream behaviour relied on: `syft scan ... -o cyclonedx-json -q` writes the SBOM to stdout,
 SYFT_FILE_METADATA_SELECTION=none stops the `file` components (syft 1.57.2), and the
@@ -1582,41 +1583,80 @@ def govulncheck_runner(exe: str) -> tuple[str, dict[str, Any]]:
     return exe, as_user(pw)
 
 
-def container_changes(exe: str, cid: str) -> set[str]:
+def container_changes(exe: str, cid: str, kw: dict[str, Any] | None = None) -> set[str]:
     """Paths added or changed in the container's writable layer (`docker diff`, podman's
-    too): a binary there is not the one syft found in the image."""
-    code, out, err = run([exe, "diff", cid], timeout=120)
+    too): a binary there is not the one syft found in the image. kw: run() keywords (the
+    rootless container's user)."""
+    code, out, err = run([exe, "diff", cid], timeout=120, **dict(kw or {}))
     if code != 0:
         raise ScanError(f"diff of container {cid} failed ({code}): {err.strip()[:200]}")
     return {line[2:].strip() for line in out.splitlines() if line[:2] in ("A ", "C ")}
 
 
-def copy_out(exe: str, cid: str, path: str, dest: Path) -> None:
-    """One file of a running container, by its path in the image, to dest: `docker cp -L`
-    (podman cp alike) writes a tar to stdout (into a file of ours); only its one regular
-    file is read, by its data, never extracted by name. Symlinks are followed in the
-    container (-L)."""
-    tar = dest.with_suffix(".tar")
+def extract_one(tar: Path, dest: Path) -> None:
+    """The data of the tar's one regular file into dest; anything else is refused. Member
+    names are never used as paths."""
+    import tarfile
+
     try:
-        with tar.open("wb") as fh:
-            code, _, err = run([exe, "cp", "-L", f"{cid}:{path}", "-"], timeout=600, stdout_file=fh)
+        with tarfile.open(str(tar), "r:") as tf:
+            members = [m for m in tf.getmembers() if m.isfile()]
+            if len(members) != 1 or members[0].size > GO_BINARY_MAX_BYTES:
+                raise ScanError("not one regular file of at most 512 MB")
+            src = tf.extractfile(members[0])
+            if src is None:
+                raise ScanError("no data")
+            with src, dest.open("wb") as out:
+                shutil.copyfileobj(src, out)
+    except tarfile.TarError as e:
+        raise ScanError(str(e)) from e
+    os.chmod(dest, 0o644)  # read by govulncheck's user; the directory is 711 or theirs
+
+
+def copy_out(
+    exe: str,
+    cid: str,
+    path: str,
+    dest: Path,
+    follow: bool = True,
+    pw: pwd.struct_passwd | None = None,
+    work: Path | None = None,
+) -> None:
+    """One file of a running container, by its path in the image, to dest: `docker cp -L`
+    writes a tar to stdout (into a file of ours); only its one regular file is read, by its
+    data (extract_one). follow: -L, follow a symlink in the container; podman's cp has no
+    -L (5.4.2: "unknown shorthand flag", seen 2026-12-08), and a symlink it sends is not
+    one regular file, so that binary counts as unscanned.
+
+    pw: a rootless container's user. podman cp then runs as them, and so does the tar's
+    reading: this script with --extract-one under root's own python (root never parses
+    what a user made, as in scan_image). The tar is created in `work`, root's own
+    directory (never one the user can write: a symlink planted there would have root
+    write through it), and handed to the user by descriptor; dest is in their directory."""
+    tar = (work or dest.parent) / (dest.name + ".tar")
+    kw = as_user(pw) if pw is not None else {}
+    try:
+        fd = os.open(str(tar), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            if pw is not None:
+                os.fchown(fh.fileno(), pw.pw_uid, pw.pw_gid)
+            argv = [exe, "cp", *(["-L"] if follow else []), f"{cid}:{path}", "-"]
+            code, _, err = run(argv, timeout=600, stdout_file=fh, **kw)
         if code != 0:
             raise ScanError(f"cp {path} failed ({code}): {err.strip()[:200]}")
-        import tarfile
-
-        try:
-            with tarfile.open(str(tar), "r:") as tf:
-                members = [m for m in tf.getmembers() if m.isfile()]
-                if len(members) != 1 or members[0].size > GO_BINARY_MAX_BYTES:
-                    raise ScanError(f"cp {path}: not one regular file of at most 512 MB")
-                src = tf.extractfile(members[0])
-                if src is None:
-                    raise ScanError(f"cp {path}: no data")
-                with src, dest.open("wb") as out:
-                    shutil.copyfileobj(src, out)
-        except tarfile.TarError as e:
-            raise ScanError(f"cp {path}: {e}") from e
-        os.chmod(dest, 0o644)  # read by govulncheck's user; the directory is 711
+        if pw is None:
+            try:
+                extract_one(tar, dest)
+            except ScanError as e:
+                raise ScanError(f"cp {path}: {e}") from e
+            return
+        python = sys.executable
+        if not python or not _root_safe(python):
+            raise ScanError(f"cp {path}: no python root can trust to run as {pw.pw_name}")
+        argv = [python, "-I", str(Path(__file__).resolve()), "--extract-one", str(tar), str(dest)]
+        code, _, err = run(argv, timeout=600, **as_user(pw))
+        if code != 0:
+            raise ScanError(f"cp {path}: {err.strip()[-200:] or f'exit {code}'}")
     finally:
         tar.unlink(missing_ok=True)
 
@@ -1627,36 +1667,51 @@ def container_go_check(cfg: Doc, source: str, cid: str, docs: list[Doc], sbom: D
     (go_reachability, add_go_reachability), never run. A binary the container changed at
     runtime (container_changes) is not the image's and counts as unscanned. As root,
     govulncheck runs as `nobody` (govulncheck_runner) on copies in a directory only root
-    can list. Rootless podman containers are not checked: root would have to parse what a
-    user made (see scan_image)."""
+    can list.
+
+    A rootless podman container (source podman@<user>, root instance only) is the user's:
+    podman diff and cp, the tar's reading (copy_out) and govulncheck all run as that user,
+    in a directory of theirs, so root never parses what the user made; govulncheck must be
+    one root can trust (root's own, from a root-owned path)."""
     runtime, _, user = source.partition("@")
-    if user:
-        return ["govulncheck: rootless podman containers are not checked"]
     if not cid:
         return ["govulncheck: no running container to copy the binaries from"]
+    pw: pwd.struct_passwd | None = None
     try:
         exe, kw = govulncheck_runner(str(cfg["govulncheck"]))
+        if user:
+            if os.geteuid() != 0:
+                raise ScanError("govulncheck: rootless podman needs the root instance")
+            if _untrusted_by(exe) is not None:
+                raise ScanError(f"govulncheck: {exe} is not root's; rootless podman not checked")
+            pw = pwd.getpwnam(user)
+            kw = as_user(pw)
         rt = which(runtime)
         if not rt:
             raise ScanError(f"{runtime} not found")
-        changed = container_changes(rt, cid)
+        changed = container_changes(rt, cid, as_user(pw) if pw is not None else None)
         old = os.umask(0o022)  # the database must be readable by govulncheck's user
         try:
             db = govulndb(cache_dir(), time.time())
         finally:
             os.umask(old)
-    except ScanError as e:
+    except (ScanError, KeyError, OSError) as e:
         return [str(e)]
     d = Path(tempfile.mkdtemp(prefix="vulnflow-go-", dir=ARCHIVE_DIR))
     try:
         os.chmod(d, 0o711)  # noqa: S103 - traversable, not listable: the copies' names only
+        out = d
+        if pw is not None:  # theirs for the copies they write; root's d holds the tars
+            out = d / "user"
+            out.mkdir(mode=0o700)
+            os.chown(out, pw.pw_uid, pw.pw_gid)
         copies: dict[str, str] = {}
 
         def local(path: str) -> str:
             if path in changed:
                 raise ScanError("changed in the running container, not the image's binary")
-            dest = d / f"bin{len(copies)}"
-            copy_out(rt, cid, path, dest)
+            dest = out / f"bin{len(copies)}"
+            copy_out(rt, cid, path, dest, follow=runtime == "docker", pw=pw, work=d)
             copies[path] = str(dest)
             return str(dest)
 
@@ -1747,7 +1802,16 @@ def main(argv: list[str] | None = None) -> int:
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="scan and report, upload nothing")
     mode.add_argument("--out", type=Path, help="write the SBOMs to this directory instead of uploading")
+    # internal: copy_out runs this as a rootless container's user
+    mode.add_argument("--extract-one", nargs=2, metavar=("TAR", "DEST"), help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
+    if a.extract_one:
+        try:
+            extract_one(Path(a.extract_one[0]), Path(a.extract_one[1]))
+        except (ScanError, OSError) as e:
+            print(e, file=sys.stderr)
+            return 1
+        return 0
 
     cfg_path = a.config or default_config_path()
     cfg = load_config(cfg_path)

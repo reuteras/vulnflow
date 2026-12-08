@@ -95,11 +95,12 @@ listed there apply; this file explains them.
   brew-backports, only with `VULNFLOW_GO_REACH=1`) closes module/package level and reopens
   what it closed when a later scan says symbol. Never close on `symbol` or on a module with
   an unscanned binary. Container images (#225): `container_go_check` copies each image's Go
-  binaries out of the running container (`docker cp -L … -`, tar read by data, never
+  binaries out of the running container (`docker cp -L … -`; podman's cp has no `-L`; tar read by data, never
   extracted by name; a path in `docker diff` is unscanned) and runs govulncheck on the
   copies, in the root instance as `nobody` or the binary's owner, never root
   (`govulncheck_runner`); root's database is in `/var/cache/vulnflow-agent`. Rootless
-  podman is not checked.
+  podman: every step as the container's user (`copy_out` with `pw`, `--extract-one`), the
+  tar in root's directory handed over by descriptor, govulncheck only if root's own.
 - VEX (#212, `vulnflow/vex.py`): `vex export` writes our decisions as CycloneDX VEX with the
   latest comment as `detail` (read-only key); `vex import FILE` applies only `not_affected`/
   `false_positive` statements through `triage.apply_ignores` (maintenance key, ledger).
