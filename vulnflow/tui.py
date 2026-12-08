@@ -59,11 +59,11 @@ TABS = ("Findings", "Alerts", "Hosts", "Updates", "Fixes")
 ESC = 27
 ENTER_KEYS = (10, 13, curses.KEY_ENTER)
 HELP = (
-    "1-5 tabs  j/k move  / text  t team  s severity  p tier  c clients  g groups  "
+    "1-5 tabs  j/k move  / text  t team  s severity  p tier  c hidden  g groups  "
     "space select  Enter show (J/K next/prev)  m mark  R rule  r reload  q quit"
 )
 GROUP_HELP = (
-    "1-5 tabs  j/k move  / text  t team  s severity  p tier  c clients  g list  "
+    "1-5 tabs  j/k move  / text  t team  s severity  p tier  c hidden  g list  "
     "Enter open group  m mark the group  R rule  r reload  q quit"
 )
 ALERT_HELP = (
@@ -359,6 +359,9 @@ class Sources:
     # host projects of clients (#213, compliance.client_projects): their findings show
     # only when KEV or P1, unless `c` shows them all
     clients: frozenset[str] = frozenset()
+    # why the last dt2dojo round held a finding back (#225, holdback.HeldRecord), "" if it
+    # didn't: hidden like the clients' ones until `c`
+    held: Callable[[FindingRow], str] = lambda r: ""
 
 
 @dataclass
@@ -371,7 +374,7 @@ class App:
     min_sev: str = ""
     # Findings: opens on what needs action, P1-P2 (#209); `p` steps through P1-P3, all, P1
     max_tier: int = 2
-    show_clients: bool = False  # `c`: also clients' findings that are neither KEV nor P1
+    show_clients: bool = False  # `c`: also clients' non-KEV/P1 and held-back findings
     text: str = ""
     pos: int = 0
     top: int = 0
@@ -402,10 +405,15 @@ class App:
         )
 
     def triaged_rows(self) -> list[FindingRow]:
-        """The findings without the clients' hidden ones (compliance.is_hidden)."""
-        if self.show_clients or not self.src.clients:
+        """The findings without the clients' hidden ones (compliance.is_hidden) and those
+        the last round held back (holdback.py)."""
+        if self.show_clients:
             return self.rows
-        return [r for r in self.rows if not is_hidden(r.project, r.tier, r.kev, self.src.clients)]
+        return [
+            r
+            for r in self.rows
+            if not is_hidden(r.project, r.tier, r.kev, self.src.clients) and not self.src.held(r)
+        ]
 
     def visible(self) -> list[FindingRow]:
         rows = filter_rows(self.triaged_rows(), self.team, self.min_sev, self.text, self.max_tier)
@@ -490,8 +498,11 @@ class App:
                 f"team={self.team or 'all'} tier={tier} severity>={self.min_sev or 'any'} "
                 f"text={self.text or '-'}"
             )
-            if self.src.clients:
-                filt += " clients=" + ("all" if self.show_clients else "KEV/P1 (c: all)")
+            hidden = len(self.rows) - len(self.triaged_rows())
+            if self.show_clients:
+                filt += " hidden=shown (c: hide)"
+            elif hidden:
+                filt += f" hidden={hidden} (clients, held back; c: show)"
             if self.showing_groups:
                 groups = self.visible_groups()
                 self._follow(len(groups), body)

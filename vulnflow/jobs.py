@@ -322,13 +322,23 @@ def dt_to_dojo(
             rep.done += [f"{tag}context: {line}" for line in cx.changed]
             rep.errors += [f"context: {e}" for e in cx.errors]
     inactive = 0
-    from .compliance import client_fpf, client_projects
+    from .compliance import client_projects
+    from .holdback import FILE as HELD_FILE
+    from .holdback import HoldBack, counts, summary
+    from .holdback import write as write_held
 
-    clients = client_projects(machines)
+    # findings that can't affect us stay out of DefectDojo (#225); KEV always goes on
+    hb = (
+        HoldBack(ranker, tracker=tracker, clients=client_projects(machines))
+        if ranker is not None
+        else None
+    )
+    failed: set[str] = set()  # projects whose held-back entries are kept from the last round
     for team in inv.teams.values():
         try:
             projects = dtrack.projects_by_tag(team.dtrack_tag)
         except Exception as e:
+            failed.add(f"team:{team.key}")
             rep.errors.append(f"list DT projects for '{team.dtrack_tag}': {e}")
             continue
         for p in projects:
@@ -352,26 +362,37 @@ def dt_to_dojo(
                 fpf = dtrack.export_fpf(p.uuid)
                 left_out = ""
                 ranked_for = team.key
-                if ranker is not None and p.name in clients:
-                    # a client (#213): only KEV and P1 go to DefectDojo; ranked here once
-                    fpf, hidden = client_fpf(fpf, p, ranker, team.key)
+                held: dict[str, str] = {}
+                if hb is not None:
+                    # every finding ranked here once, held back or not (finding-watch's record)
+                    fpf, held = hb.split(fpf, p, team.key)
                     ranked_for = ""
-                    if hidden:
-                        left_out = f", {hidden} client finding(s) neither KEV nor P1 left out"
+                    if held:
+                        left_out = ", " + summary(counts(held.values()))
                 res = reimport_project(dojo, team, p, fpf, engagement)
                 stats = res.get("statistics", {}).get("after", {}).get("total", {})
                 tiers = ""
                 test_id = res.get("test_id") or res.get("test")
                 if ranker is not None and test_id:
                     try:
-                        updated, ranked = apply_tiers(dojo, int(test_id), p, fpf, ranker, ranked_for)
+                        updated, ranked = apply_tiers(
+                            dojo, int(test_id), p, fpf, ranker, ranked_for, held
+                        )
                         tiers = f", tiers: {updated} of {ranked} updated" if updated else ""
                     except Exception as e:  # the import itself worked
                         rep.errors.append(f"{label}: tiers in DefectDojo: {e}")
                 active = stats.get("active", "?")
                 rep.done.append(f"{label} (active findings: {active}{tiers}{left_out})")
             except Exception as e:
+                failed.add(p.uuid)
                 rep.errors.append(f"{label}: {e}")
     if inactive:
         rep.done.append(f"{inactive} inactive project(s) skipped (retired versions)")
+    if hb is not None:
+        rep.errors += [f"hold-back: {e}" for e in hb.errors]
+        if data_dir is not None and not dry_run:
+            try:
+                write_held(data_dir / HELD_FILE, hb.held, failed)
+            except OSError as e:
+                rep.errors.append(f"hold-back: {HELD_FILE}: {e}")
     return rep

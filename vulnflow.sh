@@ -563,6 +563,12 @@ glue_compose() {
     die "data/fixes.json is a directory (left by an old bind mount?); remove it if empty"
   [[ -e data/fixes.json ]] || : >data/fixes.json
   chmod 660 data/fixes.json
+  # findings dt2dojo held back (#225): rewritten in place every round, read by the host's
+  # report, priorities and TUI
+  [[ -d data/held-back.json ]] &&
+    die "data/held-back.json is a directory (left by an old bind mount?); remove it if empty"
+  [[ -e data/held-back.json ]] || : >data/held-back.json
+  chmod 660 data/held-back.json
   VULNFLOW_UID="$(id -u)" VULNFLOW_GID="$(id -g)"
   export VULNFLOW_UID VULNFLOW_GID
   local files=(-f deploy/docker-compose.glue.yml)

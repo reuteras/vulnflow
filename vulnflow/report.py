@@ -64,6 +64,7 @@ from .clients import DependencyTrack, DTProject, project_label
 from .compliance import AppleReleases, ClientStatus
 from .config import AssetContext, Inventory, Machines
 from .fixes import NO_FIX, UPSTREAM, Fix, Fixes
+from .holdback import summary
 from .intel import kev_id
 from .machines import host_scans, project_name
 from .patches import open_findings
@@ -465,11 +466,13 @@ def findings_section(
     paths: Callable[[str], list[str]] | None = None,
     quiet: Collection[str] = (),
     hidden: Collection[str] = (),
+    held: dict[str, int] | None = None,
 ) -> Section:
     """New and gone findings. `quiet` are the keys of findings that wait for Debian (no-fix):
     new ones are counted, not listed, and don't make a quiet daily go out (#209), unless
     they are in KEV. `hidden` are the keys of clients' findings that are neither KEV nor P1
-    (#213): left out, only counted (they still count as open, not as resolved)."""
+    (#213) and of findings the last round held back (#225, counted by reason in `held`):
+    left out, only counted (they still count as open, not as resolved)."""
     s = Section("Dependency-Track findings")
     if previous is None:
         s.blocks.append(
@@ -507,11 +510,20 @@ def findings_section(
             + (f" (and {len(waiting)} that wait for a Debian fix, not listed)." if waiting else ".")
         )
     )
-    if hidden:
+    held = held or {}
+    on_clients = len(hidden) - sum(held.values())
+    if on_clients > 0:
         s.blocks.append(
             Para(
-                f"{len(hidden)} open findings on clients that are neither KEV nor P1 are left "
+                f"{on_clients} open findings on clients that are neither KEV nor P1 are left "
                 "out of this report: see Clients."
+            )
+        )
+    if held:
+        s.blocks.append(
+            Para(
+                f"{summary(held)}: findings that can't affect us, left out of this report "
+                "and DefectDojo, still open in Dependency-Track and checked again every round."
             )
         )
     if important:

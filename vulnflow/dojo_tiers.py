@@ -7,6 +7,9 @@ ranking.py) and updates the DefectDojo findings of that test through the API:
   re-import only adds tags, so the tag survives the next round);
 - `known_exploited`, `ransomware_used`, `kev_date` from the KEV catalog (CISA, plus
   VulnCheck with a token; DefectDojo's own Dependency-Track parser already copies EPSS);
+- findings the round held back (#225, holdback.py) are not in the re-import, so
+  close_old_findings closes them: they get the tags `vulnflow-held-back` and
+  `held-back-<reason>` so that doesn't read as fixed; a forwarded finding loses both;
 - `planned_remediation_date`: the finding's date plus `[priority] sla_days` for its tier
   (P1 7, P2 30, P3 90 days, P4 none by default). Only a date vulnflow set is changed: an
   empty one, or one that equals what the previous tier tag gave. A date someone set by
@@ -26,6 +29,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from .clients import DefectDojo, DTProject
+from .holdback import REASON_TAG, TAG, held_tags
 from .ranking import Ranker
 
 TIER_TAGS = tuple(f"tier-p{t}" for t in (1, 2, 3, 4))
@@ -48,7 +52,8 @@ def desired(
     body: dict[str, Any] = {}
     tags = [str(t) for t in dd.get("tags") or []]
     old_tier = next((int(t[-1]) for t in tags if t in TIER_TAGS), 0)
-    want_tags = sorted({t for t in tags if t not in TIER_TAGS} | {f"tier-p{tier}"})
+    drop = {*TIER_TAGS, *held_tags(tags)}
+    want_tags = sorted({t for t in tags if t not in drop} | {f"tier-p{tier}"})
     if sorted(tags) != want_tags:
         body["tags"] = want_tags
     known = kev is not None
@@ -72,10 +77,25 @@ def desired(
     return body
 
 
+def held_body(dd: dict[str, Any], reason: str) -> dict[str, Any]:
+    """The PATCH body that tags a held-back DefectDojo finding ({} if it already is)."""
+    tags = [str(t) for t in dd.get("tags") or []]
+    want = sorted({t for t in tags if t not in held_tags(tags)} | {TAG, REASON_TAG + reason})
+    return {"tags": want} if sorted(tags) != want else {}
+
+
 def apply_tiers(
-    dojo: DefectDojo, test_id: int, p: DTProject, fpf: bytes, ranker: Ranker, team: str = ""
+    dojo: DefectDojo,
+    test_id: int,
+    p: DTProject,
+    fpf: bytes,
+    ranker: Ranker,
+    team: str = "",
+    held: dict[str, str] | None = None,
 ) -> tuple[int, int]:
-    """(findings updated, findings ranked) for one re-imported test."""
+    """(findings updated, findings ranked) for one re-imported test. `held`: {matrix:
+    reason} of the findings the round left out of the re-import (holdback.HoldBack.split)."""
+    held = held or {}
     findings = (json.loads(fpf) or {}).get("findings") or []
     by_matrix: dict[str, tuple[int, str]] = {}
     for f in findings:
@@ -85,8 +105,13 @@ def apply_tiers(
             by_matrix[matrix] = (ranker.rank(p, f, team).tier, vid)
     updated = 0
     for dd in dojo.test_findings(test_id):
-        hit = by_matrix.get(str(dd.get("unique_id_from_tool") or ""))
+        uid = str(dd.get("unique_id_from_tool") or "")
+        hit = by_matrix.get(uid)
         if hit is None:
+            body = held_body(dd, held[uid]) if uid in held else {}
+            if body:
+                dojo.patch_finding(int(dd["id"]), body)
+                updated += 1
             continue
         tier, vid = hit
         body = desired(dd, tier, ranker.kev.get(vid), ranker.rules.sla_days)

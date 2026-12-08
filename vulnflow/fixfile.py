@@ -241,6 +241,8 @@ def update(
     errors); with an incomplete findings list the file is left as it was."""
     from .compliance import client_projects, is_hidden
     from .fixes import FixLookup, group_fixes
+    from .holdback import FILE as HELD_FILE
+    from .holdback import HeldRecord
     from .report import collect_findings
 
     errors: list[str] = []
@@ -249,10 +251,12 @@ def update(
     if errors:
         return False, [f"findings incomplete, not updated: {errors[0]}"]
     clients = client_projects(machines)
+    held = HeldRecord.load(data_dir / HELD_FILE)  # what this round held back (#225)
     rows = [
         f
         for f in current.values()
         if not is_hidden(f.project, f.tier, f.kev or f.vuln_id.upper() in kev, clients)
+        and not held.reason(f.component_uuid, f.vuln_id, f.kev or f.vuln_id.upper() in kev)
     ]
 
     def is_kev(r: Any) -> bool:

@@ -244,6 +244,8 @@ def _finding_watch(
 
     from .disputed import NvdFeeds, any_version_reason
     from .findwatch import CHAT_PREFIX, STATE_FILE, Sender, page_sender, watch
+    from .holdback import FILE as HELD_FILE
+    from .holdback import REASON_TEXT, HeldRecord
     from .patches import cve_id
     from .receiver import chat_sender
     from .web import browser_url
@@ -252,8 +254,12 @@ def _finding_watch(
     # years, as `disputed` flags them) are held back: only the cached NVD indexes, no download
     nvd = NvdFeeds(data_dir, offline=True)
     cutoff = date.today() - timedelta(days=round(2 * 365.25))
+    held = HeldRecord.load(data_dir / HELD_FILE)  # what the round held back (#225)
 
     def hold(r: Ranked) -> str | None:
+        held_why = held.reason(r.component_uuid, r.vuln_id, r.kev)
+        if held_why and held_why != "client":  # clients' findings still reach chat, as before
+            return "held back: " + REASON_TEXT.get(held_why, held_why)
         ids = dict.fromkeys(i for i in (cve_id(r.vuln_id), *map(cve_id, r.aliases)) if i)
         for cve in ids:  # a GHSA finding: its CVE alias
             why = any_version_reason(nvd, cve, r.cpe, r.version, cutoff)
@@ -563,6 +569,10 @@ def _newsletter(a: argparse.Namespace, inv: Inventory, data_dir: Path) -> int:
 def _priorities(a: argparse.Namespace, inv: Inventory, data_dir: Path) -> int:
     """`priorities`: findings by tier (ranking.py)."""
     from .compliance import client_projects, is_hidden
+    from .holdback import FILE as HELD_FILE
+    from .holdback import HeldRecord
+    from .holdback import counts as reason_counts
+    from .holdback import summary as held_summary
     from .ranking import VECTOR_FILE, VectorCache, rank_findings
 
     if a.team and a.team not in inv.teams:
@@ -587,6 +597,10 @@ def _priorities(a: argparse.Namespace, inv: Inventory, data_dir: Path) -> int:
     clients = frozenset() if a.all else client_projects(machines)
     on_clients = sum(1 for r in rows if is_hidden(r.project, r.tier, r.kev, clients))
     rows = [r for r in rows if not is_hidden(r.project, r.tier, r.kev, clients)]
+    # what the last dt2dojo round held back (#225), unless --all
+    held = HeldRecord() if a.all else HeldRecord.load(data_dir / HELD_FILE)
+    held_back = [held.reason(r.component_uuid, r.vuln_id, r.kev) for r in rows]
+    rows = [r for r, why in zip(rows, held_back, strict=True) if not why]
     if a.json:
         print(json.dumps([asdict(r) for r in rows], indent=2))
     else:
@@ -606,6 +620,10 @@ def _priorities(a: argparse.Namespace, inv: Inventory, data_dir: Path) -> int:
                 f"  {on_clients} on clients (neither KEV nor P1) not shown: --all lists them",
                 file=sys.stderr,
             )
+        if any(held_back):
+            print(f"  {held_summary(reason_counts(held_back))}: --all lists them", file=sys.stderr)
+        if held.problem:
+            print(f"  warning {held.problem}", file=sys.stderr)
     for msg in errors:
         print(f"  error {msg}", file=sys.stderr)
     return 1 if errors else 0
@@ -1169,6 +1187,8 @@ def _tui(a: argparse.Namespace, inv: Inventory) -> int:
     from . import tui
     from .bootstrap import dt_admin_http
     from .compliance import client_projects
+    from .holdback import FILE as HELD_FILE
+    from .holdback import HeldRecord
     from .machines import last_pushes
     from .upstreams import check
     from .upstreams import report as updates_report
@@ -1205,6 +1225,7 @@ def _tui(a: argparse.Namespace, inv: Inventory) -> int:
     from .debian import DebianTracker
 
     tracker = DebianTracker(Path(a.data_dir))
+    held = HeldRecord.load(Path(a.data_dir) / HELD_FILE)
 
     def fixes(rows: list[tui.FindingRow], width: int) -> list[str]:
         from .fixes import FixLookup, group_fixes, text_lines
@@ -1231,6 +1252,7 @@ def _tui(a: argparse.Namespace, inv: Inventory) -> int:
                 opencve_url=env("OPENCVE_URL"),
                 fixes=fixes,
                 clients=client_projects(machines),
+                held=lambda r: held.reason(r.component_uuid, r.vuln_id, r.kev),
             )
         )
     )
@@ -1432,6 +1454,9 @@ def _report(a: argparse.Namespace, inv: Inventory) -> int:
     """`report daily|weekly`: the digest vulnflow.sh mails (see vulnflow/report.py)."""
     from . import report as rp
     from .compliance import client_projects, is_hidden
+    from .holdback import FILE as HELD_FILE
+    from .holdback import HeldRecord
+    from .holdback import counts as reason_counts
     from .machines import last_pushes
     from .upstreams import check
     from .where import paths_of
@@ -1499,6 +1524,15 @@ def _report(a: argparse.Namespace, inv: Inventory) -> int:
         hidden = {
             k for k, f in current.items() if is_hidden(f.project, f.tier, rp.is_kev(f, kev), clients)
         }
+        # held back by the last dt2dojo round (#225): left out like the clients' ones
+        held_rec = HeldRecord.load(Path(a.data_dir) / HELD_FILE)
+        held = {
+            k: why
+            for k, f in current.items()
+            if k not in hidden
+            and (why := held_rec.reason(f.component_uuid, f.vuln_id, rp.is_kev(f, kev)))
+        }
+        hidden |= held.keys()
         shown = {k: f for k, f in current.items() if k not in hidden}
         if errors:  # a partial list would report everything it missed as resolved
             sections.append(rp.error_section("Dependency-Track findings", "; ".join(errors)[:500]))
@@ -1524,6 +1558,7 @@ def _report(a: argparse.Namespace, inv: Inventory) -> int:
                     paths=on_disk,
                     quiet={f.key for f in fx.waiting.get(NO_FIX, [])} if fx else (),
                     hidden=hidden,
+                    held=reason_counts(held.values()),
                 )
             )
             # without the hidden ones: a client finding that turns P1 or KEV is then new
