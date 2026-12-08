@@ -240,6 +240,10 @@ def dt_to_dojo(
         deb_writes = [*deb_writes, *bf.written]
         rep.done += [f"{tag}homebrew: {line}" for line in bf.written]
         rep.errors += [f"homebrew: {e}" for e in bf.errors]
+        if bf.gone:
+            rep.done.append(
+                f"homebrew: {bf.gone} component(s) uploaded again during the round, next round"
+            )
         if go_reach:  # Go findings the binary can't reach (#211): the agent's govulncheck
             from .goreach import reach
 
@@ -252,6 +256,10 @@ def dt_to_dojo(
             deb_writes = [*deb_writes, *gr.written, *gr.reopened]
             rep.done += [f"{tag}go-reach: {line}" for line in [*gr.written, *gr.reopened]]
             rep.errors += [f"go-reach: {e}" for e in gr.errors]
+            if gr.gone:
+                rep.done.append(
+                    f"go-reach: {gr.gone} component(s) uploaded again during the round, next round"
+                )
         rule_writes: list[str] = []
         if machines is not None and machines.triage_rules:
             from .rules import apply_rules

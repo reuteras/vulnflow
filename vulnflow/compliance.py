@@ -227,7 +227,7 @@ def client_status(
         try:
             status = next(iter(dt.components_named(p.uuid, CLIENT_STATUS)), None)
             if status is not None:
-                props = dt.component_properties(str(status.get("uuid")))
+                props = dt.component_properties_or_none(str(status.get("uuid"))) or []
                 raw = prop(props, OUTDATED)
                 outdated = int(raw) if raw.isdigit() else None
                 listing = prop(props, OUTDATED_LIST)

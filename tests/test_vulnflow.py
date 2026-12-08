@@ -2984,7 +2984,10 @@ class FakePortfolio:
             uuid = path.split("/")[-2]
             return ok({"version": "1.2", "project": {"uuid": uuid}, "findings": self.findings[uuid]})
         if path.startswith("api/v1/component/") and path.endswith("/property"):
-            return ok(self.properties.get(path.split("/")[3], []))
+            got = self.properties.get(path.split("/")[3], [])
+            if got is None:  # replaced by an upload since the findings were listed
+                return Response(404, b"The component could not be found.", {})
+            return ok(got)
         if path == "api/v1/component/identity":
             return ok(self.named.get((q["project"], q["name"]), []))
         if path.startswith("api/v1/finding/project/"):
@@ -12927,3 +12930,33 @@ def test_agent_configs_carry_govulncheck_for_containers(tmp_path):
     root = agent_root_config(host, m, inv, url)
     assert root is not None and root["govulncheck"] == "/usr/local/bin/govulncheck"
     assert "govulncheck" not in agent_config(host, m, inv, url)  # nothing left for the user
+
+
+def test_go_reach_and_backports_skip_a_component_an_upload_replaced(inv, tmp_path):
+    """Seen live 2026-12-08 while agents were redeployed: an upload replaced the project's
+    components between listing its findings and reading a component's properties, and DT
+    answered 404. That is no error: nothing is decided for it, the next round reads the
+    new component."""
+    from vulnflow.brewfix import backports
+    from vulnflow.goreach import reach
+
+    projects = [{"uuid": "p1", "name": "container:app", "version": "1+h1", "active": True,
+                 "tags": [{"name": "team-sysadm"}]}]  # fmt: skip
+
+    def finding(uuid, purl, vid):
+        return {"component": {"uuid": uuid, "name": "x", "version": "1", "purl": purl},
+                "vulnerability": {"uuid": f"v-{vid}", "vulnId": vid}, "analysis": {}}  # fmt: skip
+
+    findings = {"p1": [finding("c-go", "pkg:golang/golang.org/x/net@v0.60.0", "GO-2026-1"),
+                       finding("c-brew", "pkg:generic/jq@1.7", "CVE-2026-2")]}  # fmt: skip
+    fake = FakePortfolio(projects, findings, {"c-go": None, "c-brew": None})
+    dt = DependencyTrack("http://dt", "k", transport=fake)
+    gr = reach(inv, dt, apply=True, ledger=tmp_path / "ignored.jsonl")
+    assert (gr.errors, gr.written, gr.gone) == ([], [], 1)
+    br = backports(inv, dt, apply=True, ledger=tmp_path / "ignored.jsonl")
+    assert (br.errors, br.written, br.gone) == ([], [], 1)
+    # any other failure is still an error
+    with pytest.raises(Exception, match="HTTP 500"):
+        DependencyTrack(
+            "http://dt", "k", transport=FakeTransport({"GET /api/v1/component/": Response(500, b"", {})})
+        ).component_properties_or_none("c1")

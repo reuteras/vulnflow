@@ -276,6 +276,18 @@ class DependencyTrack:
         r = self.http.get(f"api/v1/component/{component_uuid}/property")
         return list(r.json() or [])
 
+    def component_properties_or_none(self, component_uuid: str) -> list[dict[str, Any]] | None:
+        """component_properties, or None when DT answers 404 "The component could not be
+        found": an upload replaced the project's components (new UUIDs) after its findings
+        were listed. Seen live 2026-12-08 in go-reach while agents were redeployed; the
+        next round reads the new components."""
+        try:
+            return self.component_properties(component_uuid)
+        except HttpError as e:
+            if e.response.status == 404:
+                return None
+            raise
+
     def findings(self, project_uuid: str, suppressed: bool = False) -> list[dict[str, Any]]:
         """Findings of a project (component, vulnerability, analysis {state, isSuppressed}),
         paginated; suppressed ones only when asked."""

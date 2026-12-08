@@ -71,6 +71,7 @@ class ReachReport:
     reopened: list[str] = field(default_factory=list)
     already: int = 0
     kept: int = 0  # somebody else triaged them
+    gone: int = 0  # components replaced by an upload during the round: next round
     errors: list[str] = field(default_factory=list)
 
 
@@ -137,7 +138,10 @@ def reach(
     def evidence_of(uuid: str, label: str) -> Evidence:
         if uuid not in props:
             try:
-                props[uuid] = evidence(dt.component_properties(uuid))
+                got = dt.component_properties_or_none(uuid)
+                if got is None:
+                    rep.gone += 1  # no evidence: nothing closed this round
+                props[uuid] = evidence(got or [])
             except Exception as e:
                 rep.errors.append(f"properties of {label}: {e}")
                 props[uuid] = Evidence()

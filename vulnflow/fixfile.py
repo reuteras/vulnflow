@@ -103,7 +103,7 @@ def image_labels(dt: Any, errors: list[str]) -> ImageLabels:
             try:
                 comp = next(iter(dt.components_named(project_uuid, purllinks.IMAGE_COMPONENT)), None)
                 if comp is not None:
-                    props = dt.component_properties(str(comp.get("uuid")))
+                    props = dt.component_properties_or_none(str(comp.get("uuid"))) or []
                     links = purllinks.label_links(
                         prop(props, purllinks.IMAGE_SOURCE), prop(props, purllinks.IMAGE_URL)
                     )
