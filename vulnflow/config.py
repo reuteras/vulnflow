@@ -187,7 +187,8 @@ class Machine:
     containers_team: str = "dev"  # owner of the container-image projects of the `containers` scan
     containers_as: str = "user"  # CONTAINERS_AS: "root" adds the root, containers-only agent
     # absolute path of a govulncheck binary on the host: the agent checks its Go binaries'
-    # reachability (#211, docs/reachability.md); "" = off
+    # reachability (#211, docs/reachability.md), and those in its containers' images (#225);
+    # "" = off
     govulncheck: str = ""
     # a client (laptop, desktop): patch compliance instead of CVE triage (#213); default
     # for kind macos, `client = true/false` in machines.toml says otherwise
@@ -585,8 +586,10 @@ def _machine(
     govulncheck = str(settings.get("govulncheck", ""))
     if govulncheck and (not govulncheck.startswith("/") or ".." in Path(govulncheck).parts):
         raise SystemExit(f"{where}: govulncheck must be an absolute path, got {govulncheck!r}")
-    if govulncheck and not {"system", "languages"} & set(scans):
-        raise SystemExit(f"{where}: govulncheck needs the system or languages scan (Go binaries)")
+    if govulncheck and not {"system", "languages", "containers"} & set(scans):
+        raise SystemExit(
+            f"{where}: govulncheck needs the system, languages or containers scan (Go binaries)"
+        )
     client = settings.get("client", kind == "macos")
     if not isinstance(client, bool):
         raise SystemExit(f"{where}: client must be true or false, got {client!r}")

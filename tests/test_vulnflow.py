@@ -12803,3 +12803,127 @@ def test_priorities_leave_out_held_back_findings(tmp_path, monkeypatch, capsys):
     assert "1 held back (Debian unimportant: 1): --all lists them" in capsys.readouterr().err
     assert main([*args, "priorities", "--all", "--json"]) == 0
     assert len(json.loads(capsys.readouterr().out)) == 3
+
+
+# ---- govulncheck on Go binaries in containers (#225, phase 2) ------------------------------
+
+
+def _tar_of(files: dict[str, bytes]) -> bytes:
+    import io
+    import tarfile
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def _go_comp(name: str, version: str, path: str) -> dict[str, Any]:
+    return {
+        "name": name,
+        "version": version,
+        "purl": f"pkg:golang/{name}@{version}",
+        "properties": [{"name": "syft:location:0:path", "value": path.lstrip("/")}],
+    }
+
+
+def test_agent_container_go_check_copies_binaries_out_and_skips_changed_ones(tmp_path, monkeypatch):
+    agent = load_agent()
+    text = "golang.org/x/text"
+    gvc = tmp_path / "govulncheck"
+    gvc.write_text("#!/bin/sh\n")
+    gvc.chmod(0o755)
+    docs = [
+        {"components": [_go_comp(text, "v0.3.0", "/usr/bin/app")]},
+        {"components": [_go_comp("golang.org/x/net", "v0.1.0", "/usr/local/bin/patched")]},
+        {"components": [_go_comp("golang.org/x/sys", "v0.2.0", "/usr/bin/two")]},
+    ]
+    sbom = agent.merge_boms(docs)
+    tars = {
+        "/usr/bin/app": _tar_of({"app": b"\x7fELF app"}),
+        "/usr/bin/two": _tar_of({"a": b"x", "b": b"y"}),  # not one file: unscanned
+    }
+    calls: list[tuple[list[str], dict[str, Any]]] = []
+    checked: list[bytes] = []
+
+    def fake_run(argv, timeout=0, stdout_file=None, **kw):
+        calls.append((list(argv), kw))
+        if argv[1] == "diff":
+            # replaced at runtime: not the binary syft found in the image
+            return 0, "C /usr\nC /usr/local/bin\nA /usr/local/bin/patched\n", ""
+        if argv[1] == "cp":
+            assert argv[2] == "-L" and argv[4] == "-" and argv[3].startswith("c0ffee:")
+            stdout_file.write(tars[argv[3].split(":", 1)[1]])
+            return 0, "", ""
+        assert argv[0] == str(gvc)
+        checked.append(Path(argv[-1]).read_bytes())
+        return 0, _govulncheck_out([("GO-2022-1059", text, f"{text}/language", "")]), ""
+
+    monkeypatch.setattr(agent, "run", fake_run)
+    monkeypatch.setattr(agent, "which", lambda tool: f"/usr/bin/{tool}")
+    monkeypatch.setattr(agent, "govulndb", lambda cache, now: tmp_path / "db")
+    monkeypatch.setattr(agent, "ARCHIVE_DIR", str(tmp_path))
+    notes = agent.container_go_check({"govulncheck": str(gvc)}, "docker", "c0ffee", docs, sbom)
+    assert notes[0] == "govulncheck: 1 Go module(s) checked in 1 binary(ies)"
+    assert sorted(notes[1:]) == [
+        "govulncheck /usr/bin/two: cp /usr/bin/two: not one regular file of at most 512 MB",
+        "govulncheck /usr/local/bin/patched: changed in the running container, not the image's binary",
+    ]
+    assert checked == [b"\x7fELF app"]  # govulncheck read the copy, by its data
+    props = {
+        c["name"]: {p["name"] for p in c.get("properties") or [] if "govulncheck" in p["name"]}
+        for c in sbom["components"]
+    }
+    assert props[text] == {"vulnflow:govulncheck:scanned", "vulnflow:govulncheck:GO-2022-1059"}
+    assert props["golang.org/x/net"] == set() and props["golang.org/x/sys"] == set()
+    assert not any(c[0][1] in ("exec", "run", "start") for c in calls)  # nothing ran inside
+    assert list(tmp_path.glob("vulnflow-go-*")) == []  # the copies are gone
+
+    # rootless podman: root would parse what a user made, so not checked
+    assert agent.container_go_check({"govulncheck": str(gvc)}, "podman@ann", "c1", docs, sbom) == [
+        "govulncheck: rootless podman containers are not checked"
+    ]
+
+
+def test_agent_govulncheck_never_runs_as_root(tmp_path, monkeypatch):
+    agent = load_agent()
+    gvc = tmp_path / "govulncheck"
+    gvc.write_text("#!/bin/sh\n")
+    gvc.chmod(0o755)
+    import pwd
+
+    me = pwd.getpwuid(os.getuid())
+    nobody = pwd.getpwnam("nobody")
+    assert agent.govulncheck_runner(str(gvc)) == (str(gvc), {})  # as a user: itself
+    monkeypatch.setattr(agent.os, "geteuid", lambda: 0)
+    assert agent.cache_dir() == Path(agent.ROOT_CACHE)
+    # root may trust it: as nobody
+    monkeypatch.setattr(agent, "_untrusted_by", lambda p: None)
+    assert agent.govulncheck_runner(str(gvc))[1]["user"] == nobody.pw_uid
+    # someone else's (linuxbrew's): as that user, who could replace it anyway
+    monkeypatch.setattr(agent, "_untrusted_by", lambda p: me.pw_uid)
+    assert agent.govulncheck_runner(str(gvc))[1]["user"] == me.pw_uid
+    # root's, but writable by others: refused
+    monkeypatch.setattr(agent, "_untrusted_by", lambda p: 0)
+    with pytest.raises(agent.ScanError, match="writable by others"):
+        agent.govulncheck_runner(str(gvc))
+    with pytest.raises(agent.ScanError, match="not found"):
+        agent.govulncheck_runner(str(tmp_path / "none"))
+
+
+def test_agent_configs_carry_govulncheck_for_containers(tmp_path):
+    from vulnflow.machines import agent_config, agent_root_config
+
+    toml = MACHINES_TOML.replace(
+        'scans = ["system"]\nversion = "pinned-1"',
+        'scans = ["containers"]\ncontainers_as = "root"\ngovulncheck = "/usr/local/bin/govulncheck"',
+    )
+    inv, m = load_estate(tmp_path, toml)
+    url = "http://dt"
+    host = next(h for h in m.hosts.values() if h.govulncheck)
+    root = agent_root_config(host, m, inv, url)
+    assert root is not None and root["govulncheck"] == "/usr/local/bin/govulncheck"
+    assert "govulncheck" not in agent_config(host, m, inv, url)  # nothing left for the user
