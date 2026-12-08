@@ -39,6 +39,7 @@ class BrewReport:
     written: list[str] = field(default_factory=list)
     already: int = 0
     kept: int = 0  # somebody else triaged them
+    gone: int = 0  # components replaced by an upload during the round: next round
     errors: list[str] = field(default_factory=list)
 
 
@@ -87,7 +88,10 @@ def backports(
                     continue
                 if uuid not in props:
                     try:
-                        got = dt.component_properties(uuid)
+                        found = dt.component_properties_or_none(uuid)
+                        if found is None:
+                            rep.gone += 1
+                        got = found or []
                     except Exception as e:
                         rep.errors.append(f"properties of {c.get('name')} {c.get('version')}: {e}")
                         got = []

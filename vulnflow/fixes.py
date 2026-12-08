@@ -277,7 +277,9 @@ class FixLookup:
             from .brewfix import prop
 
             try:
-                self._carriers[uuid] = prop(self.dt.component_properties(uuid), CARRIER)
+                # replaced by an upload since the list was read: no carrier this time
+                found = self.dt.component_properties_or_none(uuid)
+                self._carriers[uuid] = prop(found or [], CARRIER)
             except Exception as e:
                 self.errors.append(f"properties of {r.component} {r.version}: {e}")
                 self._carriers[uuid] = ""

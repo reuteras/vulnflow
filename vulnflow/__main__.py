@@ -2680,6 +2680,7 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"  {len(br.written)} finding(s) {'written' if a.apply else 'to write'}, {br.already} "
             f"already done, {br.kept} triaged by somebody else"
+            + (f", {br.gone} uploaded again meanwhile (rerun)" if br.gone else "")
             + ("" if a.apply else "; dry run, add --apply"),
             file=sys.stderr,
         )
@@ -2704,7 +2705,9 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"  {len(gr.written)} closed, {len(gr.reopened)} reopened"
             f"{'' if a.apply else ' (to write)'}, {gr.already} already done, {gr.kept} triaged "
-            "by somebody else" + ("" if a.apply else "; dry run, add --apply"),
+            "by somebody else"
+            + (f", {gr.gone} uploaded again meanwhile (rerun)" if gr.gone else "")
+            + ("" if a.apply else "; dry run, add --apply"),
             file=sys.stderr,
         )
         return 1 if gr.errors else 0
