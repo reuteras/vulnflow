@@ -48,7 +48,7 @@ product, CPE_VENDORS has a few known exceptions, and `[cpe_map]` in machines.tom
 into the config) overrides both. A formula's version is sent without Homebrew's `_N`
 revision (NVD doesn't know it), with the revision and the advisories the installed
 formula's patches `resolves` as properties (from <cellar>/<name>/<version>/.brew/<name>.rb,
-read locally); vulnflow's `brew-backports` closes those findings.
+read locally); vulnflow's `brew-backports` lists them for review.
 What Homebrew itself says is out of date (`outdated` and the newest version in the same
 `brew info` output) goes into one `data` component, vulnflow-client-status, for the
 weekly report's patch compliance of clients (#213).
@@ -71,7 +71,7 @@ local copy of the whole Go vulnerability database (vuln.go.dev/vulndb.zip, fetch
 once a day into ~/.cache/vulnflow-agent; never govulncheck's online mode, which would ask
 about each module). The levels go on the module's component as properties
 (`vulnflow:govulncheck:<GO-id>` = "<module|package|symbol> <where> <aliases>"), and only for a
-module whose every binary was scanned; vulnflow's `go-reach` closes what isn't reachable.
+module whose every binary was scanned; vulnflow's `go-reach` lists candidates for review.
 Container images too (#225, container_go_check): their Go binaries are copied out of the
 running container and checked as `nobody` (never root); one the container changed at
 runtime is skipped; for rootless podman every step runs as the container's user.
@@ -1023,7 +1023,7 @@ def brew_bom(info: Doc, cpe_map: dict[str, str], cellar: Path | None = None, ind
     """SBOM from `brew info --json=v2 --installed`. With the Cellar, each formula also
     carries its bottle revision and the advisories its patches resolve (properties
     vulnflow:homebrew:revision / vulnflow:homebrew:resolves): the version stays without
-    `_N` for NVD, and vulnflow's `brew-backports` closes the findings Homebrew patched."""
+    `_N` for NVD, and vulnflow's `brew-backports` lists review candidates."""
     comps: list[Doc] = []
     for f in info.get("formulae") or []:
         name = str(f["name"])
@@ -1364,12 +1364,9 @@ def as_user(pw: pwd.struct_passwd) -> dict[str, Any]:
 
 
 def running_images() -> tuple[list[tuple[str, str, str, str]], list[str]]:
-    """(source, image, image ID, container) for every running container of docker, root's
-    podman and each user's rootless podman, each image once (first source wins), runner job
-    containers left out; plus the errors of a source that could not be listed. source is
-    "docker", "podman" or "podman@<user>". The image ID is the one the container runs, ""
-    when it could not be read (then the name is scanned); container is one that runs it
-    (container_go_check copies its Go binaries out of it)."""
+    """(source, image reference, image ID, container ID) for every running container,
+    excluding runner jobs. An unreadable image ID is empty. Source is docker, podman or
+    podman@<user>. Return any runtime listing failures separately."""
     sources: list[tuple[str, str, dict[str, Any]]] = []
     docker, podman = which("docker"), which("podman")
     if docker and not (podman and is_podman_shim(docker)):
@@ -1379,7 +1376,7 @@ def running_images() -> tuple[list[tuple[str, str, str, str]], list[str]]:
         sources += [(f"podman@{pw.pw_name}", podman, as_user(pw)) for pw in rootless_podman_users()]
     if not sources:
         raise ScanError("neither docker nor podman is installed")
-    images: dict[str, tuple[str, str, str]] = {}
+    images: list[tuple[str, str, str, str]] = []
     errors: list[str] = []
     for source, exe, kw in sources:
         fmt = "{{.ID}}\t{{.Names}}\t{{.Image}}"
@@ -1394,9 +1391,8 @@ def running_images() -> tuple[list[tuple[str, str, str, str]], list[str]]:
             if cid and ref and not RUNNER_JOB_RE.search(names):
                 found.append((cid, ref))
         ids = container_image_ids(exe, [cid for cid, _ in found], kw)
-        for cid, ref in found:
-            images.setdefault(ref, (source, ids.get(cid, ""), cid))
-    return sorted((src, ref, iid, cid) for ref, (src, iid, cid) in images.items()), errors
+        images.extend((source, ref, ids.get(cid, ""), cid) for cid, ref in found)
+    return images, errors
 
 
 def container_image_ids(exe: str, containers: list[str], kw: dict[str, Any]) -> dict[str, str]:
@@ -1569,13 +1565,25 @@ def collect_containers(cfg: Doc) -> tuple[list[Result], list[str]]:
     results: list[Result] = []
     images, problems = running_images()
     errors = [f"containers on {cfg.get('host')}: {p}" for p in problems]
+    projects: dict[tuple[str, str], list[tuple[str, str, str, str]]] = {}
     for source, ref, image_id, cid in images:
-        name, version = split_image(ref)
+        projects.setdefault(split_image(ref), []).append((source, ref, image_id, cid))
+    for (name, version), instances in sorted(projects.items()):
+        # A normalized project can contain several image IDs during a rollout.
+        # Merge every distinct image before replacing its inventory.
+        docs: list[Doc] = []
+        seen_images = set()
         try:
-            docs = version_from_tag(no_kernel_packages(scan_image(source, ref, image_id)), name, version)
+            for source, ref, image_id, _ in instances:
+                image_key = image_id.removeprefix("sha256:") or f"{source}:{ref}"
+                if image_key in seen_images:
+                    continue
+                docs.extend(no_kernel_packages(scan_image(source, ref, image_id)))
+                seen_images.add(image_key)
         except ScanError as e:
             errors.append(f"container:{name}: {e}")
             continue
+        docs = version_from_tag(docs, name, version)
         sbom = merge_boms(docs)
         labels = image_status(docs)
         if labels is not None:
@@ -1583,8 +1591,12 @@ def collect_containers(cfg: Doc) -> tuple[list[Result], list[str]]:
         r = Result(
             f"container:{name}", project_version(version, cfg), sbom, spec["tags"], ["containers"]
         )
-        if cfg.get("govulncheck"):  # a failure is a note, never a failed upload
-            r.notes = container_go_check(cfg, source, cid, docs, sbom)
+        if cfg.get("govulncheck"):
+            source, _, image_id, cid = instances[0]
+            if len(instances) == 1 and image_id and not problems:
+                r.notes = container_go_check(cfg, source, cid, docs, sbom)
+            else:
+                r.notes = ["govulncheck: skipped, could not verify a single running instance"]
         results.append(r)
     return results, errors
 

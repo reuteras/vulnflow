@@ -15,8 +15,8 @@ jq -n --arg name "$PROJECT_NAME" --arg ver "$PROJECT_VERSION" --arg tag "$TEAM_T
   '{projectName:$name, projectVersion:$ver, autoCreate:true,
     projectTags:[{name:$tag},{name:"kind-app"}], bom:($bom|@base64)}' > payload.json
 
-curl -fsS -X PUT "$DT_URL/api/v1/bom" \
-  -H "X-Api-Key: $DT_API_KEY" -H "Content-Type: application/json" \
+printf 'X-Api-Key: %s\n' "$DT_API_KEY" | curl -fsS -X PUT "$DT_URL/api/v1/bom" \
+  -H @- -H "Content-Type: application/json" \
   --data @payload.json
 echo
 rm -f payload.json

@@ -34,8 +34,7 @@ with `golang.org/x/text` v0.3.0 that calls `language.Parse`:
 
 1. **Agent, opt-in per host** (chosen). On a host whose `machines.toml` entry sets
    `govulncheck = "/path/to/govulncheck"`, the agent checks each Go binary its scans found
-   and sends the levels as component properties. The glue's `go-reach` step turns them into
-   analyses.
+   and sends the levels as component properties. The glue's `go-reach` step lists candidates for review.
 2. **Central, per binary hash.** The agent records each Go binary's sha256, and a central
    job keeps verdicts per hash, needing each binary only once. Host binaries would still
    have to be read on the host (option 1), so this saves work only at a scale with many
@@ -61,15 +60,15 @@ container image (`container_go_check`, #225):
 2. Run `govulncheck -mode=binary -json -db file://…` on every Go binary in the scan
    results (syft's `syft:location:*:path` of `pkg:golang` components), before the merge.
 3. Per module and version: the highest level over all binaries that carry it. A module is
-   left without properties if any of its binaries could not be checked: only a complete
-   answer may close a finding.
+   left without properties if any of its binaries could not be checked: partial results cannot establish reachability for the whole module.
 4. Properties on the merged component: `vulnflow:govulncheck:scanned` (scanner version and
    database date) and per advisory `vulnflow:govulncheck:<GO-id>` =
    `"<level> <function|package|module> <aliases>"`.
 
-Containers (`container_go_check`): syft scanned the image the container runs (its image ID),
-so each Go binary it found there is copied out of that running container and checked as
-above. Nothing runs inside the container.
+Container inventory merges all distinct image IDs behind the same project and version.
+The runtime reachability check requires one identified running instance and a complete
+runtime listing. For that instance, the agent copies out the Go binaries Syft found in the
+image and checks them as above. The agent runs the scanner on the host.
 
 - `docker cp -L <container>:<path> -` (podman's `cp`, which has no `-L`, alike; a symlink
   it sends counts as not scanned) writes a tar to a file of the agent's. The agent reads the data of its one regular file into a private directory
@@ -93,18 +92,17 @@ above. Nothing runs inside the container.
   hands it over by descriptor; the copy goes into a directory of the user's inside it.
   govulncheck must be root's own here, so a user can't change the verdicts.
 
-Glue (`vulnflow/goreach.py`, `go-reach`, every `dt2dojo` round after `brew-backports`,
-maintenance key, only with `VULNFLOW_GO_REACH=1`):
+The `go-reach` command matches open Go findings by advisory ID and alias, and lists
+module- and package-level claims as review candidates. The properties come from uploaded
+SBOMs. Verify the claim against the deployed artifact before recording a triage decision.
+The command uses the read-only Dependency-Track key. With `VULNFLOW_GO_REACH=1`, the
+`dt2dojo` job also lists those candidates.
 
-- Open findings on `pkg:golang` components whose id, or a DT alias of it, is the advisory
-  or one of its aliases: `module` and `package` are written through `triage.apply_ignores`
-  (same ledger as `ignore`, comment `govulncheck <version> db <date>: …`). Findings
-  somebody else triaged are left alone. KEV findings are closed too: "not in the binary"
-  is a fact, not a judgement.
-- A finding this step closed is opened again (`apply_reverts`, only if nobody changed it
-  since) when a newer upload says `symbol` for it: a rebuilt binary that now calls the
-  function. Dependency-Track 5.2.2 replaces a component's properties on every upload
-  (`ImportBomActivity` → `synchronizeComponentProperties`), so the new level is there.
+On upgrade, `prune` reopens identifiable legacy Go reachability and Homebrew backport
+suppressions on active team projects, including identifiable copies. Preview with
+`python3 -m vulnflow prune`. Projects that are inactive are reviewed when they are
+reactivated. If an old analysis no longer carries an identifiable generated reason,
+review it in Dependency-Track against `data/ignored.jsonl`.
 
 ## Turning it on
 
@@ -114,8 +112,8 @@ maintenance key, only with `VULNFLOW_GO_REACH=1`):
    `machines.toml`, and redeploy its agent config (`vulnflow agent-bundle`). With the
    containers scan the setting goes into the config of whichever instance scans the
    containers (`config-root.json` for `containers_as = "root"`).
-3. After the agent's next run, `python3 -m vulnflow go-reach` shows what it would close;
-   `VULNFLOW_GO_REACH=1` in `.env` makes every `dt2dojo` round do it.
+3. After the agent's next run, use `python3 -m vulnflow go-reach` to list review candidates.
+   Set `VULNFLOW_GO_REACH=1` in `.env` to include them in each `dt2dojo` round.
 
 ## Open points
 

@@ -91,10 +91,10 @@ listed there apply; this file explains them.
 - Go reachability (#211, `docs/reachability.md`): with `govulncheck = "<path>"` on a host in
   `machines.toml`, the agent's `go_check` runs govulncheck on each Go binary (offline, against
   the whole vulndb zip cached a day; never its online mode, which asks per module) and adds
-  `vulnflow:govulncheck:*` properties; `vulnflow/goreach.py` (`go-reach`, dt2dojo round after
-  brew-backports, only with `VULNFLOW_GO_REACH=1`) closes module/package level and reopens
-  what it closed when a later scan says symbol. Never close on `symbol` or on a module with
-  an unscanned binary. Container images (#225): `container_go_check` copies each image's Go
+  `vulnflow:govulncheck:*` properties. `go-reach` lists review candidates using the read-only
+  DT key. Set `VULNFLOW_GO_REACH=1` to include candidates in the round. Container inventory
+  merges distinct image IDs for the project version. For a single verified instance,
+  `container_go_check` copies the image's Go
   binaries out of the running container (`docker cp -L … -`; podman's cp has no `-L`; tar read by data, never
   extracted by name; a path `docker diff` lists as added or deleted is unscanned, a changed one counts only with the image's build info, `same_build`) and runs govulncheck on the
   copies, in the root instance as `nobody` or the binary's owner, never root
@@ -155,12 +155,12 @@ listed there apply; this file explains them.
   syft's guessed CPEs by name against other products and version schemes (`tokio:tokio` got
   mio's CVEs, the `http-body` crate Perl's HTTP::Body), OSV covers them by purl. Keep both
   tuples in step (a test checks).
-- Homebrew backports (`vulnflow/brewfix.py`, `brew-backports`, every `dt2dojo` round after
-  `debian-auto`): the agent keeps Homebrew's version without `_N` for NVD and adds
+- Homebrew backports (`vulnflow/brewfix.py`, `brew-backports`, read-only DT key): the agent keeps Homebrew's version without `_N` for NVD and adds
   `vulnflow:homebrew:revision` / `vulnflow:homebrew:resolves` (the installed formula's
-  `resolves` lines, read from the Cellar, no network); findings whose id or alias is listed
-  become NOT_AFFECTED (CODE_NOT_PRESENT). Never fetch formulae per package: that would tell
-  GitHub what the hosts run.
+  `resolves` lines, read from the Cellar, no network). Findings whose ID or alias is listed
+  are review candidates. Never fetch formulae per package: that would tell GitHub what the
+  hosts run. Prune reopens identifiable legacy Homebrew and Go suppressions on active
+  projects and excludes those decisions from carry-forward and alias propagation.
 - Debian tracker verdicts (`vulnflow/debauto.py`, `debian-auto`, every `dt2dojo` round
   between `prune` and the triage rules, maintenance key): a package update is a new DT
   component, so the round marks `fixed` rows NOT_AFFECTED and carries a person's accepted

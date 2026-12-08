@@ -3015,6 +3015,60 @@ class FakePortfolio:
         raise AssertionError(f"unexpected {method} {url}")
 
 
+def test_prune_reopens_legacy_sbom_decisions_and_does_not_carry_them(inv):
+    from vulnflow.prune import prune
+
+    now = 1_800_000_000.0
+    projects = [
+        {
+            "uuid": uuid,
+            "name": "container:app",
+            "version": uuid,
+            "active": True,
+            "tags": [{"name": "team-dev"}, {"name": "kind-container"}],
+            "lastBomImport": int((now - age) * 1000),
+        }
+        for uuid, age in [("old", 3600), ("new", 30)]
+    ]
+    go = "govulncheck v1.10.0 db 2026-12-01: GO-2026-0001 package x is in the binary"
+    brew = "Homebrew x 1_2 backports the fix (its formula resolves CVE-2026-1)"
+    reasons = [
+        go,
+        f"Same vulnerability as GO-2026-0001 (alias): Carried forward from container:app@1: {brew}",
+        "Manually verified the patch on the deployed artifact",
+    ]
+    fake = FakePortfolio(projects, {"old": [], "new": []})
+    for project in fake.projects:
+        for n, reason in enumerate(reasons):
+            suppressed = project == "old"
+            fake.findings[project].append(
+                {
+                    "component": {"uuid": project, "name": "x", "purl": "pkg:generic/x@1"},
+                    "vulnerability": {"uuid": str(n), "vulnId": f"CVE-2026-{n}"},
+                    "analysis": {"isSuppressed": suppressed},
+                }
+            )
+            if suppressed:
+                fake.analyses[(project, project, str(n))] = {
+                    "analysisState": "NOT_AFFECTED",
+                    "analysisJustification": "CODE_NOT_PRESENT",
+                    "isSuppressed": True,
+                    "analysisComments": [{"comment": go}, {"comment": reason}],
+                }
+    dt = DependencyTrack("http://dt", "k", transport=fake)
+    dry = prune(inv, dt, now=now)
+    assert len(dry.sbom_reopened) == 2 and len(dry.carried) == 1
+    assert all(c[0] == "GET" for c in fake.calls)
+    applied = prune(inv, dt, apply=True, now=now)
+    assert applied.sbom_reopened == dry.sbom_reopened and not applied.errors
+    assert fake.analyses[("old", "old", "0")]["analysisState"] == "NOT_SET"
+    assert not fake.analyses[("old", "old", "1")]["isSuppressed"]
+    assert fake.analyses[("old", "old", "2")]["isSuppressed"]
+    assert ("new", "new", "0") not in fake.analyses
+    assert ("new", "new", "1") not in fake.analyses
+    assert not prune(inv, dt, apply=True, now=now).sbom_reopened
+
+
 def test_prune_carries_decisions_deactivates_stale_and_reactivates_rollbacks(inv):
     from vulnflow.prune import prune
 
@@ -3819,11 +3873,7 @@ def test_debian_fix_actions_and_ignore_comment(inv, tmp_path):
     )
 
 
-def test_brew_backports_close_what_homebrew_patched(inv, tmp_path):
-    """#190: the agent's vulnflow:homebrew:resolves (from the installed formula) closes the
-    findings Homebrew's patches fix; others stay open."""
-    from datetime import date
-
+def test_brew_backports_only_reports_sbom_claims(inv):
     from vulnflow.brewfix import backports
 
     def finding(comp, purl, vid, aliases=()):
@@ -3854,32 +3904,17 @@ def test_brew_backports_close_what_homebrew_patched(inv, tmp_path):
     }  # fmt: skip
     fake = FakePortfolio(projects, findings, props)
     dt = DependencyTrack("http://dt", "k", transport=fake)
-    ledger = tmp_path / "ignored.jsonl"
-    today = date(2026, 12, 1)
-
-    dry = backports(inv, dt, ledger=ledger, today=today)
-    assert dry.written == [
-        "sysadm/host:mac@macos-27: libssh2 CVE-2026-66032 <- NOT_AFFECTED",
-        "sysadm/host:mac@macos-27: libssh2 GHSA-x <- NOT_AFFECTED",
+    report = backports(inv, dt)
+    assert report.candidates == [
+        "sysadm/host:mac@macos-27: libssh2 1.11.1_7 CVE-2026-66032 "
+        "(SBOM claims backport for CVE-2026-66032)",
+        "sysadm/host:mac@macos-27: libssh2 1.11.1_7 GHSA-x (SBOM claims backport for CVE-2026-66034)",
     ]
-    assert not ledger.exists() and [c for c in fake.calls if c[0] == "PUT"] == []
-    # properties are read once per component, only for pkg:generic ones
     assert [c[1] for c in fake.calls if c[1].endswith("/property")] == [
         "api/v1/component/c-libssh2/property",
         "api/v1/component/c-wget/property",
     ]
-
-    rep = backports(inv, dt, apply=True, ledger=ledger, today=today)
-    assert rep.errors == [] and len(rep.written) == 2
-    a = fake.analyses[("p1", "c-libssh2", "v-GHSA-x")]
-    assert (a["analysisState"], a["analysisJustification"]) == ("NOT_AFFECTED", "CODE_NOT_PRESENT")
-    assert a["analysisComments"][0]["comment"] == (
-        "Homebrew libssh2 1.11.1_7 backports the fix (its formula resolves CVE-2026-66034); "
-        "automatic, dt2dojo; reviewed 2026-12-01 via vulnflow"
-    )
-    assert ("p1", "c-libssh2", "v-CVE-2026-1") not in fake.analyses
-    assert len(ledger.read_text().splitlines()) == 2
-    assert backports(inv, dt, apply=True, ledger=ledger, today=today).written == []  # now suppressed
+    assert all(c[0] == "GET" for c in fake.calls)
 
 
 def test_debian_auto_marks_fixed_and_carries_acceptances(inv, tmp_path):
@@ -7078,6 +7113,30 @@ def test_agent_scans_the_image_a_container_runs_not_its_tag(monkeypatch):
     assert not any(c[0].endswith("syft") and "golink:main" in c[2] for c in tools.calls)
 
 
+def test_agent_merges_running_images_without_claiming_reachability_for_one_instance(monkeypatch):
+    agent = load_agent()
+    instances = [
+        ("docker", "app:2", "a" * 64, "first"),
+        ("docker", "app:2", "a" * 64, "replica"),
+        ("docker", "app:2", "b" * 64, "rollout"),
+    ]
+    monkeypatch.setattr(agent, "running_images", lambda: (instances, []))
+    scanned = []
+
+    def scan(_source, _ref, image_id):
+        scanned.append(image_id)
+        return agent.parse_docs(syft_doc((f"package-{image_id[0]}", "1.0")))
+
+    monkeypatch.setattr(agent, "scan_image", scan)
+    results, errors = agent.collect_containers(
+        {"host": "h1", "containers": {"tags": []}, "govulncheck": "/usr/bin/govulncheck"}
+    )
+    assert not errors and scanned == ["a" * 64, "b" * 64]
+    (result,) = results
+    assert {c["name"] for c in result.sbom["components"]} == {"package-a", "package-b"}
+    assert result.notes == ["govulncheck: skipped, could not verify a single running instance"]
+
+
 def test_agent_skips_every_forgejo_runner_container():
     a = load_agent()
     h = "ab" * 32
@@ -7118,7 +7177,7 @@ def test_agent_rootless_podman_and_runner_jobs(tmp_path, monkeypatch):
                 "g1\tgrafana\tdocker.io/grafana/grafana:12.3\nw2\tweb2\tnginx:1.27\n",
                 "",
             ),
-            "podman inspect as 1000": (0, f"g1{'0' * 62}\t{'b' * 64}\nw2{'0' * 62}\t{'c' * 64}\n", ""),
+            "podman inspect as 1000": (0, f"g1{'0' * 62}\t{'b' * 64}\nw2{'0' * 62}\t{'a' * 64}\n", ""),
             "podman image as 1000": (0, "", ""),
             f"syft docker:sha256:{'a' * 64}": (0, syft_doc(("openssl", "3.0.15")), ""),
         }
@@ -10092,6 +10151,34 @@ def test_receiver_handler_has_a_socket_timeout():
     assert make_handler(object(), secrets.token_hex(16)).timeout == 30  # type: ignore[arg-type]
 
 
+def test_receiver_limits_connection_admission(monkeypatch):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from socket import socket
+
+    from vulnflow import receiver
+
+    monkeypatch.setattr(receiver, "MAX_CONNECTIONS", 1)
+    admitted, closed = [], []
+    monkeypatch.setattr(
+        ThreadingHTTPServer, "process_request", lambda _srv, req, _addr: admitted.append(req)
+    )
+    monkeypatch.setattr(ThreadingHTTPServer, "process_request_thread", lambda _srv, _req, _addr: None)
+    monkeypatch.setattr(ThreadingHTTPServer, "shutdown_request", lambda _srv, req: closed.append(req))
+    with (
+        receiver.ReceiverServer(("127.0.0.1", 0), BaseHTTPRequestHandler) as server,
+        socket() as first,
+        socket() as second,
+    ):
+        address = ("127.0.0.1", 1)
+        server.process_request(first, address)
+        server.process_request(second, address)
+        assert admitted == [first] and closed == [second]
+        server.process_request_thread(first, address)
+        server.process_request(second, address)
+        assert admitted == [first, second]
+        server.process_request_thread(second, address)
+
+
 # ---------------------------------------------------- outside text in chat and mail
 EVIL_TITLE = (
     "Bug @channel @all <!here> see [docs](https://evil.example/x) ![i](https://e.example/p)\nfake line"
@@ -11342,11 +11429,7 @@ def test_agent_config_carries_govulncheck_for_the_host_project(tmp_path):
         load_agent().load_config(cfg)
 
 
-def test_go_reach_closes_unreachable_and_reopens_when_reachable(inv, tmp_path):
-    """#211: module level -> CODE_NOT_PRESENT, package level -> CODE_NOT_REACHABLE, symbol
-    stays open; matched by id or alias; a later scan that says reachable opens it again."""
-    from datetime import date
-
+def test_go_reach_only_reports_sbom_claims(inv):
     from vulnflow.goreach import reach
 
     def uid(comp):
@@ -11387,47 +11470,17 @@ def test_go_reach_closes_unreachable_and_reopens_when_reachable(inv, tmp_path):
     }
     fake = FakePortfolio(projects, findings, props)
     dt = DependencyTrack("http://dt", "k", transport=fake)
-    ledger = tmp_path / "ignored.jsonl"
-    today = date(2026, 12, 2)
-
-    dry = reach(inv, dt, ledger=ledger, today=today)
-    assert dry.errors == [] and dry.written == [
-        f"sysadm/host:web1@debian-13: {text} GO-2020-0015 <- NOT_AFFECTED (CODE_NOT_PRESENT)",
-        f"sysadm/host:web1@debian-13: {text} GHSA-69ch-w2m2-3vjp <- NOT_AFFECTED (CODE_NOT_REACHABLE)",
+    report = reach(inv, dt)
+    assert report.errors == [] and report.candidates == [
+        f"sysadm/host:web1@debian-13: {text} GHSA-69ch-w2m2-3vjp "
+        "(SBOM claims CODE_NOT_REACHABLE, GO-2022-1059)",
+        f"sysadm/host:web1@debian-13: {text} GO-2020-0015 (SBOM claims CODE_NOT_PRESENT, GO-2020-0015)",
     ]
-    assert not ledger.exists() and [c for c in fake.calls if c[0] == "PUT"] == []
-    assert [c[1] for c in fake.calls if c[1].endswith("/property")] == [  # once per Go component
+    assert [c[1] for c in fake.calls if c[1].endswith("/property")] == [
         f"api/v1/component/{uid(text)}/property",
         f"api/v1/component/{uid('golang.org/x/net')}/property",
     ]
-
-    rep = reach(inv, dt, apply=True, ledger=ledger, today=today)
-    assert rep.errors == [] and len(rep.written) == 2 and rep.reopened == []
-    a = fake.analyses[("p1", uid(text), "v-GO-2020-0015")]
-    assert (a["analysisState"], a["analysisJustification"]) == ("NOT_AFFECTED", "CODE_NOT_PRESENT")
-    assert a["analysisComments"][0]["comment"] == (
-        f"govulncheck v1.10.0 db 2026-11-24: GO-2020-0015 no vulnerable package of {text} is in the "
-        "binary; automatic, dt2dojo; reviewed 2026-12-02 via vulnflow"
-    )
-    b = fake.analyses[("p1", uid(text), "v-GHSA-69ch-w2m2-3vjp")]
-    assert b["analysisJustification"] == "CODE_NOT_REACHABLE" and b["isSuppressed"]
-    assert ("p1", uid(text), "v-CVE-2021-38561") not in fake.analyses
-    assert reach(inv, dt, apply=True, ledger=ledger, today=today).written == []  # suppressed now
-
-    # the binary was rebuilt and now calls the function: open again
-    props[uid(text)][2] = prop(
-        "GO-2022-1059", f"symbol {text}/language.Parse CVE-2022-32149,GHSA-69ch-w2m2-3vjp"
-    )
-    again = reach(inv, dt, ledger=ledger, today=today)
-    assert again.reopened == [
-        f"sysadm/host:web1@debian-13: {text} GHSA-69ch-w2m2-3vjp <- reachable now: open again"
-    ]
-    rep = reach(inv, dt, apply=True, ledger=ledger, today=today)
-    assert rep.errors == [] and len(rep.reopened) == 1
-    b = fake.analyses[("p1", uid(text), "v-GHSA-69ch-w2m2-3vjp")]
-    assert not b["isSuppressed"]
-    assert fake.analyses[("p1", uid(text), "v-GO-2020-0015")]["isSuppressed"]  # untouched
-    assert reach(inv, dt, apply=True, ledger=ledger, today=today).reopened == []  # done once
+    assert all(c[0] == "GET" for c in fake.calls)
 
 
 # ---- VEX (#212) ------------------------------------------------------------------------------
@@ -13077,7 +13130,7 @@ def test_agent_configs_carry_govulncheck_for_containers(tmp_path):
     assert "govulncheck" not in agent_config(host, m, inv, url)  # nothing left for the user
 
 
-def test_go_reach_and_backports_skip_a_component_an_upload_replaced(inv, tmp_path):
+def test_go_reach_and_backports_skip_a_component_an_upload_replaced(inv):
     """Seen live 2026-12-08 while agents were redeployed: an upload replaced the project's
     components between listing its findings and reading a component's properties, and DT
     answered 404. That is no error: nothing is decided for it, the next round reads the
@@ -13096,10 +13149,10 @@ def test_go_reach_and_backports_skip_a_component_an_upload_replaced(inv, tmp_pat
                        finding("c-brew", "pkg:generic/jq@1.7", "CVE-2026-2")]}  # fmt: skip
     fake = FakePortfolio(projects, findings, {"c-go": None, "c-brew": None})
     dt = DependencyTrack("http://dt", "k", transport=fake)
-    gr = reach(inv, dt, apply=True, ledger=tmp_path / "ignored.jsonl")
-    assert (gr.errors, gr.written, gr.gone) == ([], [], 1)
-    br = backports(inv, dt, apply=True, ledger=tmp_path / "ignored.jsonl")
-    assert (br.errors, br.written, br.gone) == ([], [], 1)
+    gr = reach(inv, dt)
+    assert (gr.errors, gr.candidates, gr.gone) == ([], [], 1)
+    br = backports(inv, dt)
+    assert (br.errors, br.candidates, br.gone) == ([], [], 1)
     # any other failure is still an error
     with pytest.raises(Exception, match="HTTP 500"):
         DependencyTrack(

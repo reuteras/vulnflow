@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import date
@@ -68,6 +69,10 @@ log = logging.getLogger(__name__)
 CARRY_STATES = ("NOT_AFFECTED", "FALSE_POSITIVE")
 # comments DT writes itself on every analysis change; the human/vulnflow reason is the rest
 _DT_AUDIT = ("Analysis:", "Justification:", "Vendor Response:", "Details:", "Suppressed", "Unsuppressed")
+# Legacy comments include the source reason when copied across versions or aliases.
+_SBOM_COPY = re.compile(r"^(?:Carried forward from .*?: |Same vulnerability as .*? \(alias\): )")
+_SBOM_GO = re.compile(r"^govulncheck [^:]+: GO-\d{4}-\d+ (?:no vulnerable package of |package )")
+_SBOM_BREW = re.compile(r"^Homebrew .+? backports the fix \(its formula resolves ")
 DAY = 86400
 # how much later the host's last agent run must have uploaded before a project on that
 # host counts as gone: one agent run uploads everything it scans within minutes
@@ -80,11 +85,14 @@ class PruneReport:
     deactivated: list[str] = field(default_factory=list)
     reactivated: list[str] = field(default_factory=list)
     reopened: list[str] = field(default_factory=list)
+    sbom_reopened: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
 
     @property
     def changed(self) -> bool:
-        return bool(self.carried or self.deactivated or self.reactivated or self.reopened)
+        return bool(
+            self.carried or self.deactivated or self.reactivated or self.reopened or self.sbom_reopened
+        )
 
 
 @dataclass
@@ -104,7 +112,9 @@ class _Proj:
         return next((t for t in self.p.tags if t.startswith("host-")), "")
 
 
-def groups(inv: Inventory, dt: DependencyTrack, errors: list[str]) -> list[list[_Proj]]:
+def groups(
+    inv: Inventory, dt: DependencyTrack, errors: list[str], *, other_active: list[_Proj] | None = None
+) -> list[list[_Proj]]:
     """Agent projects per (name, host), newest upload first."""
     by_key: dict[tuple[str, str], list[_Proj]] = {}
     seen: set[str] = set()
@@ -115,9 +125,13 @@ def groups(inv: Inventory, dt: DependencyTrack, errors: list[str]) -> list[list[
             errors.append(f"list DT projects for '{team.dtrack_tag}': {e}")
             continue
         for p in projects:
-            if p.uuid in seen or not any(t.startswith("kind-") for t in p.tags):
+            if p.uuid in seen:
                 continue
             seen.add(p.uuid)
+            if not any(t.startswith("kind-") for t in p.tags):
+                if p.active and other_active is not None:
+                    other_active.append(_Proj(team, p))
+                continue
             host = next((t for t in p.tags if t.startswith("host-")), "")
             by_key.setdefault((p.name, host), []).append(_Proj(team, p))
     out = []
@@ -165,9 +179,60 @@ def _suppressed(
     return out
 
 
+def _legacy_sbom_decision(a: dict[str, Any]) -> bool:
+    if a.get("analysisState") != "NOT_AFFECTED" or not a.get("isSuppressed"):
+        return False
+    why = _reason(a)
+    while copied := _SBOM_COPY.match(why):
+        why = why[copied.end() :]
+    justification = a.get("analysisJustification")
+    if justification == "CODE_NOT_PRESENT" and _SBOM_BREW.match(why):
+        return True
+    return justification in ("CODE_NOT_PRESENT", "CODE_NOT_REACHABLE") and bool(_SBOM_GO.match(why))
+
+
+def _retire_sbom_decisions(
+    dt: DependencyTrack,
+    m: _Proj,
+    found: list[tuple[dict[str, Any], dict[str, Any]]],
+    apply: bool,
+    rep: PruneReport,
+) -> None:
+    for f, a in found:
+        if not _legacy_sbom_decision(a):
+            continue
+        comp, vid = _key(f)
+        line = f"{m.team.key}/{m.label}: {comp} {vid}"
+        if apply:
+            component = str(f["component"]["uuid"])
+            vulnerability = str(f["vulnerability"]["uuid"])
+            body = {
+                "project": m.p.uuid,
+                "component": component,
+                "vulnerability": vulnerability,
+                "analysisState": "NOT_SET",
+                "analysisJustification": "NOT_SET",
+                "isSuppressed": False,
+                "comment": f"Reopened: uploaded SBOM claims require independent verification; {MARKER}",
+            }
+            try:
+                # The project lookup may have taken a while. Recheck the latest reason
+                # before changing a decision that an analyst could have replaced.
+                current = current_analysis(dt.http, m.p.uuid, component, vulnerability)
+                if not _legacy_sbom_decision(current):
+                    a.update(current)
+                    continue
+                dt.http.put("api/v1/analysis", json_body=body)
+            except Exception as e:
+                rep.errors.append(f"reopen {line}: {e}")
+                continue
+        a["isSuppressed"] = False
+        rep.sbom_reopened.append(line)
+
+
 def _is_decision(a: dict[str, Any]) -> bool:
     state = str(a.get("analysisState") or "")
-    if not a.get("isSuppressed"):
+    if not a.get("isSuppressed") or _legacy_sbom_decision(a):
         return False
     if state == "EXPLOITABLE":  # an accepted risk, not "exploitable, fix it"
         return str(a.get("analysisResponse") or "") in ACCEPT_RESPONSES
@@ -185,6 +250,8 @@ def _reopen(
     """Lift the suppression of decisions whose "review by" date has passed (mutates `found`:
     a reopened analysis is no longer a decision to carry)."""
     for f, a in found:
+        if not a.get("isSuppressed") or _legacy_sbom_decision(a):
+            continue
         due = review_date(_reason(a))
         if due is None or due >= today:
             continue
@@ -325,13 +392,14 @@ def prune(
     rep = PruneReport()
     now = time.time() if now is None else now
     today = date.fromtimestamp(now)
-    all_groups = groups(inv, dt, rep.errors)
+    other_active: list[_Proj] = []
+    all_groups = groups(inv, dt, rep.errors, other_active=other_active)
+    for m in other_active:
+        _retire_sbom_decisions(dt, m, _suppressed(dt, m, rep), apply, rep)
     host_scans = _host_scans(all_groups)
     for group in all_groups:
         uploaded = [m for m in group if m.p.last_bom_import]
-        if not uploaded:
-            continue
-        newest = uploaded[0]
+        newest = uploaded[0] if uploaded else None
         for m in uploaded:
             last = m.p.last_bom_import or 0
             age = now - last
@@ -374,9 +442,10 @@ def prune(
         ]
         for m, found in sources:
             if m.p.active:
+                _retire_sbom_decisions(dt, m, found, apply, rep)
                 _reopen(dt, m, found, today, apply, rep)
         if len(group) > 1 and targets:
             _carry(dt, sources, targets, apply, rep)
-    for lines in (rep.carried, rep.deactivated, rep.reactivated, rep.reopened):
+    for lines in (rep.carried, rep.deactivated, rep.reactivated, rep.reopened, rep.sbom_reopened):
         lines.sort()
     return rep

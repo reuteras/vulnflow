@@ -1904,19 +1904,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     da.add_argument("--apply", action="store_true", help="write (DT_MAINTENANCE_API_KEY)")
 
-    bb = sub.add_parser(
-        "brew-backports",
-        help="findings Homebrew already patched (the agent's vulnflow:homebrew:resolves) -> not "
-        "affected; runs in every dt2dojo round; dry run unless --apply",
-    )
-    bb.add_argument("--apply", action="store_true", help="write (DT_MAINTENANCE_API_KEY)")
-    gr = sub.add_parser(
-        "go-reach",
-        help="Go findings govulncheck says the binary can't reach (the agent's "
-        "vulnflow:govulncheck:* properties) -> not affected, and back when reachable again; "
-        "in every dt2dojo round with VULNFLOW_GO_REACH=1; dry run unless --apply",
-    )
-    gr.add_argument("--apply", action="store_true", help="write (DT_MAINTENANCE_API_KEY)")
+    sub.add_parser("brew-backports", help="review Homebrew backport claims from uploaded SBOMs")
+    sub.add_parser("go-reach", help="review Go reachability claims from uploaded SBOMs")
     vx = sub.add_parser(
         "vex",
         help="our triage decisions as CycloneDX VEX (export), or a VEX file's not_affected "
@@ -2533,6 +2522,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  reactivate  {line}")
         for line in prune_res.reopened:
             print(f"  reopen      {line}")
+        for line in prune_res.sbom_reopened:
+            print(f"  reopen SBOM-derived decision  {line}")
         for line in prune_res.deactivated:
             print(f"  deactivate  {line}")
         for line in prune_res.carried:
@@ -2540,7 +2531,8 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"  {len(prune_res.carried)} decision(s) carried forward, {len(prune_res.deactivated)} "
             f"project(s) deactivated, {len(prune_res.reactivated)} reactivated, "
-            f"{len(prune_res.reopened)} past their review date"
+            f"{len(prune_res.reopened)} past their review date, "
+            f"{len(prune_res.sbom_reopened)} SBOM-derived decision(s) to review"
             + ("" if a.apply else "; dry run, add --apply"),
             file=sys.stderr,
         )
@@ -2661,56 +2653,30 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1 if dr.errors else 0
 
-    if a.cmd == "brew-backports":
-        from .brewfix import backports
-
-        maint = _maintenance_dt()
-        if maint is None:
-            print(
-                "  error DT_MAINTENANCE_API_KEY not set; ./vulnflow.sh dt-bootstrap creates team "
-                "vulnflow-maintenance and its key",
-                file=sys.stderr,
-            )
+    if a.cmd in ("brew-backports", "go-reach"):
+        dt = _dtrack(required=True)
+        if dt is None:
             return 2
-        br = backports(inv, maint, apply=a.apply, ledger=data_dir / "ignored.jsonl")
-        for line in br.written:
-            print(f"  {'write' if a.apply else 'would'}  {line}")
-        for e in br.errors:
+        if a.cmd == "brew-backports":
+            from .brewfix import backports
+
+            br = backports(inv, dt)
+            candidates, errors, gone = br.candidates, br.errors, br.gone
+        else:
+            from .goreach import reach
+
+            gr = reach(inv, dt)
+            candidates, errors, gone = gr.candidates, gr.errors, gr.gone
+        for line in candidates:
+            print(f"  review  {line}")
+        for e in errors:
             print(f"  error {e}", file=sys.stderr)
         print(
-            f"  {len(br.written)} finding(s) {'written' if a.apply else 'to write'}, {br.already} "
-            f"already done, {br.kept} triaged by somebody else"
-            + (f", {br.gone} uploaded again meanwhile (rerun)" if br.gone else "")
-            + ("" if a.apply else "; dry run, add --apply"),
+            f"  {len(candidates)} candidate(s) for independent verification"
+            + (f", {gone} component(s) replaced during the scan (rerun)" if gone else ""),
             file=sys.stderr,
         )
-        return 1 if br.errors else 0
-
-    if a.cmd == "go-reach":
-        from .goreach import reach
-
-        maint = _maintenance_dt()
-        if maint is None:
-            print(
-                "  error DT_MAINTENANCE_API_KEY not set; ./vulnflow.sh dt-bootstrap creates team "
-                "vulnflow-maintenance and its key",
-                file=sys.stderr,
-            )
-            return 2
-        gr = reach(inv, maint, apply=a.apply, ledger=data_dir / "ignored.jsonl")
-        for line in [*gr.written, *gr.reopened]:
-            print(f"  {'write' if a.apply else 'would'}  {line}")
-        for e in gr.errors:
-            print(f"  error {e}", file=sys.stderr)
-        print(
-            f"  {len(gr.written)} closed, {len(gr.reopened)} reopened"
-            f"{'' if a.apply else ' (to write)'}, {gr.already} already done, {gr.kept} triaged "
-            "by somebody else"
-            + (f", {gr.gone} uploaded again meanwhile (rerun)" if gr.gone else "")
-            + ("" if a.apply else "; dry run, add --apply"),
-            file=sys.stderr,
-        )
-        return 1 if gr.errors else 0
+        return 1 if errors else 0
 
     if a.cmd == "vex":
         return _vex(a, inv, data_dir)

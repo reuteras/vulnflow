@@ -1,4 +1,4 @@
-"""Findings Homebrew already patched (#190), in every dt2dojo round.
+"""Review candidates from Homebrew backport claims in uploaded SBOMs.
 
 Homebrew ships security fixes as patches with a new bottle revision (`libssh2 1.11.1_7`),
 and its formula names what they fix (`resolves "CVE-2026-66032"` in a `patch do` block).
@@ -9,29 +9,24 @@ lines from the Cellar (`<cellar>/<name>/<version_revision>/.brew/<name>.rb`, the
 was installed with) and sends them as the component property `vulnflow:homebrew:resolves`
 (and the revision as `vulnflow:homebrew:revision`).
 
-This step reads that property for the components with open findings (pkg:generic only:
-that's what the agent's Homebrew components are) and marks a finding NOT_AFFECTED
-(CODE_NOT_PRESENT) when its id or one of its aliases is in the list, through
-`triage.apply_ignores` (same ledger as `ignore`). Nothing is fetched from Homebrew: hosts
-whose agent predates this send no property, and nothing changes for them.
+Read these properties for open findings on generic packages and match by vulnerability
+ID or alias. SBOM properties are uploader-controlled, so matches are advisory and require
+independent verification before triage. Nothing is fetched from Homebrew.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date
-from pathlib import Path
 from typing import Any
 
 from .clients import DependencyTrack, project_label
 from .config import Inventory
 from .duplicates import vulnerability_ids
 from .patches import cve_id
-from .triage import IgnoreItem, apply_ignores
+from .textsafe import plain
 
 RESOLVES = "vulnflow:homebrew:resolves"
 REVISION = "vulnflow:homebrew:revision"
-JUSTIFICATION = "CODE_NOT_PRESENT"  # as for a Debian backport (docs/operations.md)
 
 
 @dataclass
@@ -53,18 +48,9 @@ def prop(props: list[dict[str, Any]], name: str) -> str:
     return ""
 
 
-def backports(
-    inv: Inventory,
-    dt: DependencyTrack,
-    *,
-    apply: bool = False,
-    ledger: Path | None = None,
-    today: date | None = None,
-) -> BrewReport:
+def backports(inv: Inventory, dt: DependencyTrack) -> BrewReport:
     rep = BrewReport()
-    today = today or date.today()
-    props: dict[str, tuple[set[str], str]] = {}  # component uuid -> (resolves, revision)
-    items: list[IgnoreItem] = []
+    props: dict[str, tuple[set[str], str]] = {}
     seen: set[str] = set()
     for team_key, t in sorted(inv.teams.items()):
         try:
@@ -105,33 +91,10 @@ def backports(
                 if not hit:
                     continue
                 installed = f"{c.get('version')}" + (f"_{rev}" if rev else "")
-                items.append(
-                    IgnoreItem(
-                        team=team_key,
-                        project=p.name,
-                        project_uuid=p.uuid,
-                        component=str(c.get("name") or ""),
-                        version=str(c.get("version") or ""),
-                        component_uuid=uuid,
-                        vuln_id=str(v.get("vulnId") or ""),
-                        vuln_uuid=str(v.get("uuid") or ""),
-                        comment=(
-                            f"Homebrew {c.get('name')} {installed} backports the fix (its formula "
-                            f"resolves {', '.join(hit)}); automatic, dt2dojo; reviewed {today} via "
-                            "vulnflow"
-                        ),
-                        project_version=p.version,
-                    )
+                rep.candidates.append(
+                    f"{team_key}/{project_label(plain(p.name), plain(p.version))}: "
+                    f"{plain(c.get('name'))} {plain(installed)} "
+                    f"{plain(v.get('vulnId'))} (SBOM claims backport for {plain(', '.join(hit))})"
                 )
-    if not items:
-        return rep
-    if not apply:
-        rep.written = sorted(f"{it.label}: {it.component} {it.vuln_id} <- NOT_AFFECTED" for it in items)
-        return rep
-    written, skipped, kept, errors = apply_ignores(
-        dt.http, items, "NOT_AFFECTED", JUSTIFICATION, ledger=ledger
-    )
-    rep.written = sorted(f"{it.label}: {it.component} {it.vuln_id} <- NOT_AFFECTED" for it in written)
-    rep.already, rep.kept = len(skipped), len(kept)
-    rep.errors += errors
+    rep.candidates.sort()
     return rep

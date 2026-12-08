@@ -32,6 +32,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socket import socket
 from typing import Any
 
 from .clients import OpenCVE
@@ -43,6 +44,7 @@ from .textsafe import plain
 
 log = logging.getLogger(__name__)
 MAX_BODY = 5 * 1024 * 1024
+MAX_CONNECTIONS = 32
 
 
 @dataclass
@@ -568,7 +570,30 @@ def make_handler(pipeline: Pipeline, token: str) -> type[BaseHTTPRequestHandler]
     return Handler
 
 
+class ReceiverServer(ThreadingHTTPServer):
+    def __init__(self, address: tuple[str, int], handler: type[BaseHTTPRequestHandler]):
+        self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        super().__init__(address, handler)
+
+    def process_request(self, request: socket, client_address: tuple[str, int]) -> None:
+        # Admission precedes thread creation and HTTP parsing, including authentication.
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request: socket, client_address: tuple[str, int]) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+
 def serve(pipeline: Pipeline, token: str, host: str, port: int) -> None:
-    httpd = ThreadingHTTPServer((host, port), make_handler(pipeline, token))
+    httpd = ReceiverServer((host, port), make_handler(pipeline, token))
     log.info("listening on http://%s:%d/opencve", host, port)
     httpd.serve_forever()

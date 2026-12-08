@@ -512,8 +512,8 @@ echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
 - **Homebrew patches security fixes in** with a new revision (`libssh2 1.11.1_7`), and NVD
   only knows `1.11.1`. The agent reports the version without `_N`, plus the revision and the
   advisories the installed formula's patches `resolves` (read from the Cellar's copy of the
-  formula, no network) as properties; every `dt2dojo` round (`brew-backports`) marks those
-  findings Not Affected. Hosts need the agent from 2026-12 or later for this.
+  formula, no network) as properties. Run `brew-backports` to list the claims for
+  independent verification before triage. Hosts need the agent from 2026-12 or later.
 - **Go modules carry no CPE** in Dependency-Track: the agent and vulnflow's own uploads drop
   the one syft gives them, because NVD matched it by name against other products and version
   schemes (`google:protobuf` is protobuf's C++/Java/Python code; Prometheus 3.x is Go module

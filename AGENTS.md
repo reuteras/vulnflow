@@ -55,8 +55,8 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
     per-product upstream release lookup or fetch anything to find a link; rewrite
     `data/fixes.json` **in place**, never rename; never give `web` the tracker, `data/` or a
     DT key for this.
-  - Go reachability (`vulnflow/goreach.py`): never govulncheck's online mode; never close on
-    `symbol` or on a module with an unscanned binary.
+  - Go reachability (`vulnflow/goreach.py`): never govulncheck's online mode. Report uploaded
+    claims for independent review and keep the reporting path read-only.
   - VEX (`vulnflow/vex.py`): never DT's own VEX upload, never import `affected`, never fetch
     VEX per image or package.
   - Needs action (`fixes.ACTION_TIER`) and unmapped Go advisories (`vulnflow/gomap.py`: KEV is

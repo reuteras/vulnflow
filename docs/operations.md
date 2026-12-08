@@ -434,12 +434,10 @@ not run), record it as Not Affected with the justification `CODE_NOT_REACHABLE`;
 [Investigated by hand](#3-investigated-by-hand). It carries over to the next release as long
 as the component and the CVE stay the same.
 
-For Go binaries this can be automatic: on a host with `govulncheck` set in `machines.toml`,
-the agent checks each Go binary, and with `VULNFLOW_GO_REACH=1` every `dt2dojo` round closes
-the findings whose vulnerable package isn't in the binary (`CODE_NOT_PRESENT`) or whose
-vulnerable functions it can't reach (`CODE_NOT_REACHABLE`), and opens them again if a later
-scan finds them reachable. `python3 -m vulnflow go-reach` shows what it would do; see
-[Go reachability](reachability.md).
+For Go binaries, set `govulncheck` in `machines.toml` to collect reachability claims.
+`python3 -m vulnflow go-reach` lists candidates for independent verification against
+the deployed binary. Set `VULNFLOW_GO_REACH=1` to include them in each `dt2dojo` round.
+See [Go reachability](reachability.md).
 
 ### Accepting a risk for now
 

@@ -30,7 +30,11 @@
   tailscaled, which listens only on the node's Tailscale addresses, so only tailnet members
   that your ACLs allow can reach the UIs. Nothing is published with `tailscale funnel`.
 - Webhook auth is a shared-secret header compared in constant time. The token must be ≥ 16
-  chars, the body ≤ 5 MB, and processing runs on a bounded queue.
+  chars, and the body ≤ 5 MB. The receiver caps simultaneous connection handlers and runs
+  alert processing on a bounded queue.
+- SBOM uploaders control the component properties they submit. Homebrew backport and Go
+  reachability claims are review candidates. Verify them independently before suppressing
+  findings. [Recovery of prior automated suppressions](reachability.md#how-it-works).
 - The glue containers run read-only, with no capabilities, `no-new-privileges`, and a non-root
   UID.
 - The start page (`https://<host>`, #140) logs people in through tsidp too (client
