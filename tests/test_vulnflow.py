@@ -6893,6 +6893,7 @@ def test_agent_pushes_host_containers_and_code(tmp_path, monkeypatch, capsys):
             "podman ps": (0, "c4\td\tdocker.io/library/redis:7.4\nc5\te\tnginx:1.27\n", ""),
             "podman inspect": (1, "", ""),
             "syft docker:nginx:1.27": (0, good, ""),
+            "syft podman:nginx:1.27": (0, syft_doc(("zlib", "1.2.13")), ""),
             "syft docker:broken:1": (1, "", "cannot pull"),
             "syft podman:docker.io/library/redis:7.4": (0, syft_doc(("redis", "7.4.2")), ""),
             "syft dir:/srv/myapp": (0, syft_doc(("django", "5.1")), ""),
@@ -6922,14 +6923,18 @@ def test_agent_pushes_host_containers_and_code(tmp_path, monkeypatch, capsys):
             [t["name"] for t in body["projectTags"]],
             names,
         )
-    # ... but the host, the good image (scanned once) and the code were each uploaded to their owner
+    # ... but the host, good images and code were each uploaded to their owner
     assert got == {
         "host:web1": (
             "debian-13",
             ["team-sysadm", "kind-host", "group-servers"],
             ["libc6", "linux_kernel"],  # the running kernel isn't a package in this SBOM
         ),
-        "container:nginx": ("1.27+web1", ["team-dev", "kind-container", "host-web1"], ["openssl"]),
+        "container:nginx": (
+            "1.27+web1",
+            ["team-dev", "kind-container", "host-web1"],
+            ["openssl", "zlib"],
+        ),
         "container:docker.io/library/redis": (
             "7.4+web1",
             ["team-dev", "kind-container", "host-web1"],
@@ -6937,8 +6942,8 @@ def test_agent_pushes_host_containers_and_code(tmp_path, monkeypatch, capsys):
         ),
         "code:myapp": ("v1.4.0", ["team-dev", "kind-app", "host-web1"], ["django"]),
     }
-    # nginx runs under both runtimes: scanned once, from docker
-    assert sum(c[2].endswith("nginx:1.27") for c in tools.calls if c[0].endswith("syft")) == 1
+    # With no image IDs, scan once per runtime and include all components in one project.
+    assert sum(c[2].endswith("nginx:1.27") for c in tools.calls if c[0].endswith("syft")) == 2
     calls = zip(tools.calls, tools.envs, strict=True)
     syft_env = [e for c, e in calls if c[0].endswith("syft")]
     assert syft_env and all(e and e["SYFT_FILE_METADATA_SELECTION"] == "none" for e in syft_env)

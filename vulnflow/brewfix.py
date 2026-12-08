@@ -31,9 +31,7 @@ REVISION = "vulnflow:homebrew:revision"
 
 @dataclass
 class BrewReport:
-    written: list[str] = field(default_factory=list)
-    already: int = 0
-    kept: int = 0  # somebody else triaged them
+    candidates: list[str] = field(default_factory=list)
     gone: int = 0  # components replaced by an upload during the round: next round
     errors: list[str] = field(default_factory=list)
 

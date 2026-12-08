@@ -575,18 +575,22 @@ class ReceiverServer(ThreadingHTTPServer):
         self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
         super().__init__(address, handler)
 
-    def process_request(self, request: socket, client_address: tuple[str, int]) -> None:
+    def process_request(
+        self, request: socket | tuple[bytes, socket], client_address: tuple[str, int]
+    ) -> None:
         # Admission precedes thread creation and HTTP parsing, including authentication.
         if not self.slots.acquire(blocking=False):
             self.shutdown_request(request)
             return
         try:
             super().process_request(request, client_address)
-        except BaseException:
+        except Exception:
             self.slots.release()
             raise
 
-    def process_request_thread(self, request: socket, client_address: tuple[str, int]) -> None:
+    def process_request_thread(
+        self, request: socket | tuple[bytes, socket], client_address: tuple[str, int]
+    ) -> None:
         try:
             super().process_request_thread(request, client_address)
         finally:
