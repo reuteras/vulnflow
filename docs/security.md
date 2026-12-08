@@ -71,6 +71,9 @@
   `opencve-bootstrap` instead.
 - The OpenCVE service user `vulnflow` has no usable password (API token only). Re-running
   `opencve-bootstrap` after losing `OPENCVE_TOKEN` revokes the old `vulnflow` token.
+- Independent security audits of this repository are recorded in [docs/audits/](audits/):
+  the latest is [2026-12-06](audits/2026-12-06-security-audit.md) — findings, what was
+  checked, what wasn't, and what the next audit should start from.
 
 ## Licences to be aware of
 

@@ -1075,7 +1075,11 @@ def test_http_receiver_auth_and_pipeline(inv, tmp_path):
         assert len(lines) == 3 and json.loads(lines[0])["cve"] == "CVE-2024-3400"
         assert sent and "CVE-2024-3400" in sent[0]
         with urllib.request.urlopen(f"{url}/healthz") as r:
-            assert json.loads(r.read())["status"] == "ok"
+            body = json.loads(r.read())
+        assert body == {"status": "ok"}  # without the token: no queue depth
+        healthz = urllib.request.Request(f"{url}/healthz", headers={"X-Vulnflow-Token": token})
+        with urllib.request.urlopen(healthz) as r:
+            assert json.loads(r.read())["queued"] == 0
     finally:
         httpd.shutdown()
 
@@ -2042,6 +2046,20 @@ def test_patched_findings_osv_fallback_is_opt_in(inv):
     method, url, _, body = osv_t.calls[0]
     assert (method, url) == ("POST", "https://osv.test/v1/query")
     assert json.loads(body) == {"package": {"purl": "pkg:pypi/requests@2.0.0"}}  # qualifiers dropped
+
+
+def test_bulk_downloads_have_room_above_the_default_response_cap(tmp_path):
+    """Debian's tracker export is ~100 MB and NVD's yearly feeds ~26 MB gzipped (2026-12):
+    both set their own max_bytes, since the default cap is below the tracker's size."""
+    from vulnflow.debian import MAX_TRACKER_BYTES, DebianTracker
+    from vulnflow.disputed import MAX_FEED_BYTES, NvdFeeds
+    from vulnflow.net import MAX_RESPONSE_BYTES
+
+    mb = 1024 * 1024
+    assert MAX_RESPONSE_BYTES < 100 * mb
+    assert MAX_TRACKER_BYTES >= 200 * mb and MAX_FEED_BYTES >= 100 * mb
+    assert DebianTracker(tmp_path).http.max_bytes == MAX_TRACKER_BYTES
+    assert NvdFeeds(tmp_path).http.max_bytes == MAX_FEED_BYTES
 
 
 def test_debian_tracker_matches_on_cve_source_package_and_release(inv, tmp_path):

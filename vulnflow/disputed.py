@@ -64,6 +64,8 @@ log = logging.getLogger(__name__)
 MARKER = re.compile(r"\s*\*\*\s*(DISPUTED|REJECT(?:ED)?)\s*\*\*\s*(.*)", re.IGNORECASE | re.DOTALL)
 SNIPPET = 160
 FEED_URL = "https://nvd.nist.gov/feeds/json/cve/2.0"
+# a year's .json.gz is ~26 MB (2024, 2025); the cap leaves room for growth
+MAX_FEED_BYTES = 256 * 1024 * 1024
 # NVD cveTags worth a review; `exclusively-hosted-service` cannot be in an SBOM
 NVD_TAGS = {"disputed": "DISPUTED", "unsupported-when-assigned": "UNSUPPORTED"}
 _CVE = re.compile(r"CVE-(\d{4})-\d+$")
@@ -224,7 +226,7 @@ class NvdFeeds:
         self.dir = cache_dir / "nvd"
         self.offline = offline
         self.ttl = ttl_seconds
-        self.http = Http(url, transport=transport, timeout=600)
+        self.http = Http(url, transport=transport, timeout=600, max_bytes=MAX_FEED_BYTES)
         self.notify = notify or (lambda msg: None)
         self._years: dict[int, _YearIndex | None] = {}
         self.errors: list[str] = []

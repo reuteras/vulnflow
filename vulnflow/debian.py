@@ -61,6 +61,8 @@ log = logging.getLogger(__name__)
 TRACKER_URL = "https://security-tracker.debian.org/tracker/data/json"
 # a whole export lists tens of thousands of source packages (DebianTracker._check_whole)
 MIN_PACKAGES = 1000
+# the whole export is ~100 MB (2026-12), above net.MAX_RESPONSE_BYTES; room to grow
+MAX_TRACKER_BYTES = 512 * 1024 * 1024
 CODENAMES = {"10": "buster", "11": "bullseye", "12": "bookworm", "13": "trixie", "14": "forky"}
 IGNORABLE = ("unimportant", "end-of-life")
 _URGENCY_ORDER = ("high", "medium", "low", "not yet assigned", "unimportant", "end-of-life")
@@ -126,7 +128,7 @@ class DebianTracker:
         self.path = cache_dir / "debian-tracker.json"
         self.ttl = ttl_seconds
         self.min_packages = MIN_PACKAGES if min_packages is None else min_packages
-        self.http = Http(url, transport=transport, timeout=180)
+        self.http = Http(url, transport=transport, timeout=180, max_bytes=MAX_TRACKER_BYTES)
         self._index: dict[str, dict[str, dict[str, Any]]] | None = None
 
     @property
