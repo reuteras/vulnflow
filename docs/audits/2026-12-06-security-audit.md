@@ -34,9 +34,15 @@ not taken on trust.
    `MAX_RESPONSE_BYTES`). Any `Http` client that does not set `max_bytes=` (the KEV,
    EPSS and CIRCL enrichers among them) would read up to 512 MB into memory from
    whatever the far end sends. A hostile or hijacked enrichment endpoint could balloon
-   the read-only receiver container's memory. Fixed: default lowered to 64 MB, still
-   far above the biggest legitimate download (news feeds cap themselves at 10 MB; the
-   largest catalog is VulnCheck's KEV index).
+   the read-only receiver container's memory. Fixed: default lowered to 64 MB. The
+   audit's first version of this fix assumed VulnCheck's KEV index was the largest
+   download; it is not. Debian's tracker export (`vulnflow/debian.py`) is ~98 MB
+   (2026-12), so that fix would have failed every tracker download: a new install
+   could not run the Debian step, and an existing one would have kept using an
+   ever-older cached copy, with only a warning in the log. The bulk downloads now set
+   their own `max_bytes=`: the Debian tracker 512 MB, NVD's yearly feeds
+   (`vulnflow/disputed.py`, ~26 MB gzipped) 256 MB, news feeds 10 MB. A test keeps
+   the first two above their known sizes.
 
 ### Informational, not fixed (documented trade-offs)
 

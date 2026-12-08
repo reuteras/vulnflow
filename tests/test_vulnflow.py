@@ -2048,6 +2048,19 @@ def test_patched_findings_osv_fallback_is_opt_in(inv):
     assert json.loads(body) == {"package": {"purl": "pkg:pypi/requests@2.0.0"}}  # qualifiers dropped
 
 
+def test_bulk_downloads_have_room_above_the_default_response_cap(tmp_path):
+    """Debian's tracker export is ~100 MB and NVD's yearly feeds ~26 MB gzipped (2026-12):
+    both set their own max_bytes, since the default cap is below the tracker's size."""
+    from vulnflow.debian import DebianTracker
+    from vulnflow.disputed import NvdFeeds
+    from vulnflow.net import MAX_RESPONSE_BYTES
+
+    mb = 1024 * 1024
+    assert MAX_RESPONSE_BYTES < 100 * mb
+    assert DebianTracker(tmp_path).http.max_bytes >= 200 * mb
+    assert NvdFeeds(tmp_path).http.max_bytes >= 100 * mb
+
+
 def test_debian_tracker_matches_on_cve_source_package_and_release(inv, tmp_path):
     from vulnflow.debian import DebianTracker, debian_findings, parse_deb_purl
 
