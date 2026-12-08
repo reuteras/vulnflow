@@ -90,8 +90,8 @@ def agent_config(m: Machine, machines: Machines, inv: Inventory, dt_url: str) ->
         "code": code,
         "language_paths": m.language_paths,
         "cpe_map": machines.cpe_map,
-        # older agents ignore it; only the host project's scans use it
-        **({"govulncheck": m.govulncheck} if m.govulncheck and host_project else {}),
+        # older agents ignore it; the host project's scans and the containers scan use it
+        **({"govulncheck": m.govulncheck} if m.govulncheck and (host_project or containers) else {}),
     }
 
 
@@ -113,6 +113,8 @@ def agent_root_config(
         "code": [],
         "language_paths": [],
         "cpe_map": machines.cpe_map,
+        # Go binaries in the images, copied out and checked as `nobody` (#225)
+        **({"govulncheck": m.govulncheck} if m.govulncheck else {}),
     }
 
 

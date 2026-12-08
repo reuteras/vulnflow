@@ -72,7 +72,9 @@ once a day into ~/.cache/vulnflow-agent; never govulncheck's online mode, which 
 about each module). The levels go on the module's component as properties
 (`vulnflow:govulncheck:<GO-id>` = "<module|package|symbol> <where> <aliases>"), and only for a
 module whose every binary was scanned; vulnflow's `go-reach` closes what isn't reachable.
-docs/reachability.md has the design.
+Container images too (#225, container_go_check): their Go binaries are copied out of the
+running container and checked as `nobody` (never root); one the container changed at
+runtime is skipped, and rootless podman isn't checked. docs/reachability.md has the design.
 
 Upstream behaviour relied on: `syft scan ... -o cyclonedx-json -q` writes the SBOM to stdout,
 SYFT_FILE_METADATA_SELECTION=none stops the `file` components (syft 1.57.2), and the
@@ -501,10 +503,16 @@ GOVULNDB_FILE = re.compile(r"^(index/[a-z]+\.json|ID/GO-\d{4}-\d{4,}\.json)$")
 GOVULN_PREFIX = "vulnflow:govulncheck:"
 GOVULN_LEVELS = ("module", "package", "symbol")  # vulnerable module, package linked, reachable
 GO_BINARIES_MAX = 300
+GO_BINARY_MAX_BYTES = 512 * 1024 * 1024  # one binary copied out of a container
+ROOT_CACHE = "/var/cache/vulnflow-agent"  # root's: readable by whoever runs govulncheck
 GOVULN_VALUE_MAX = 1000  # DT 5.2.2's ComponentProperty.propertyValue is 1024 characters
 
 
 def cache_dir() -> Path:
+    """The user's cache; root's is ROOT_CACHE, since govulncheck reads the database there
+    as another user (container_go_check) and root's home is private."""
+    if os.geteuid() == 0:
+        return Path(ROOT_CACHE)
     return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "vulnflow-agent"
 
 
@@ -631,11 +639,19 @@ def _go_paths(c: Doc) -> list[str]:
     ]
 
 
-def go_reachability(docs: list[Doc], exe: str, db: Path) -> tuple[dict[tuple[str, str], Doc], list[str]]:
+def go_reachability(
+    docs: list[Doc],
+    exe: str,
+    db: Path,
+    local: Callable[[str], str] | None = None,
+    run_kw: dict[str, Any] | None = None,
+) -> tuple[dict[tuple[str, str], Doc], list[str]]:
     """Run govulncheck on every Go binary in the (unmerged) scan results: ({(module,
     version): {"scanned": text, GO-id: [level, where, aliases]}}, notes). A module is left
     out when any binary that carries it could not be scanned: only a complete answer may
-    close a finding."""
+    close a finding. local: the file to check for a binary's path in the SBOM (a copy out
+    of a container; ScanError when there is none), default the path itself; run_kw: run()
+    keywords for govulncheck (the user it runs as)."""
     binaries: dict[str, set[tuple[str, str]]] = {}
     for d in docs:
         for c in d.get("components") or []:
@@ -649,11 +665,13 @@ def go_reachability(docs: list[Doc], exe: str, db: Path) -> tuple[dict[tuple[str
     merged: dict[tuple[str, str], Doc] = {}
     config: Doc = {}
     for n, (path, mods) in enumerate(sorted(binaries.items())):
-        if n >= GO_BINARIES_MAX or not os.path.isfile(path):
+        if n >= GO_BINARIES_MAX or (local is None and not os.path.isfile(path)):
             failed |= mods
             continue
         try:
-            code, out, err = run([exe, "-mode=binary", "-json", "-db", db.as_uri(), path], timeout=600)
+            target = local(path) if local is not None else path
+            argv = [exe, "-mode=binary", "-json", "-db", db.as_uri(), target]
+            code, out, err = run(argv, timeout=600, **dict(run_kw or {}))
             if code != 0:
                 raise ScanError(f"exit {code}: {err.strip()[-200:]}")
             config, levels = govulncheck_levels(json_stream(out))
@@ -939,7 +957,7 @@ def add_carriers(
     comps = sbom["components"]
     brew_sources = ("homebrew", "homebrew-cask")
     formulae = {str(c.get("name")): c for c in comps if _prop(c, "vulnflow:source") in brew_sources}
-    status = next((c for c in comps if c.get("name") == CLIENT_STATUS), {})
+    status: Doc = next((c for c in comps if c.get("name") == CLIENT_STATUS), {})
     brew_day = _prop(status, BREW_INDEX) or "?"
     deb_paths = {p for ps in paths_of.values() for p in ps if not CELLAR_RE.search(p)}
     owner = owners(deb_paths) if deb_paths else {}
@@ -1317,12 +1335,13 @@ def as_user(pw: pwd.struct_passwd) -> dict[str, Any]:
     return {"user": pw.pw_uid, "group": pw.pw_gid, "extra_groups": [], "env": env, "cwd": "/"}
 
 
-def running_images() -> tuple[list[tuple[str, str, str]], list[str]]:
-    """(source, image, image ID) for every running container of docker, root's podman and
-    each user's rootless podman, each image once (first source wins), runner job containers
-    left out; plus the errors of a source that could not be listed. source is "docker",
-    "podman" or "podman@<user>". The image ID is the one the container runs, "" when it
-    could not be read (then the name is scanned)."""
+def running_images() -> tuple[list[tuple[str, str, str, str]], list[str]]:
+    """(source, image, image ID, container) for every running container of docker, root's
+    podman and each user's rootless podman, each image once (first source wins), runner job
+    containers left out; plus the errors of a source that could not be listed. source is
+    "docker", "podman" or "podman@<user>". The image ID is the one the container runs, ""
+    when it could not be read (then the name is scanned); container is one that runs it
+    (container_go_check copies its Go binaries out of it)."""
     sources: list[tuple[str, str, dict[str, Any]]] = []
     docker, podman = which("docker"), which("podman")
     if docker and not (podman and is_podman_shim(docker)):
@@ -1332,7 +1351,7 @@ def running_images() -> tuple[list[tuple[str, str, str]], list[str]]:
         sources += [(f"podman@{pw.pw_name}", podman, as_user(pw)) for pw in rootless_podman_users()]
     if not sources:
         raise ScanError("neither docker nor podman is installed")
-    images: dict[str, tuple[str, str]] = {}
+    images: dict[str, tuple[str, str, str]] = {}
     errors: list[str] = []
     for source, exe, kw in sources:
         fmt = "{{.ID}}\t{{.Names}}\t{{.Image}}"
@@ -1348,8 +1367,8 @@ def running_images() -> tuple[list[tuple[str, str, str]], list[str]]:
                 found.append((cid, ref))
         ids = container_image_ids(exe, [cid for cid, _ in found], kw)
         for cid, ref in found:
-            images.setdefault(ref, (source, ids.get(cid, "")))
-    return sorted((src, ref, iid) for ref, (src, iid) in images.items()), errors
+            images.setdefault(ref, (source, ids.get(cid, ""), cid))
+    return sorted((src, ref, iid, cid) for ref, (src, iid, cid) in images.items()), errors
 
 
 def container_image_ids(exe: str, containers: list[str], kw: dict[str, Any]) -> dict[str, str]:
@@ -1522,7 +1541,7 @@ def collect_containers(cfg: Doc) -> tuple[list[Result], list[str]]:
     results: list[Result] = []
     images, problems = running_images()
     errors = [f"containers on {cfg.get('host')}: {p}" for p in problems]
-    for source, ref, image_id in images:
+    for source, ref, image_id, cid in images:
         name, version = split_image(ref)
         try:
             docs = version_from_tag(no_kernel_packages(scan_image(source, ref, image_id)), name, version)
@@ -1533,12 +1552,119 @@ def collect_containers(cfg: Doc) -> tuple[list[Result], list[str]]:
         labels = image_status(docs)
         if labels is not None:
             sbom["components"].append(labels)
-        results.append(
-            Result(
-                f"container:{name}", project_version(version, cfg), sbom, spec["tags"], ["containers"]
-            )
+        r = Result(
+            f"container:{name}", project_version(version, cfg), sbom, spec["tags"], ["containers"]
         )
+        if cfg.get("govulncheck"):  # a failure is a note, never a failed upload
+            r.notes = container_go_check(cfg, source, cid, docs, sbom)
+        results.append(r)
     return results, errors
+
+
+def govulncheck_runner(exe: str) -> tuple[str, dict[str, Any]]:
+    """(govulncheck, run() keywords). As a user: itself. As root never root: `nobody` when
+    root may trust the binary, else the user who could replace it (that user's tool, like
+    user_tool); a root-owned one that others can write is refused."""
+    if not os.path.isfile(exe) or not os.access(exe, os.X_OK):
+        raise ScanError(f"govulncheck {exe} not found")
+    if os.geteuid() != 0:
+        return exe, {}
+    try:
+        uid = _untrusted_by(exe)
+    except OSError as e:
+        raise ScanError(f"cannot check {exe}: {e}") from e
+    if uid == 0:
+        raise ScanError(f"{exe} or a directory above it is writable by others; not running it")
+    try:
+        pw = pwd.getpwnam("nobody") if uid is None else pwd.getpwuid(uid)
+    except KeyError as e:
+        raise ScanError(f"no user to run govulncheck as: {e}") from e
+    return exe, as_user(pw)
+
+
+def container_changes(exe: str, cid: str) -> set[str]:
+    """Paths added or changed in the container's writable layer (`docker diff`, podman's
+    too): a binary there is not the one syft found in the image."""
+    code, out, err = run([exe, "diff", cid], timeout=120)
+    if code != 0:
+        raise ScanError(f"diff of container {cid} failed ({code}): {err.strip()[:200]}")
+    return {line[2:].strip() for line in out.splitlines() if line[:2] in ("A ", "C ")}
+
+
+def copy_out(exe: str, cid: str, path: str, dest: Path) -> None:
+    """One file of a running container, by its path in the image, to dest: `docker cp -L`
+    (podman cp alike) writes a tar to stdout (into a file of ours); only its one regular
+    file is read, by its data, never extracted by name. Symlinks are followed in the
+    container (-L)."""
+    tar = dest.with_suffix(".tar")
+    try:
+        with tar.open("wb") as fh:
+            code, _, err = run([exe, "cp", "-L", f"{cid}:{path}", "-"], timeout=600, stdout_file=fh)
+        if code != 0:
+            raise ScanError(f"cp {path} failed ({code}): {err.strip()[:200]}")
+        import tarfile
+
+        try:
+            with tarfile.open(str(tar), "r:") as tf:
+                members = [m for m in tf.getmembers() if m.isfile()]
+                if len(members) != 1 or members[0].size > GO_BINARY_MAX_BYTES:
+                    raise ScanError(f"cp {path}: not one regular file of at most 512 MB")
+                src = tf.extractfile(members[0])
+                if src is None:
+                    raise ScanError(f"cp {path}: no data")
+                with src, dest.open("wb") as out:
+                    shutil.copyfileobj(src, out)
+        except tarfile.TarError as e:
+            raise ScanError(f"cp {path}: {e}") from e
+        os.chmod(dest, 0o644)  # read by govulncheck's user; the directory is 711
+    finally:
+        tar.unlink(missing_ok=True)
+
+
+def container_go_check(cfg: Doc, source: str, cid: str, docs: list[Doc], sbom: Doc) -> list[str]:
+    """Go reachability for a container image (#225): each Go binary syft found in the image
+    is copied out of the running container that runs it and checked like the host's
+    (go_reachability, add_go_reachability), never run. A binary the container changed at
+    runtime (container_changes) is not the image's and counts as unscanned. As root,
+    govulncheck runs as `nobody` (govulncheck_runner) on copies in a directory only root
+    can list. Rootless podman containers are not checked: root would have to parse what a
+    user made (see scan_image)."""
+    runtime, _, user = source.partition("@")
+    if user:
+        return ["govulncheck: rootless podman containers are not checked"]
+    if not cid:
+        return ["govulncheck: no running container to copy the binaries from"]
+    try:
+        exe, kw = govulncheck_runner(str(cfg["govulncheck"]))
+        rt = which(runtime)
+        if not rt:
+            raise ScanError(f"{runtime} not found")
+        changed = container_changes(rt, cid)
+        old = os.umask(0o022)  # the database must be readable by govulncheck's user
+        try:
+            db = govulndb(cache_dir(), time.time())
+        finally:
+            os.umask(old)
+    except ScanError as e:
+        return [str(e)]
+    d = Path(tempfile.mkdtemp(prefix="vulnflow-go-", dir=ARCHIVE_DIR))
+    try:
+        os.chmod(d, 0o711)  # noqa: S103 - traversable, not listable: the copies' names only
+        copies: dict[str, str] = {}
+
+        def local(path: str) -> str:
+            if path in changed:
+                raise ScanError("changed in the running container, not the image's binary")
+            dest = d / f"bin{len(copies)}"
+            copy_out(rt, cid, path, dest)
+            copies[path] = str(dest)
+            return str(dest)
+
+        verdicts, notes = go_reachability(docs, exe, db, local=local, run_kw=kw)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+    n = add_go_reachability(sbom, verdicts)
+    return [f"govulncheck: {n} Go module(s) checked in {len(copies)} binary(ies)", *notes]
 
 
 def project_version(tag: str, cfg: Doc) -> str:

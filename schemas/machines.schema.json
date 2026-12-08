@@ -91,7 +91,7 @@
           "govulncheck": {
             "type": "string",
             "pattern": "^/",
-            "description": "Absolute path of govulncheck on the host: the agent checks which Go vulnerabilities its binaries can reach (docs/reachability.md). Off when unset."
+            "description": "Absolute path of govulncheck on the host: the agent checks which Go vulnerabilities its binaries, and those in its containers' images, can reach (docs/reachability.md). Off when unset."
           },
           "hosts": {
             "type": "array",
@@ -189,7 +189,7 @@
           "govulncheck": {
             "type": "string",
             "pattern": "^/",
-            "description": "Absolute path of govulncheck on the host: the agent checks which Go vulnerabilities its binaries can reach (docs/reachability.md). Off when unset."
+            "description": "Absolute path of govulncheck on the host: the agent checks which Go vulnerabilities its binaries, and those in its containers' images, can reach (docs/reachability.md). Off when unset."
           },
           "exposure": {
             "type": "string",

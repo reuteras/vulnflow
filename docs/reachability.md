@@ -41,8 +41,9 @@ with `golang.org/x/text` v0.3.0 that calls `language.Parse`:
    have to be read on the host (option 1), so this saves work only at a scale with many
    identical binaries. Later, if needed.
 3. **Containers only, central.** Pull each image by digest into a sandbox and run
-   govulncheck there. That needs image pulls and extraction on the vulnflow server; it is
-   the natural next step for `container:` projects, which option 1 doesn't cover.
+   govulncheck there. That needs image pulls and extraction on the vulnflow server, and
+   registry credentials for every image the hosts run. Not taken: containers are covered
+   by option 1 on the host instead (#225, below).
 
 Option 1 is the only one that works for binaries on hosts, needs no new service, and keeps
 the binaries on the host. Only the levels and advisory ids leave the host, in the SBOM the
@@ -50,8 +51,8 @@ agent sends anyway, which already names the binaries' paths.
 
 ## How it works
 
-Agent (`scripts/vulnflow-agent.py`, `go_check`), host project only, never in the root
-instance:
+Agent (`scripts/vulnflow-agent.py`), for the host project (`go_check`) and for each
+container image (`container_go_check`, #225):
 
 1. Download `vulndb.zip` at most once a day into `~/.cache/vulnflow-agent/` (the unit's
    `ProtectSystem=full` makes `/etc` read-only). Only `index/*.json` and `ID/GO-*.json`
@@ -65,6 +66,24 @@ instance:
 4. Properties on the merged component: `vulnflow:govulncheck:scanned` (scanner version and
    database date) and per advisory `vulnflow:govulncheck:<GO-id>` =
    `"<level> <function|package|module> <aliases>"`.
+
+Containers (`container_go_check`): syft scanned the image the container runs (its image ID),
+so each Go binary it found there is copied out of that running container and checked as
+above. Nothing runs inside the container.
+
+- `docker cp -L <container>:<path> -` (podman's alike) writes a tar to a file of the
+  agent's. The agent reads the data of its one regular file into a private directory
+  (mode 711, files 644); names in the tar are never used as paths. A binary over 512 MB,
+  or a tar that isn't exactly one file, counts as not scanned.
+- A path the container added or changed at runtime (`docker diff`) is not the binary syft
+  saw in the image: not scanned, so its modules get no properties.
+- In the root instance (`containers_as = "root"`) govulncheck never runs as root: as
+  `nobody` when root can trust the binary (root owns it and every directory above it), else
+  as the user who owns it (who could replace it anyway). A root-owned binary others can
+  write is refused. Root's database is in `/var/cache/vulnflow-agent` (readable by that user;
+  root's home is not).
+- Rootless podman containers are not checked: root would have to parse what a user made
+  (as `scan_image` avoids for the image itself).
 
 Glue (`vulnflow/goreach.py`, `go-reach`, every `dt2dojo` round after `brew-backports`,
 maintenance key, only with `VULNFLOW_GO_REACH=1`):
@@ -84,7 +103,9 @@ maintenance key, only with `VULNFLOW_GO_REACH=1`):
 1. Install a pinned govulncheck on the host (configuration management, e.g.
    `GOBIN=/usr/local/bin go install golang.org/x/vuln/cmd/govulncheck@v1.10.0`), owned by root.
 2. Add `govulncheck = "/usr/local/bin/govulncheck"` to the host (or group) in
-   `machines.toml`, and redeploy its agent config (`vulnflow agent-bundle`).
+   `machines.toml`, and redeploy its agent config (`vulnflow agent-bundle`). With the
+   containers scan the setting goes into the config of whichever instance scans the
+   containers (`config-root.json` for `containers_as = "root"`).
 3. After the agent's next run, `python3 -m vulnflow go-reach` shows what it would close;
    `VULNFLOW_GO_REACH=1` in `.env` makes every `dt2dojo` round do it.
 
@@ -94,4 +115,6 @@ maintenance key, only with `VULNFLOW_GO_REACH=1`):
   open. Saying so needs a person; a triage rule can carry that decision.
 - Advisories govulncheck doesn't list for a module version (its ranges say the version is
   not affected) are left alone here; #210's unmapped-Go check covers the known case.
-- Container images (option 3) and a cache per binary hash (option 2) are later steps.
+- A cache per binary hash (option 2) is a later step; the same image on several hosts is
+  checked on each.
+- Rootless podman containers are not checked yet.
