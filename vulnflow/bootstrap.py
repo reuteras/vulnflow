@@ -53,7 +53,7 @@ OSV mirror runs (OpenAPI in the 5.2.2 tag, VulnDataSourcesResource; SYSTEM_CONFI
   GET  /api/v2/vuln-data-sources/osv/mirror-runs/latest  -> {"status": PENDING|RUNNING|
        COMPLETED|FAILED, "started_at", "completed_at"} (seen live)
 
-DefectDojo (checked against 3.5.300): the initializer creates the admin with DD_ADMIN_PASSWORD
+DefectDojo (checked against 3.5.400): the initializer creates the admin with DD_ADMIN_PASSWORD
 (passed in by stacks/defectdojo/override.yml) and
   POST /api/v2/api-token-auth/   {"username","password"} -> {"token": ...}
 returns that user's (stable) API v2 token. It is enabled by default

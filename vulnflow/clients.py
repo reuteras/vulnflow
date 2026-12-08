@@ -38,8 +38,12 @@ DefectDojo
   POST /api/v2/reimport-scan/  scan_type "Dependency Track Finding
        Packaging Format (FPF) Export", auto_create_context=true          documented
   GET  /api/v2/findings/?product_name=&active=true  product_name is an exact, case-insensitive
-       filter (ApiFindingFilter in the 3.5.300 tag); `test` is the test id (seen live)
+       filter (ApiFindingFilter in the 3.5.400 tag); `test` is the test id (seen live)
   GET  /api/v2/tests/{id}/  -> title (seen live)
+  Since 3.5.400 a list answers 400 to a query parameter its filterset does not declare
+  (dojo/api_v2/strict_filters.py, DD_API_UNKNOWN_QUERY_PARAMS=enforce). The ones sent here are
+  declared: product_types `name`; findings `test`, `product_name`, `active`; `limit` and
+  `offset` (in `next`) are accepted on every list.
 """
 
 from __future__ import annotations
@@ -452,7 +456,7 @@ class DefectDojo:
 
     def active_findings_by_test(self, product_name: str) -> dict[int, int]:
         """{test id: number of active findings} in one product. GET findings/?product_name=
-        (exact, case-insensitive: ApiFindingFilter in 3.5.300) &active=true, following `next`."""
+        (exact, case-insensitive: ApiFindingFilter in 3.5.400) &active=true, following `next`."""
         out: dict[int, int] = {}
         path: str | None = f"findings/?product_name={quote(product_name)}&active=true&limit=500"
         while path:
@@ -468,7 +472,7 @@ class DefectDojo:
 
     def patch_finding(self, finding_id: int, body: dict[str, Any]) -> None:
         """PATCH findings/{id}/ (FindingSerializer: tags, known_exploited, ransomware_used,
-        kev_date, planned_remediation_date are writable in 3.5.300)."""
+        kev_date, planned_remediation_date are writable in 3.5.400)."""
         self.http.request("PATCH", f"findings/{int(finding_id)}/", json_body=body)
 
     def reimport(
@@ -485,7 +489,7 @@ class DefectDojo:
         version: str = "",
         apply_tags_to_findings: bool = False,
     ) -> dict[str, Any]:
-        """POST reimport-scan/. `tags` replace the test's tags (DefectDojo 3.5.300
+        """POST reimport-scan/. `tags` replace the test's tags (DefectDojo 3.5.400
         ReImportScanSerializer); with apply_tags_to_findings they go on its findings too.
         `version` is set on the test."""
         fields: dict[str, str | list[str]] = {

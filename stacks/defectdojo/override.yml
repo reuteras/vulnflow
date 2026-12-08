@@ -11,7 +11,7 @@
 x-restart: &restart
   restart: unless-stopped
 services:
-  # Upstream 3.5.300 pins postgres 18.6; pinned here ahead of it at 18.7 (2026-11-12),
+  # Upstream 3.5.400 pins postgres 18.6; pinned here ahead of it at 18.7 (2026-11-12),
   # which fixes 53 CVEs and index-corruption bugs (release notes: REINDEX the indexes its
   # changelog names). A minor update: same data directory, no dump. Bumped by hand like
   # valkey; when bumping DD_REF, drop this if upstream's pin is as new.
