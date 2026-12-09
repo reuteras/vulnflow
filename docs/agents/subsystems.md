@@ -101,6 +101,15 @@ listed there apply; this file explains them.
   (`govulncheck_runner`); root's database is in `/var/cache/vulnflow-agent`. Rootless
   podman: every step as the container's user (`copy_out` with `pw`, `--extract-one`), the
   tar in root's directory handed over by descriptor, govulncheck only if root's own.
+- Loaded libraries (#225 phase 3, the agent's `--sample`, `record_sample`,
+  `loaded_component`): a root sampler (`vulnflow-agent-sample.timer`, every 2 h) records
+  the files container processes map (`/proc/<pid>/maps`) per image ID in
+  `/var/lib/vulnflow-agent/loaded.json`; the daily run maps them to packages that ship a
+  shared library (syft-json from the same scan) and uploads a `vulnflow-loaded` data
+  component (`window`, `judged`, `never:<n>` purls without qualifiers, or `unjudged`).
+  Never judge a package without a shared library, an image with a separate-program
+  healthcheck, or a rootless podman image (root would parse the user's syft output). An
+  image sampled 7 days that maps a new file starts the daily unit.
 - VEX (#212, `vulnflow/vex.py`): `vex export` writes our decisions as CycloneDX VEX with the
   latest comment as `detail` (read-only key); `vex import FILE` applies only `not_affected`/
   `false_positive` statements through `triage.apply_ignores` (maintenance key, ledger).

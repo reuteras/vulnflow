@@ -1,0 +1,13 @@
+# Every 2 hours: a library a container loads only now and then (a backup job, a report)
+# still shows up within the 7 days before a package counts as not loaded.
+[Unit]
+Description=vulnflow agent sampler, every 2 hours
+
+[Timer]
+OnBootSec=15min
+OnUnitActiveSec=2h
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

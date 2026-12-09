@@ -389,6 +389,27 @@ python3 /usr/local/lib/vulnflow-agent/vulnflow-agent.py --dry-run         # scan
 python3 ~/.local/share/vulnflow-agent/vulnflow-agent.py --out /tmp/sboms # write the SBOMs
 ```
 
+On a host whose bundle scans containers, `install-linux.sh` also installs
+[`vulnflow-agent-sample.service`](../deploy/agent/vulnflow-agent-sample.service) + `.timer`
+(root, every 2 hours, #225). It reads `/proc/<pid>/maps` of each container process (the
+files it has mapped, as the container sees them) and records them per image ID in
+`/var/lib/vulnflow-agent/loaded.json` (root, 644). That's all it does: no syft, nothing
+copied out of a container, no config or key. The daily run, as the user or as root, maps
+those files to packages with syft's file lists from its own scan and adds a
+`vulnflow-loaded` component to the image's SBOM: how many samples since when, and the
+packages with a shared library that no sample saw loaded. Only packages with a shared
+library are judged (scripts and data are read, not mapped). An image whose container has
+a `HEALTHCHECK` that runs another program (a shell, curl) isn't judged, since such a
+program loads its libraries between samples. Rootless podman images aren't judged yet:
+their file lists come from the user's syft, which root doesn't parse. When an image
+sampled for at least 7 days maps a file for the first time, the sampler starts the daily
+run's unit at once, so the upload doesn't wait a day.
+
+```bash
+sudo systemctl start vulnflow-agent-sample.service   # one sample now
+sudo journalctl -u vulnflow-agent-sample
+```
+
 Tailscale ACLs: the machines only need to reach the vulnflow server on TCP 8180.
 
 ### What the agents upload

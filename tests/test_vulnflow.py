@@ -7133,13 +7133,13 @@ def test_agent_rootless_podman_and_runner_jobs(tmp_path, monkeypatch):
     chowned: list[tuple[str, int]] = []
     monkeypatch.setattr(a.os, "chown", lambda path, uid, gid: chowned.append((str(path), uid)))
 
-    def syft(target, extra=(), as_pw=None):
+    def syft(target, extra=(), as_pw=None, files=None):
         if target.startswith("oci-archive:"):
             assert Path(target.split(":", 1)[1]).read_text(encoding="utf-8") == "oci"
             assert as_pw is pw  # root never parses a user's image itself
             return a.parse_docs(syft_doc(("grafana", "12.3.0")))
         assert as_pw is None
-        return real_syft(target, extra)
+        return real_syft(target, extra, files=files)
 
     monkeypatch.setattr(a, "syft", syft)
     results, errors = a.collect_containers({"host": "h1", "containers": {"tags": []}})
@@ -7253,7 +7253,7 @@ def test_agent_reports_a_container_whose_image_was_removed(monkeypatch):
             a.scan_image("docker", ref)
     seen: list[str] = []
 
-    def fake_syft(target, *extra):
+    def fake_syft(target, *extra, files=None):
         seen.append(target)
         return []
 
@@ -13105,3 +13105,246 @@ def test_go_reach_and_backports_skip_a_component_an_upload_replaced(inv, tmp_pat
         DependencyTrack(
             "http://dt", "k", transport=FakeTransport({"GET /api/v1/component/": Response(500, b"", {})})
         ).component_properties_or_none("c1")
+
+
+# ---- loaded libraries in containers (#225, phase 3) -----------------------------------------
+
+
+def _syft_json(*pkgs: tuple[str, list[str]]) -> dict[str, Any]:
+    return {
+        "artifacts": [
+            {"purl": purl, "type": "deb", "metadata": {"files": [{"path": f} for f in files]}}
+            for purl, files in pkgs
+        ]
+    }
+
+
+def test_agent_package_files_only_shared_library_packages():
+    agent = load_agent()
+    ssl = "pkg:deb/debian/libssl3t64@3.5.1-1?arch=amd64&distro=debian-13"
+    doc = _syft_json(
+        (ssl, ["/usr/lib/x86_64-linux-gnu/libssl.so.3", "/usr/share/doc/libssl3t64/copyright"]),
+        ("pkg:deb/debian/zlib1g@1.3?arch=amd64", ["/lib/x86_64-linux-gnu/libz.so.1.3"]),
+        ("pkg:deb/debian/ca-certificates@2025", ["/usr/sbin/update-ca-certificates"]),  # no .so
+        ("pkg:apk/alpine/musl@1.2.5-r10", ["lib/ld-musl-x86_64.so.1"]),  # apk: relative
+        ("pkg:deb/debian/python3-foo@1", ["/usr/lib/python3/dist-packages/foo/sox.py"]),
+    )
+    files = agent.package_files(doc)
+    assert sorted(files) == [
+        "pkg:apk/alpine/musl@1.2.5-r10",
+        ssl,
+        "pkg:deb/debian/zlib1g@1.3?arch=amd64",
+    ]
+    assert files["pkg:deb/debian/zlib1g@1.3?arch=amd64"] == {"/usr/lib/x86_64-linux-gnu/libz.so.1.3"}
+    assert files["pkg:apk/alpine/musl@1.2.5-r10"] == {"/usr/lib/ld-musl-x86_64.so.1"}
+    assert agent.purl_key(ssl) == "pkg:deb/debian/libssl3t64@3.5.1-1"
+
+
+def test_agent_separate_healthcheck():
+    agent = load_agent()
+    sep = agent.separate_healthcheck
+    assert sep(None, {"/app"}) == "" and sep({"Test": ["NONE"]}, {"/app"}) == ""
+    # seen on hetzner: CMD python ... in a container whose process is python3.11
+    assert sep({"Test": ["CMD", "python", "-c", "x"]}, {"/app/run.sh", "/usr/bin/python3.11"}) == ""
+    assert sep({"Test": ["CMD", "/bin/node_exporter", "--x"]}, {"/bin/node_exporter"}) == ""
+    assert sep({"Test": ["CMD", "/usr/bin/miniflux", "-healthcheck"]}, {"miniflux"}) == ""
+    assert sep({"Test": ["CMD", "curl", "-f", "http://x"]}, {"/app"}) == "healthcheck runs curl"
+    assert sep({"Test": ["CMD", "python"]}, {"/usr/bin/python-foo"}) == "healthcheck runs python"
+    assert sep({"Test": ["CMD-SHELL", "wget -q x || exit 1"]}, {"/app"}) == (
+        "healthcheck runs wget -q x || exit 1"
+    )
+
+
+def test_agent_mapped_paths():
+    agent = load_agent()
+    maps = "\n".join(
+        [
+            "55d0-55d2 r--p 00000000 00:3a 123 /usr/lib/libc.so.6",
+            "55d2-55d3 r-xp 00000000 00:3a 124 /lib/x86_64-linux-gnu/libz.so.1.3",
+            "55d3-55d4 r--p 00000000 00:3a 125 /usr/lib/libold.so.1 (deleted)",
+            "55d4-55d5 rw-p 00000000 00:00 0 ",
+            "7ffd-7ffe rw-p 00000000 00:00 0 [stack]",
+            "7ffe-7fff rw-s 00000000 00:01 9 /dev/zero (deleted)",
+            "7fff-8000 r--p 00000000 00:3a 126 /opt/my app/lib x.so",
+        ]
+    )
+    assert agent.mapped_paths(maps) == {
+        "/usr/lib/libc.so.6",
+        "/usr/lib/x86_64-linux-gnu/libz.so.1.3",
+        "/usr/lib/libold.so.1",
+        "/opt/my app/lib x.so",
+    }
+
+
+def test_agent_container_pids(tmp_path):
+    agent = load_agent()
+    a, b = "a" * 64, "b" * 64
+    for pid, cg in (
+        ("10", f"0::/system.slice/docker-{a}.scope\n"),
+        ("11", f"0::/user.slice/user-1000.slice/user@1000.service/libpod-{b}.scope/container\n"),
+        ("12", f"0::/system.slice/docker-{a}.scope\n"),
+        ("13", "0::/system.slice/sshd.service\n"),
+    ):
+        (tmp_path / pid).mkdir()
+        (tmp_path / pid / "cgroup").write_text(cg)
+    (tmp_path / "self").mkdir()
+    (tmp_path / "14").mkdir()  # ended: no cgroup to read
+    got = agent.container_pids({a, b}, tmp_path)
+    assert {k: sorted(v) for k, v in got.items()} == {a: [10, 12], b: [11]}
+
+
+def test_agent_record_sample_history_trigger_and_pruning():
+    agent = load_agent()
+    day = 86400
+    old: dict[str, Any] = {"first": 0, "samples": 3, "last": 0, "paths": {}}
+    state: dict[str, Any] = {"format": 1, "images": {"sha256:old": old}}
+    containers = {"c1": ("sha256:img", ""), "c2": ("sha256:img", "healthcheck runs curl")}
+    t0 = 40 * day
+    assert agent.record_sample(state, containers, {"c1": {"/a.so"}, "c2": {"/b.so"}}, t0) == []
+    e = state["images"]["sha256:img"]
+    assert e["samples"] == 1 and e["first"] == t0 and set(e["paths"]) == {"/a.so", "/b.so"}
+    assert e["unjudged"] == "healthcheck runs curl"
+    assert "sha256:old" not in state["images"]  # not seen for over 30 days
+    # a new file within the first 7 days: no trigger
+    assert agent.record_sample(state, {"c1": ("sha256:img", "")}, {"c1": {"/c.so"}}, t0 + day) == []
+    # after 7 days, a file not seen before: the image may have a held-back package loaded now
+    later = t0 + 8 * day
+    assert agent.record_sample(state, {"c1": ("sha256:img", "")}, {"c1": {"/a.so"}}, later) == []
+    got = agent.record_sample(state, {"c1": ("sha256:img", "")}, {"c1": {"/d.so"}}, later + 1)
+    assert got == ["sha256:img"]
+    assert e["samples"] == 4 and e["paths"]["/a.so"] == later
+    assert e["unjudged"] == "healthcheck runs curl"  # stays for the image's life
+
+
+def _loaded_state(image: str, samples: int, paths: list[str], **extra: Any) -> dict[str, Any]:
+    entry = {"first": 1764547200, "last": 1765152000, "samples": samples}
+    entry |= {"paths": {p: 1 for p in paths}} | extra
+    return {"format": 1, "images": {image: entry}}
+
+
+def test_agent_loaded_component():
+    agent = load_agent()
+    files = agent.PackageFiles()
+    files.packages = {
+        "pkg:deb/debian/libssl3t64@3.5.1-1?arch=amd64": {"/usr/lib/libssl.so.3"},
+        "pkg:deb/debian/libc6@2.41-12?arch=amd64": {"/usr/lib/libc.so.6", "/usr/lib/libm.so.6"},
+        "pkg:deb/debian/libcurl4t64@8.14.1-2?arch=amd64": {"/usr/lib/libcurl.so.4"},
+    }
+    state = _loaded_state("sha256:img", 5, ["/usr/lib/libm.so.6"])
+    comp, note = agent.loaded_component(files, "sha256:img", state)
+    props = {p["name"]: p["value"] for p in comp["properties"]}
+    assert comp["type"] == "data" and comp["name"] == "vulnflow-loaded" and "purl" not in comp
+    assert props == {
+        "vulnflow:loaded:window": "5 2025-12-01 2025-12-08",
+        "vulnflow:loaded:judged": "3",
+        "vulnflow:loaded:never:0": " ".join(
+            ["pkg:deb/debian/libcurl4t64@8.14.1-2", "pkg:deb/debian/libssl3t64@3.5.1-1"]
+        ),
+    }
+    assert note == "loaded: 2 of 3 package(s) never seen loaded in 5 sample(s)"
+
+    # no sample of the image yet: nothing for the server to judge
+    assert agent.loaded_component(files, "sha256:other", state) == (
+        None,
+        "loaded: no sample of this image yet",
+    )
+    unjudged = _loaded_state("sha256:img", 5, [], unjudged="healthcheck runs curl")
+    comp, note = agent.loaded_component(files, "sha256:img", unjudged)
+    assert {p["name"]: p["value"] for p in comp["properties"]} == {
+        "vulnflow:loaded:window": "5 2025-12-01 2025-12-08",
+        "vulnflow:loaded:unjudged": "healthcheck runs curl",
+    }
+    rootless = agent.PackageFiles()
+    rootless.error = "rootless podman: not judged yet"
+    _, note = agent.loaded_component(rootless, "sha256:img", state)
+    assert note == "loaded: not judged (rootless podman: not judged yet)"
+
+    # long lists are split over properties of at most 1000 characters
+    many = agent.PackageFiles()
+    many.packages = {f"pkg:deb/debian/lib{i:03d}@{'1' * 40}": {f"/l{i}.so"} for i in range(60)}
+    comp, _ = agent.loaded_component(many, "sha256:img", state)
+    chunks = [p["value"] for p in comp["properties"] if ":never:" in p["name"]]
+    assert len(chunks) > 1 and all(len(c) <= 1000 for c in chunks)
+    assert len(" ".join(chunks).split()) == 60
+
+
+def test_agent_syft_writes_the_file_lists_in_the_same_run(tmp_path, monkeypatch):
+    agent = load_agent()
+    monkeypatch.setattr(agent, "which", lambda tool: "/usr/bin/syft")
+    monkeypatch.setattr(agent, "ARCHIVE_DIR", str(tmp_path))
+    ssl = "pkg:deb/debian/libssl3t64@3.5.1-1"
+    argvs: list[list[str]] = []
+
+    def fake_run(argv, timeout=0, **kw):
+        argvs.append(list(argv))
+        out = next(x.split("=", 1)[1] for x in argv if x.startswith("syft-json="))
+        Path(out).write_text(json.dumps(_syft_json((ssl, ["/usr/lib/libssl.so.3"]))))
+        return 0, json.dumps({"bomFormat": "CycloneDX", "components": []}), ""
+
+    monkeypatch.setattr(agent, "run", fake_run)
+    files = agent.PackageFiles()
+    agent.syft("docker:sha256:img", files=files)
+    assert files.packages == {ssl: {"/usr/lib/libssl.so.3"}} and files.error == ""
+    assert argvs[0][:6] == ["/usr/bin/syft", "scan", "docker:sha256:img", "-o", "cyclonedx-json", "-o"]
+
+
+def test_agent_sample_writes_the_history_and_starts_the_agent(tmp_path, monkeypatch):
+    agent = load_agent()
+    proc = tmp_path / "proc"
+    cid = "c" * 64
+    (proc / "7").mkdir(parents=True)
+    (proc / "7" / "cgroup").write_text(f"0::/system.slice/docker-{cid}.scope\n")
+    (proc / "7" / "maps").write_text("1-2 r--p 0 00:3a 1 /usr/lib/libc.so.6\n")
+    state = tmp_path / "lib" / "loaded.json"
+    monkeypatch.setattr(agent.sys, "platform", "linux")
+    monkeypatch.setattr(agent.os, "geteuid", lambda: 0)
+    check = {"Test": ["CMD", "curl", "http://x"]}
+    monkeypatch.setattr(agent, "sample_containers", lambda: ({cid: ("sha256:img", check, "/app")}, []))
+    monkeypatch.setattr(agent, "ROOT_CONFIG", tmp_path / "none.json")
+    started: list[list[str]] = []
+
+    def fake_run(argv, timeout=0, **kw):
+        started.append(list(argv))
+        return 0, "", ""
+
+    monkeypatch.setattr(agent, "run", fake_run)
+    assert agent.sample(proc, state) == 0
+    doc = json.loads(state.read_text())
+    assert doc["images"]["sha256:img"]["samples"] == 1
+    assert list(doc["images"]["sha256:img"]["paths"]) == ["/usr/lib/libc.so.6"]
+    assert doc["images"]["sha256:img"]["unjudged"] == "healthcheck runs curl"
+    assert state.stat().st_mode & 0o777 == 0o644  # the user instance reads it
+    assert started == []
+    # 8 days later a library shows up for the first time: the agent runs now, not tomorrow
+    doc["images"]["sha256:img"]["first"] -= 8 * 86400
+    state.write_text(json.dumps(doc))
+    (proc / "7" / "maps").write_text("1-2 r--p 0 00:3a 1 /usr/lib/libssl.so.3\n")
+    assert agent.sample(proc, state) == 0
+    assert started == [["systemctl", "start", "--no-block", "vulnflow-agent.service"]]
+
+
+def test_agent_collect_containers_adds_the_loaded_component(tmp_path, monkeypatch):
+    agent = load_agent()
+    state = tmp_path / "loaded.json"
+    state.write_text(json.dumps(_loaded_state("sha256:img", 4, ["/usr/lib/libc.so.6"])))
+    monkeypatch.setattr(agent, "LOADED_STATE", state)
+    monkeypatch.setattr(
+        agent, "running_images", lambda: ([("docker", "app:1.0", "sha256:img", "c1")], [])
+    )
+
+    def fake_scan(source, ref, image_id="", files=None):
+        files.packages = {
+            "pkg:deb/debian/libc6@2.41": {"/usr/lib/libc.so.6"},
+            "pkg:deb/debian/libcurl4@8": {"/usr/lib/libcurl.so.4"},
+        }
+        return [
+            {"components": [{"name": "libc6", "version": "2.41", "purl": "pkg:deb/debian/libc6@2.41"}]}
+        ]
+
+    monkeypatch.setattr(agent, "scan_image", fake_scan)
+    results, errors = agent.collect_containers({"host": "h1", "containers": {"tags": []}})
+    assert errors == []
+    comp = next(c for c in results[0].sbom["components"] if c["name"] == "vulnflow-loaded")
+    props = {p["name"]: p["value"] for p in comp["properties"]}
+    assert props["vulnflow:loaded:never:0"] == "pkg:deb/debian/libcurl4@8"
+    assert results[0].notes == ["loaded: 1 of 2 package(s) never seen loaded in 4 sample(s)"]
