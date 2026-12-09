@@ -337,7 +337,7 @@ def dt_to_dojo(
 
     # findings that can't affect us stay out of DefectDojo (#225); KEV always goes on
     hb = (
-        HoldBack(ranker, tracker=tracker, clients=client_projects(machines))
+        HoldBack(ranker, tracker=tracker, clients=client_projects(machines), dt=dtrack)
         if ranker is not None
         else None
     )
@@ -400,7 +400,7 @@ def dt_to_dojo(
         rep.errors += [f"hold-back: {e}" for e in hb.errors]
         if data_dir is not None and not dry_run:
             try:
-                write_held(data_dir / HELD_FILE, hb.held, failed)
+                write_held(data_dir / HELD_FILE, hb.held, failed, images=hb.images)
             except OSError as e:
                 rep.errors.append(f"hold-back: {HELD_FILE}: {e}")
     return rep

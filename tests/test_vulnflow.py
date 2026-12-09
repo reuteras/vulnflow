@@ -12730,6 +12730,7 @@ def test_dt_to_dojo_holds_back_debian_unimportant_and_records_it(inv, tmp_path):
                 "next": None,
             },
             "PATCH /api/v2/findings/": patch_,
+            "GET /api/v1/component/identity": [],  # no vulnflow-loaded: an older agent
         }
     )
     rep = dt_to_dojo(
@@ -13348,3 +13349,149 @@ def test_agent_collect_containers_adds_the_loaded_component(tmp_path, monkeypatc
     props = {p["name"]: p["value"] for p in comp["properties"]}
     assert props["vulnflow:loaded:never:0"] == "pkg:deb/debian/libcurl4@8"
     assert results[0].notes == ["loaded: 1 of 2 package(s) never seen loaded in 4 sample(s)"]
+
+
+# ---- not-loaded hold-back and the slimming section (#225 phase 3) --------------------------
+
+
+class _FakeLoadedDT:
+    """components_named + component_properties_or_none, as DT 5.2.2 returns them: a
+    property `vulnflow:loaded:window` arrives as group `vulnflow`, name `loaded:window`."""
+
+    def __init__(self, props: dict[str, list[tuple[str, str]]]):
+        self.props = props
+        self.calls: list[str] = []
+
+    def components_named(self, project_uuid: str, name: str) -> list[dict[str, Any]]:
+        self.calls.append(project_uuid)
+        assert name == "vulnflow-loaded"
+        return [{"uuid": f"comp-{project_uuid}", "name": name}] if project_uuid in self.props else []
+
+    def component_properties_or_none(self, uuid: str) -> list[dict[str, Any]] | None:
+        return [
+            {"groupName": "vulnflow", "propertyName": n.split(":", 1)[1], "propertyValue": v}
+            for n, v in self.props[uuid.removeprefix("comp-")]
+        ]
+
+
+XML = "pkg:deb/debian/libxml2@2.9.14%2Bdfsg-1.3"
+LOADED_OK = [
+    ("vulnflow:loaded:window", "12 2026-11-20 2026-12-08"),
+    ("vulnflow:loaded:judged", "40"),
+    ("vulnflow:loaded:never:0", f"pkg:apk/alpine/musl-utils@1.2 {XML}"),
+]
+
+
+def test_holdback_not_loaded(inv):
+    from datetime import date
+
+    from vulnflow.clients import DTProject
+    from vulnflow.holdback import HoldBack
+    from vulnflow.ranking import Ranker
+
+    ranker = Ranker(inv.rules, kev={"CVE-2026-9": {"cveID": "CVE-2026-9"}}, record=[])
+    tracker = _FakeDebTracker({"CVE-2026-2": "end-of-life", "CVE-2026-3": "low"})
+    dt = _FakeLoadedDT({"p1": LOADED_OK})
+    hb = HoldBack(ranker, tracker=tracker, dt=dt, today=date(2026, 12, 9))
+    findings = [
+        _held_finding("CVE-2026-3", "c1"),  # low, never loaded: held back
+        _held_finding("CVE-2026-4", "c2"),  # the tracker has nothing: held back
+        _held_finding("CVE-2026-2", "c3"),  # end-of-life: always forwarded
+        _held_finding("CVE-2026-9", "c4"),  # KEV: always forwarded
+        _held_finding("CVE-2026-5", "c5", purl="pkg:apk/alpine/musl-utils@1.2?arch=x86_64"),
+        _held_finding("CVE-2026-6", "c6", purl="pkg:apk/alpine/busybox@1.37?arch=x86_64"),
+    ]
+    kept, held = hb.split(json.dumps({"findings": findings}).encode(), _held_project(), "sysadm")
+    assert [f["vulnerability"]["vulnId"] for f in json.loads(kept)["findings"]] == [
+        "CVE-2026-2",
+        "CVE-2026-9",
+        "CVE-2026-6",
+    ]
+    assert held == {
+        "p1:c1:CVE-2026-3": "not-loaded",
+        "p1:c2:CVE-2026-4": "not-loaded",
+        "p1:c5:CVE-2026-5": "not-loaded",
+    }
+    assert hb.held["c1|CVE-2026-3"].package == XML
+    assert hb.held["c5|CVE-2026-5"].package == "pkg:apk/alpine/musl-utils@1.2"
+    assert dt.calls == ["p1"]  # once per project and round
+    assert hb.images["p1"]["never"] == sorted([XML, "pkg:apk/alpine/musl-utils@1.2"])
+    assert hb.images["p1"]["team"] == "sysadm" and hb.images["p1"]["samples"] == 12
+
+    # a host project is never looked up
+    host = DTProject(uuid="h1", name="host:x", version="debian-13", active=True, tags=[])
+    hb.split(json.dumps({"findings": [_held_finding("CVE-2026-3", "c9")]}).encode(), host, "sysadm")
+    assert dt.calls == ["p1"]
+
+
+def test_holdback_not_loaded_needs_the_window_and_the_tracker(inv):
+    from datetime import date
+
+    from vulnflow.holdback import HoldBack
+    from vulnflow.ranking import Ranker
+
+    def held_for(props, tracker, today=date(2026, 12, 9)):
+        hb = HoldBack(
+            Ranker(inv.rules, record=[]), tracker=tracker, dt=_FakeLoadedDT({"p1": props}), today=today
+        )
+        findings = [_held_finding("CVE-2026-3", "c1"),
+                    _held_finding("CVE-2026-5", "c5", purl="pkg:apk/alpine/musl-utils@1.2")]  # fmt: skip
+        return hb.split(json.dumps({"findings": findings}).encode(), _held_project(), "sysadm")[1]
+
+    low = _FakeDebTracker({"CVE-2026-3": "low"})
+    assert len(held_for(LOADED_OK, low)) == 2
+    assert held_for(LOADED_OK, low, today=date(2026, 11, 26)) == {}  # 6 days: too soon
+    two = [("vulnflow:loaded:window", "2 2026-11-01 2026-12-08"), *LOADED_OK[1:]]
+    assert held_for(two, low) == {}  # fewer than 3 samples
+    unjudged = [LOADED_OK[0], ("vulnflow:loaded:unjudged", "healthcheck runs curl")]
+    assert held_for(unjudged, low) == {}
+    # without the tracker a Debian finding could be end-of-life: forwarded; apk still held
+    assert held_for(LOADED_OK, None) == {"p1:c5:CVE-2026-5": "not-loaded"}
+    assert held_for(LOADED_OK, _FakeDebTracker({}, fail=True)) == {"p1:c5:CVE-2026-5": "not-loaded"}
+    assert held_for([], low) == {}  # no window: an agent without the sampler
+
+
+def test_held_record_keeps_images_of_failed_projects(tmp_path):
+    from datetime import date
+
+    from vulnflow.holdback import Held, HeldRecord, write
+
+    path = tmp_path / "held-back.json"
+    img = {"project": "container:a", "version": "1+h", "team": "dev", "samples": 5,
+           "first": "2026-11-01", "last": "2026-12-08", "judged": 3, "never": [XML],
+           "unjudged": ""}  # fmt: skip
+    held = {"c1|CVE-1": Held("p1", "container:a", "dev", "not-loaded", "p1:c1:v", package=XML)}
+    write(path, held, set(), today=date(2026, 12, 8), images={"p1": img, "p2": {**img, "team": "ops"}})
+    rec = HeldRecord.load(path)
+    assert rec.images["p1"] == img and rec.entries["c1|CVE-1"]["package"] == XML
+    write(path, {}, {"p2"}, today=date(2026, 12, 9), images={})
+    assert sorted(HeldRecord.load(path).images) == ["p2"]
+
+
+def test_report_slimming_section():
+    from datetime import date
+
+    from vulnflow.report import slimming_section
+
+    base = {"samples": 9, "first": "2026-11-20", "last": "2026-12-08", "unjudged": ""}
+    images = {
+        "p1": {**base, "project": "container:app", "version": "1+h1", "team": "dev",
+               "judged": 30, "never": [XML, "pkg:deb/debian/libcurl4@8"]},
+        "p2": {**base, "project": "container:db", "version": "17+h1", "team": "dev",
+               "judged": 12, "never": []},
+        "p3": {**base, "project": "container:web", "version": "2+h1", "team": "dev",
+               "judged": 0, "never": [], "unjudged": "healthcheck runs curl"},
+        "p4": {**base, "project": "container:new", "version": "1+h2", "team": "ops",
+               "judged": 5, "never": [XML], "first": "2026-12-07"},
+    }  # fmt: skip
+    entries = {
+        f"c{i}|CVE-{i}": {"project_uuid": "p1", "reason": "not-loaded", "package": XML} for i in range(3)
+    } | {"c9|CVE-9": {"project_uuid": "p1", "reason": "debian-unimportant"}}
+    s = slimming_section(images, entries, date(2026, 12, 9))
+    assert s.text().splitlines() == [
+        "2 image(s) judged: 2 package(s) never loaded, 3 finding(s) held back as not loaded. "
+        "Not judged: 1 (a healthcheck that runs another program, or rootless podman); "
+        "still sampling: 1.",
+        "dev | `container:app@1+h1` | 2 of 30 | 3 | libxml2 (3)",
+    ]
+    assert not s.notable  # a list to work through, not a reason to send a quiet daily

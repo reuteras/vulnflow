@@ -24,6 +24,13 @@ Reasons today:
   package and release. Only with the round's tracker loaded; if it can't load, everything
   is forwarded. `end-of-life` (no security support for the package in that release) is
   forwarded on purpose: such a finding is to be handled or accepted, not hidden.
+- `not-loaded` (phase 3): a container image's package that ships a shared library and that
+  no sample saw loaded for at least NOT_LOADED_DAYS with at least NOT_LOADED_SAMPLES
+  samples. The agent's sampler and daily run put that in the image's `vulnflow-loaded`
+  data component (`window`, `never:<n>` purls without qualifiers, or `unjudged`); it is
+  read once per container project and round. A Debian package's finding needs the round's
+  tracker, so that `end-of-life` is never held back for this reason either. The component's
+  data per project goes to the file's `images`, for the report's slimming section.
 
 The file is bind-mounted from the host into dt2dojo like fixes.json (the host's `report`,
 `priorities` and TUI read it), so it is rewritten **in place** (`fixfile.write`). Keys are
@@ -41,6 +48,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
+from .brewfix import prop
 from .clients import DTProject
 from .compliance import is_hidden
 from .debian import parse_deb_purl
@@ -53,15 +61,88 @@ FORMAT = 1
 TAG = "vulnflow-held-back"
 REASON_TAG = "held-back-"  # + reason
 HELD_URGENCIES = ("unimportant",)  # Debian's; never end-of-life, see the module docstring
-REASONS = ("client", *(f"debian-{u}" for u in HELD_URGENCIES))
+REASONS = ("client", *(f"debian-{u}" for u in HELD_URGENCIES), "not-loaded")
 REASON_TEXT = {
     "client": "client, neither KEV nor P1",
     "debian-unimportant": "Debian unimportant",
+    "not-loaded": "never loaded in the container",
 }
+LOADED_COMPONENT = "vulnflow-loaded"  # the agent's data component (#225 phase 3)
+NOT_LOADED_DAYS = 7
+NOT_LOADED_SAMPLES = 3
 
 
 def key(component_uuid: str, vuln_id: str) -> str:
     return f"{component_uuid}|{vuln_id.upper()}"
+
+
+def purl_key(purl: str) -> str:
+    """A package URL without qualifiers or subpath, as the agent lists them."""
+    return purl.split("?", 1)[0].split("#", 1)[0]
+
+
+@dataclass
+class Loaded:
+    """An image's `vulnflow-loaded` component, as the agent uploaded it."""
+
+    samples: int = 0
+    first: str = ""
+    last: str = ""
+    judged: int = 0
+    never: frozenset[str] = frozenset()
+    unjudged: str = ""
+
+    @classmethod
+    def from_props(cls, props: list[dict[str, Any]]) -> Loaded | None:
+        window = prop(props, "vulnflow:loaded:window").split()
+        if len(window) != 3 or not window[0].isdigit():
+            return None
+        never: set[str] = set()
+        for p in props:
+            name = f"{p.get('groupName') or ''}:{p.get('propertyName') or ''}"
+            if name.startswith("vulnflow:loaded:never:"):
+                never.update(str(p.get("propertyValue") or "").split())
+        judged = prop(props, "vulnflow:loaded:judged")
+        return cls(
+            int(window[0]),
+            window[1],
+            window[2],
+            int(judged) if judged.isdigit() else 0,
+            frozenset(never),
+            prop(props, "vulnflow:loaded:unjudged"),
+        )
+
+    @classmethod
+    def from_json(cls, e: dict[str, Any]) -> Loaded:
+        """What to_json wrote (held-back.json's `images`)."""
+        return cls(
+            int(e.get("samples") or 0),
+            str(e.get("first") or ""),
+            str(e.get("last") or ""),
+            int(e.get("judged") or 0),
+            frozenset(str(x) for x in e.get("never") or []),
+            str(e.get("unjudged") or ""),
+        )
+
+    def long_enough(self, today: date) -> bool:
+        try:
+            first = date.fromisoformat(self.first)
+        except ValueError:
+            return False
+        return self.samples >= NOT_LOADED_SAMPLES and (today - first).days >= NOT_LOADED_DAYS
+
+    def not_loaded(self, purl: str, today: date) -> bool:
+        return not self.unjudged and self.long_enough(today) and purl_key(purl) in self.never
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "samples": self.samples,
+            "first": self.first,
+            "last": self.last,
+            "judged": self.judged,
+            "never": sorted(self.never),
+            "unjudged": self.unjudged,
+        }
 
 
 def held_tags(tags: list[str]) -> list[str]:
@@ -76,27 +157,36 @@ class Held:
     reason: str
     matrix: str = ""
     since: str = ""
+    package: str = ""  # not-loaded: the purl without qualifiers
 
 
 @dataclass
 class HoldBack:
     """One round's decisions. `ranker` gives tiers and the KEV index; `tracker` is the
-    round's debian.DebianTracker (or None); `clients` the client projects' names."""
+    round's debian.DebianTracker (or None); `clients` the client projects' names; `dt` the
+    DependencyTrack client the `vulnflow-loaded` components are read with (None: no
+    `not-loaded`)."""
 
     ranker: Any
     tracker: Any = None
     clients: frozenset[str] = frozenset()
+    dt: Any = None
+    today: date = field(default_factory=date.today)
     held: dict[str, Held] = field(default_factory=dict)
+    images: dict[str, dict[str, Any]] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
     _tracker_ok: bool | None = None
+    _loaded: dict[str, Loaded | None] = field(default_factory=dict)
 
-    def _debian(self, f: dict[str, Any]) -> str:
+    def _urgency(self, f: dict[str, Any]) -> str | None:
+        """Debian's urgency for a Debian package's finding: "" when the tracker has none,
+        None when it is not Debian's or the tracker can't say (not loaded, no CVE)."""
         if self.tracker is None or self._tracker_ok is False:
-            return ""
+            return None
         parsed = parse_deb_purl(str((f.get("component") or {}).get("purl") or ""))
         cve = cve_id(str((f.get("vulnerability") or {}).get("vulnId") or ""))
         if parsed is None or not cve or not parsed[1]:
-            return ""
+            return None
         if self._tracker_ok is None:
             try:
                 self.tracker.index()
@@ -104,11 +194,39 @@ class HoldBack:
             except Exception as e:  # forward everything rather than guess
                 self._tracker_ok = False
                 self.errors.append(f"Debian tracker: {e}; Debian findings all forwarded")
-                return ""
+                return None
         info = self.tracker.lookup(cve, parsed[0], parsed[1])
-        if info is None or info.urgency not in HELD_URGENCIES:
-            return ""
-        return "debian-" + info.urgency
+        return info.urgency if info is not None else ""
+
+    def loaded(self, p: DTProject, team: str) -> Loaded | None:
+        """The project's `vulnflow-loaded` component (once per round), None without one."""
+        if p.uuid in self._loaded:
+            return self._loaded[p.uuid]
+        found: Loaded | None = None
+        if self.dt is not None and p.name.startswith("container:"):
+            try:
+                comp = next(iter(self.dt.components_named(p.uuid, LOADED_COMPONENT)), None)
+                if comp is not None:
+                    props = self.dt.component_properties_or_none(str(comp.get("uuid")))
+                    found = Loaded.from_props(props or [])
+            except Exception as e:  # forward rather than guess
+                self.errors.append(f"{p.name}@{p.version}: {LOADED_COMPONENT}: {e}")
+        self._loaded[p.uuid] = found
+        if found is not None:
+            self.images[p.uuid] = {
+                "project": p.name,
+                "version": p.version or "",
+                "team": team,
+                **found.to_json(),
+            }
+        return found
+
+    def _not_loaded(self, p: DTProject, f: dict[str, Any], team: str, urgency: str | None) -> bool:
+        purl = str((f.get("component") or {}).get("purl") or "")
+        if not purl or (purl.startswith("pkg:deb/") and (urgency is None or urgency == "end-of-life")):
+            return False  # a Debian finding only with the tracker's word that it isn't EOL
+        found = self.loaded(p, team)
+        return found is not None and found.not_loaded(purl, self.today)
 
     def reason(self, p: DTProject, f: dict[str, Any], team: str) -> str:
         """Why this finding is held back, "" to forward it. Ranks it for `team` (the
@@ -118,7 +236,12 @@ class HoldBack:
             return ""
         if is_hidden(p.name, verdict.tier, False, self.clients):
             return "client"
-        return self._debian(f)
+        urgency = self._urgency(f)
+        if urgency in HELD_URGENCIES:
+            return f"debian-{urgency}"
+        if self._not_loaded(p, f, team, urgency):
+            return "not-loaded"
+        return ""
 
     def split(self, fpf: bytes, p: DTProject, team: str) -> tuple[bytes, dict[str, str]]:
         """(the export with only the forwarded findings, {matrix: reason} of the others)."""
@@ -135,9 +258,12 @@ class HoldBack:
                 held[matrix] = why
             component = str(c.get("uuid") or "") or _matrix_component(matrix)
             if component:
+                package = purl_key(str(c.get("purl") or "")) if why == "not-loaded" else ""
                 self.held[key(component, str(v.get("vulnId") or ""))] = Held(
-                    p.uuid, p.name, team, why, matrix
+                    p.uuid, p.name, team, why, matrix, package=package
                 )
+        if p.name.startswith("container:"):
+            self.loaded(p, team)  # the slimming section lists images without findings too
         doc["findings"] = kept
         return json.dumps(doc).encode(), held
 
@@ -166,13 +292,19 @@ def write(
     held: dict[str, Held],
     failed: set[str],
     today: date | None = None,
+    images: dict[str, dict[str, Any]] | None = None,
 ) -> None:
     """Record this round's decisions. `failed` holds the project UUIDs whose export or
     import failed this round and `team:<key>` for a team whose projects couldn't be listed:
-    their previous entries stay. `since` carries over while the reason stays the same."""
+    their previous entries stay. `since` carries over while the reason stays the same.
+    `images`: {project UUID: the image's loaded data} (HoldBack.images)."""
     today = today or date.today()
-    old = HeldRecord.load(path).entries
+    before = HeldRecord.load(path)
+    old = before.entries
     out: dict[str, dict[str, str]] = {}
+    kept_images = {
+        u: e for u, e in before.images.items() if u in failed or f"team:{e.get('team')}" in failed
+    }
     for k, e in old.items():
         if e.get("project_uuid") in failed or f"team:{e.get('team')}" in failed:
             out[k] = e
@@ -186,8 +318,15 @@ def write(
             "reason": h.reason,
             "matrix": h.matrix,
             "since": since or today.isoformat(),
+            **({"package": h.package} if h.package else {}),
         }
-    write_in_place(path, {"format": FORMAT, "generated": today.isoformat(), "findings": out})
+    doc = {
+        "format": FORMAT,
+        "generated": today.isoformat(),
+        "findings": out,
+        "images": {**kept_images, **(images or {})},
+    }
+    write_in_place(path, doc)
 
 
 @dataclass
@@ -196,6 +335,7 @@ class HeldRecord:
 
     entries: dict[str, dict[str, str]] = field(default_factory=dict)
     problem: str = ""
+    images: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     @classmethod
     def load(cls, path: Path) -> HeldRecord:
@@ -213,8 +353,11 @@ class HeldRecord:
             return cls(problem=f"{path.name} is being written; nothing held back this time")
         if not isinstance(doc, dict) or doc.get("format") != FORMAT:
             return cls(problem=f"{path.name} has an unknown format; nothing held back")
-        found = doc.get("findings")
-        return cls(entries=found if isinstance(found, dict) else {})
+        found, images = doc.get("findings"), doc.get("images")
+        return cls(
+            entries=found if isinstance(found, dict) else {},
+            images=images if isinstance(images, dict) else {},
+        )
 
     def reason(self, component_uuid: str, vuln_id: str, kev: bool = False) -> str:
         """The reason a view leaves this finding out, "" to show it (always for KEV)."""

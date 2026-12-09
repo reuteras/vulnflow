@@ -207,7 +207,10 @@ view, filtered to the vulnerability, when `VULNFLOW_WEB_URL` is set.
 
 Some findings can't affect us, and `dt2dojo` doesn't forward them (#225). Today that means
 findings Debian's security tracker rates `unimportant` for the release and source
-package, plus clients' findings that are neither KEV nor P1. Debian's `end-of-life` (no
+package, clients' findings that are neither KEV nor P1, and findings in a container
+image's package that no process of the container loaded in at least 7 days (`not-loaded`,
+at least 3 samples; see [the agent's sampler](sboms.md)). A `not-loaded` finding comes back
+after the first sample that sees the package loaded. Debian's `end-of-life` (no
 security support for the package) is shown: update or replace the package, or accept the
 risk with `ignore`. Dependency-Track
 still has them all: nothing is suppressed or written there, and every round checks again,
@@ -219,6 +222,12 @@ A held-back finding that was open in DefectDojo is closed by the next re-import,
 doesn't look fixed. The tags come off when it is forwarded again. The reports count held-back
 findings by reason. `priorities --all` and the TUI's `c` show them. The last round's list is
 in `data/held-back.json`.
+
+The daily report's **Slimming** section lists, per image, the packages its containers
+never loaded, those with held-back findings first: candidates to remove from the image,
+for the team that owns it. Its first line counts them all (for the SOC): images judged,
+packages never loaded, findings held back, and the images not judged (a healthcheck that
+runs another program, rootless podman) or still sampling.
 
 ### Fixes on the start page
 
