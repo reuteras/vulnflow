@@ -1590,6 +1590,9 @@ def _report(a: argparse.Namespace, inv: Inventory) -> int:
                 sec.blocks = rp.rule_closures_section([], "", expired)[0].blocks
         sections.append(sec)
         mine["rules_since"] = newest
+    slim = HeldRecord.load(Path(a.data_dir) / HELD_FILE)  # #225 phase 3, daily to start
+    if slim.images:
+        sections.append(rp.slimming_section(slim.images, slim.entries, date.today()))
     if machines.hosts and dt is not None:
         try:
             sections.append(rp.machines_section(machines, last_pushes(dt), a.stale_days))

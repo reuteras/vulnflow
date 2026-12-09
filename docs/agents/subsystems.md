@@ -138,9 +138,12 @@ listed there apply; this file explains them.
   package or per host.
 - Held back (#225, `vulnflow/holdback.py`): every `dt2dojo` round splits each project's FPF
   export (`HoldBack.split`) into what goes to DefectDojo and what can't affect us, with a
-  reason from `REASONS`: `client` (above) and Debian's `unimportant` urgency (the round's
-  `DebianTracker`; if it can't load, everything is forwarded). Debian's `end-of-life` is
-  never held back: those findings are to be handled or accepted. KEV
+  reason from `REASONS`: `client` (above), Debian's `unimportant` urgency (the round's
+  `DebianTracker`; if it can't load, everything is forwarded) and `not-loaded` (the image's
+  `vulnflow-loaded` component, read once per container project and round: 7 days, 3
+  samples, never `unjudged`; a Debian package only with the tracker loaded). Debian's
+  `end-of-life` is never held back for any reason: those findings are to be handled or
+  accepted. The file's `images` feed the report's daily slimming section. KEV
   (id or alias) is never held back, and without a ranker nothing is. Every finding is
   ranked there once for the team, so finding-watch's record stays complete. The re-import
   then closes a held-back finding that was open in DefectDojo; `dojo_tiers.apply_tiers`
