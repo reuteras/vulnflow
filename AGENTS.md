@@ -242,8 +242,8 @@ Things that keep CI and the hooks in agreement. Don't undo them without a reason
   `VULNFLOW_TS_HOST` (`ts_*` functions in `vulnflow.sh`), never `0.0.0.0` ports or `funnel`.
   Every service has its own tailnet port (OpenCVE `OPENCVE_TS_PORT`, 8480); 443 is the start
   page (glue service `web`, 127.0.0.1:`VULNFLOW_WEB_PORT`): `webapp/vulnflow_web` (Flask +
-  Authlib, its own image `deploy/web/Dockerfile` and lock `webapp/uv.lock`, exported with
-  hashes to `webapp/requirements.txt`; CI checks they match). Cards from the browser-facing
+  Authlib, its own image `deploy/web/Dockerfile` and lock `webapp/uv.lock`; the image build
+  exports hashed requirements from the lock, and CI checks the lock). Cards from the browser-facing
   URLs in `.env` (`_start_page_services`, `vulnflow/web.py`'s helpers); login through tsidp,
   roles from the `groups` claim, never tailscale serve's identity headers; every POST needs
   the session's CSRF token; no scripts, strict CSP. It gets only the settings it shows, its

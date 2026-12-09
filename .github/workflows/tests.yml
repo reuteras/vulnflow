@@ -75,8 +75,7 @@ jobs:
           "$py" -I scripts/vulnflow-agent.py --config "$RUNNER_TEMP/agent.json" --dry-run
 
   webapp:
-    # webapp/ (start page, #140): its own lockfile; the image installs webapp/requirements.txt,
-    # which has to match uv.lock (a Dependabot bump changes only the lock: re-export it)
+    # The start page has its own lockfile, which the image uses to install dependencies.
     name: "Start page (webapp)"
     runs-on: ubuntu-latest
     permissions:
@@ -92,14 +91,8 @@ jobs:
         with:
           enable-cache: false
 
-      - name: requirements.txt matches uv.lock
-        run: |
-          uv export --project webapp --frozen --no-dev --no-emit-project \
-            --format requirements-txt -o "$RUNNER_TEMP/requirements.txt" -q
-          diff <(grep -v '^#' webapp/requirements.txt) <(grep -v '^#' "$RUNNER_TEMP/requirements.txt") || {
-            echo "webapp/requirements.txt is stale: run the uv export line in webapp/pyproject.toml"
-            exit 1
-          }
+      - name: Check webapp lockfile
+        run: uv lock --check --project webapp
 
       - name: Run tests
         run: |
