@@ -1,0 +1,26 @@
+# The vulnflow agent's sampler (#225): which files the running containers have loaded.
+# It reads each container process's /proc/<pid>/maps and records the mapped paths per
+# image ID in /var/lib/vulnflow-agent/loaded.json (root, 644), which the daily run
+# (vulnflow-agent or vulnflow-agent-root) maps to packages. Root because the containers'
+# processes belong to other users; it runs no syft, copies nothing out of a container and
+# needs no config or key. When an image sampled for a week maps a file for the first time,
+# it starts the daily run's unit so a finding held back as `not-loaded` comes back now.
+# install-linux.sh installs it on hosts whose bundle scans containers.
+[Unit]
+Description=vulnflow agent sampler: which files the running containers have loaded
+After=docker.service podman.socket
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/lib/vulnflow-agent/vulnflow-agent.py --sample
+Environment=PYTHONUNBUFFERED=1
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=10min
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes

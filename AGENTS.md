@@ -25,7 +25,10 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   images' Go binaries out of running containers (`docker cp`, never exec) and runs
   govulncheck on the copies as `nobody`, or as the binary's owner, never as root
   (`container_go_check`); for rootless podman every step runs as that user (root never
-  parses what a user made). Each host has its own DT team
+  parses what a user made). And a root sampler (`--sample`, `vulnflow-agent-sample.timer`,
+  on every host whose bundle scans containers) reads container processes'
+  `/proc/<pid>/maps` and writes only `/var/lib/vulnflow-agent/loaded.json`: no syft, no
+  copy, no key; the daily run (user or root) maps the paths to packages. Each host has its own DT team
   `agent-<host>` with only `BOM_UPLOAD` + `PROJECT_CREATION_UPLOAD`, and DT's portfolio access
   control (`dt-acl`, `machines.acl_wanted`) limits it to its own projects. Mapping needs the
   admin login on the host: never give a container's key `ACCESS_MANAGEMENT*` (it can mint

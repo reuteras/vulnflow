@@ -77,6 +77,13 @@ running container and checked as `nobody` (never root); one the container change
 runtime is skipped; for rootless podman every step runs as the container's user.
 docs/reachability.md has the design.
 
+Loaded libraries (#225, phase 3): `--sample` (root, vulnflow-agent-sample.timer, every 2 h)
+reads /proc/<pid>/maps of every container process and records the mapped files per image
+ID in /var/lib/vulnflow-agent/loaded.json; nothing else. The daily run maps them to the
+packages that ship a shared library, using syft's file lists from the same scan
+(`-o syft-json`), and adds a `vulnflow-loaded` data component to the image's SBOM with the
+packages never seen loaded. The server decides what that means (holdback.py).
+
 Upstream behaviour relied on: `syft scan ... -o cyclonedx-json -q` writes the SBOM to stdout,
 SYFT_FILE_METADATA_SELECTION=none stops the `file` components (syft 1.57.2), and the
 `podman:` source talks to the podman API socket;
@@ -299,9 +306,25 @@ def run(
     return r.returncode, stdout, r.stderr.decode("utf-8", "replace")
 
 
-def syft(target: str, extra: tuple[str, ...] = (), as_pw: pwd.struct_passwd | None = None) -> list[Doc]:
+class PackageFiles:
+    """syft's file lists of the packages that ship a shared library (package_files), or
+    why there are none."""
+
+    def __init__(self) -> None:
+        self.packages: dict[str, set[str]] = {}
+        self.error = ""
+
+
+def syft(
+    target: str,
+    extra: tuple[str, ...] = (),
+    as_pw: pwd.struct_passwd | None = None,
+    files: PackageFiles | None = None,
+) -> list[Doc]:
     """syft's SBOM of target. as_pw: run it as that user (as root, for what a user made: a
-    rootless image is that user's, so root doesn't parse it)."""
+    rootless image is that user's, so root doesn't parse it). files: filled with the
+    packages that ship a shared library and their files (package_files), from a second
+    output of the same run (syft-json); not with as_pw."""
     exe = which("syft")
     if not exe:
         raise ScanError("syft not installed")
@@ -316,7 +339,15 @@ def syft(target: str, extra: tuple[str, ...] = (), as_pw: pwd.struct_passwd | No
         # no -q: under -q syft exits 1 without a word on stderr, even for "no space left on
         # device"; without it a successful scan writes nothing there either
         argv = [exe, "scan", target, *extra, "-o", "cyclonedx-json"]
+        listing = Path(work) / "files.json"
+        if files is not None and as_pw is None:
+            argv += ["-o", f"syft-json={listing}"]
         code, out, err = run(argv, env=env, **kw)
+        if code == 0 and files is not None and as_pw is None:
+            try:
+                files.packages = package_files(json.loads(listing.read_text(encoding="utf-8")))
+            except (OSError, ValueError) as e:  # the SBOM is still good
+                files.error = f"syft-json: {e}"
     finally:
         shutil.rmtree(work, ignore_errors=True)
     if code != 0:
@@ -1336,13 +1367,9 @@ def as_user(pw: pwd.struct_passwd) -> dict[str, Any]:
     return {"user": pw.pw_uid, "group": pw.pw_gid, "extra_groups": [], "env": env, "cwd": "/"}
 
 
-def running_images() -> tuple[list[tuple[str, str, str, str]], list[str]]:
-    """(source, image, image ID, container) for every running container of docker, root's
-    podman and each user's rootless podman, each image once (first source wins), runner job
-    containers left out; plus the errors of a source that could not be listed. source is
-    "docker", "podman" or "podman@<user>". The image ID is the one the container runs, ""
-    when it could not be read (then the name is scanned); container is one that runs it
-    (container_go_check copies its Go binaries out of it)."""
+def container_sources() -> list[tuple[str, str, dict[str, Any]]]:
+    """(source, runtime, run() keywords): docker, root's podman and each user's rootless
+    podman (source podman@<user>)."""
     sources: list[tuple[str, str, dict[str, Any]]] = []
     docker, podman = which("docker"), which("podman")
     if docker and not (podman and is_podman_shim(docker)):
@@ -1352,20 +1379,40 @@ def running_images() -> tuple[list[tuple[str, str, str, str]], list[str]]:
         sources += [(f"podman@{pw.pw_name}", podman, as_user(pw)) for pw in rootless_podman_users()]
     if not sources:
         raise ScanError("neither docker nor podman is installed")
+    return sources
+
+
+def list_containers(exe: str, kw: dict[str, Any]) -> list[tuple[str, str]]:
+    """(container ID as `ps` shows it, image name) of the running containers, runner job
+    containers left out."""
+    fmt = "{{.ID}}\t{{.Names}}\t{{.Image}}"
+    code, out, err = run([exe, "ps", "--format", fmt], timeout=120, **kw)
+    if code != 0:
+        raise ScanError(f"ps failed ({code}): {err.strip()[:300]}")
+    found: list[tuple[str, str]] = []
+    for line in out.splitlines():
+        cid, _, rest = line.strip().partition("\t")
+        names, _, ref = rest.rpartition("\t")
+        if cid and ref and not RUNNER_JOB_RE.search(names):
+            found.append((cid, ref))
+    return found
+
+
+def running_images() -> tuple[list[tuple[str, str, str, str]], list[str]]:
+    """(source, image, image ID, container) for every running container of docker, root's
+    podman and each user's rootless podman, each image once (first source wins), runner job
+    containers left out; plus the errors of a source that could not be listed. source is
+    "docker", "podman" or "podman@<user>". The image ID is the one the container runs, ""
+    when it could not be read (then the name is scanned); container is one that runs it
+    (container_go_check copies its Go binaries out of it)."""
     images: dict[str, tuple[str, str, str]] = {}
     errors: list[str] = []
-    for source, exe, kw in sources:
-        fmt = "{{.ID}}\t{{.Names}}\t{{.Image}}"
-        code, out, err = run([exe, "ps", "--format", fmt], timeout=120, **kw)
-        if code != 0:
-            errors.append(f"{source} ps failed ({code}): {err.strip()[:300]}")
+    for source, exe, kw in container_sources():
+        try:
+            found = list_containers(exe, kw)
+        except ScanError as e:
+            errors.append(f"{source} {e}")
             continue
-        found: list[tuple[str, str]] = []
-        for line in out.splitlines():
-            cid, _, rest = line.strip().partition("\t")
-            names, _, ref = rest.rpartition("\t")
-            if cid and ref and not RUNNER_JOB_RE.search(names):
-                found.append((cid, ref))
         ids = container_image_ids(exe, [cid for cid, _ in found], kw)
         for cid, ref in found:
             images.setdefault(ref, (source, ids.get(cid, ""), cid))
@@ -1400,7 +1447,9 @@ def container_image_ids(exe: str, containers: list[str], kw: dict[str, Any]) -> 
 IMAGE_ID_RE = re.compile(r"^(?:sha256:)?[0-9a-f]{12}(?:[0-9a-f]{52})?$")
 
 
-def scan_image(source: str, ref: str, image_id: str = "") -> list[Doc]:
+def scan_image(
+    source: str, ref: str, image_id: str = "", files: PackageFiles | None = None
+) -> list[Doc]:
     """The SBOM of the image a container runs: image_id when known (see container_image_ids), else
     the name ref. syft reads docker's and root's podman's images through their sockets; a
     user's rootless image is exported by that user as an OCI archive on stdout into a file
@@ -1417,13 +1466,15 @@ def scan_image(source: str, ref: str, image_id: str = "") -> list[Doc]:
     target = image_id or ref
     if not user:
         try:
-            return syft(f"{runtime}:{target}")
+            return syft(f"{runtime}:{target}", files=files)
         except ScanError as e:
             raise ScanError(f"{e}; {PODMAN_SOCKET_HINT}" if runtime == "podman" else str(e)) from e
     podman = which("podman")
     if not podman:
         raise ScanError("podman not installed")
     pw = pwd.getpwnam(user)
+    if files is not None:  # its file list would be the user's syft's output
+        files.error = "rootless podman: not judged yet"
     d = Path(tempfile.mkdtemp(prefix="vulnflow-agent-", dir=ARCHIVE_DIR))
     try:
         archive = d / "image.tar"
@@ -1542,10 +1593,13 @@ def collect_containers(cfg: Doc) -> tuple[list[Result], list[str]]:
     results: list[Result] = []
     images, problems = running_images()
     errors = [f"containers on {cfg.get('host')}: {p}" for p in problems]
+    state = load_loaded() if LOADED_STATE.is_file() else None  # the sampler's (Linux)
     for source, ref, image_id, cid in images:
         name, version = split_image(ref)
+        files = PackageFiles() if state is not None else None
         try:
-            docs = version_from_tag(no_kernel_packages(scan_image(source, ref, image_id)), name, version)
+            scanned = scan_image(source, ref, image_id, files)
+            docs = version_from_tag(no_kernel_packages(scanned), name, version)
         except ScanError as e:
             errors.append(f"container:{name}: {e}")
             continue
@@ -1558,6 +1612,11 @@ def collect_containers(cfg: Doc) -> tuple[list[Result], list[str]]:
         )
         if cfg.get("govulncheck"):  # a failure is a note, never a failed upload
             r.notes = container_go_check(cfg, source, cid, docs, sbom)
+        if state is not None and files is not None:
+            loaded, note = loaded_component(files, image_id, state)
+            if loaded is not None:
+                sbom["components"].append(loaded)
+            r.notes.append(note)
         results.append(r)
     return results, errors
 
@@ -1722,6 +1781,301 @@ def container_go_check(cfg: Doc, source: str, cid: str, docs: list[Doc], sbom: D
     return [f"govulncheck: {n} Go module(s) checked in {len(copies)} binary(ies)", *notes]
 
 
+# ------------------------------------------------------------ loaded libraries (#225)
+# Which packages of an image a running container has loaded. The root sampler
+# (`--sample`, vulnflow-agent-sample.timer, every 2 h) reads /proc/<pid>/maps of every
+# container process and keeps, per image ID, the files mapped so far in LOADED_STATE.
+# It needs nothing else: no syft, no copy out of the container, no key. The daily run maps
+# those paths to packages with syft's file lists of the same scan (package_files) and adds
+# a `vulnflow-loaded` data component to the image's SBOM (loaded_component). Whether a
+# package counts as "not loaded" (7 days, 3 samples) is the server's call (holdback.py).
+LOADED_STATE = Path("/var/lib/vulnflow-agent/loaded.json")
+LOADED_FORMAT = 1
+LOADED_KEEP_DAYS = 30  # an image no sample saw for this long is forgotten
+LOADED_PATHS_MAX = 20000  # per image
+LOADED_TRIGGER_DAYS = 7  # a path first seen after this long may bring a finding back
+LOADED_COMPONENT = "vulnflow-loaded"
+LOADED_PREFIX = "vulnflow:loaded:"
+LOADED_VALUE_MAX = 1000  # DT 5.2.2 keeps 1024 characters per property value
+CONTAINER_ID_RE = re.compile(r"[0-9a-f]{64}")
+NOT_MAPPED = ("/dev/", "/proc/", "/sys/", "/memfd:")
+ROOT_CONFIG = Path("/etc/vulnflow-agent-root/config.json")
+
+
+def _shared_library(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    return name.endswith(".so") or ".so." in name
+
+
+def purl_key(purl: str) -> str:
+    """A package URL without qualifiers or subpath: `pkg:deb/debian/libssl3t64@3.5.1-1`."""
+    return purl.split("?", 1)[0].split("#", 1)[0]
+
+
+def package_files(doc: Doc) -> dict[str, set[str]]:
+    """{purl: files} from syft-json for the packages that ship a shared library: only for
+    those does /proc/<pid>/maps say whether they are used (scripts and data are read, not
+    mapped). Paths are folded for usrmerge (_usr)."""
+    out: dict[str, set[str]] = {}
+    for a in doc.get("artifacts") or []:
+        if not isinstance(a, dict) or not a.get("purl"):
+            continue
+        listed = (a.get("metadata") or {}).get("files") if isinstance(a.get("metadata"), dict) else None
+        paths = {
+            _usr("/" + str(f.get("path") or "").lstrip("/"))
+            for f in listed or []
+            if isinstance(f, dict) and f.get("path")
+        }
+        if any(_shared_library(x) for x in paths):
+            out.setdefault(str(a["purl"]), set()).update(paths)
+    return out
+
+
+def _same_program(name: str, running: str) -> bool:
+    """`python3` names the running `python3.11`, `/usr/bin/miniflux` the running `miniflux`."""
+    name, running = name.rsplit("/", 1)[-1], running.rsplit("/", 1)[-1]
+    rest = running[len(name) :] if name and running.startswith(name) else None
+    return rest is not None and (rest == "" or re.fullmatch(r"[0-9.]+", rest) is not None)
+
+
+def separate_healthcheck(hc: Any, programs: set[str]) -> str:
+    """Why a container's HEALTHCHECK makes its image unjudged, "" when it doesn't: one that
+    runs another program than the container's own (a shell, curl) loads libraries for a
+    moment, between samples. `CMD <a program the container runs> ...` is fine; programs:
+    the container's `.Path` and its processes' executables."""
+    test = hc.get("Test") if isinstance(hc, dict) else None
+    if not isinstance(test, list) or not test or test[0] == "NONE":
+        return ""
+    if test[0] == "CMD" and len(test) > 1:
+        exe = str(test[1])
+        if any(_same_program(exe, p) for p in programs if p):
+            return ""
+        return f"healthcheck runs {exe[:80]}"
+    return f"healthcheck runs {' '.join(str(x) for x in test[1:])[:80] or test[0]}"
+
+
+def mapped_paths(maps: str) -> set[str]:
+    """The files in a /proc/<pid>/maps text, as the container sees them (checked on docker
+    and podman, 2026-12-08: paths relative to the container's root), usrmerge-folded."""
+    out = set()
+    for line in maps.splitlines():
+        parts = line.split(None, 5)
+        if len(parts) < 6 or not parts[5].startswith("/"):
+            continue  # anonymous, [heap], [stack], [vdso]
+        path = parts[5]
+        if path.endswith(" (deleted)"):
+            path = path[: -len(" (deleted)")]
+        if not path.startswith(NOT_MAPPED):
+            out.add(_usr(path))
+    return out
+
+
+def container_pids(ids: set[str], proc: Path = Path("/proc")) -> dict[str, list[int]]:
+    """{container ID: its processes}, from each process's cgroup, which names the full ID
+    (`docker-<id>.scope`, `libpod-<id>.scope`, rootless podman's too)."""
+    out: dict[str, list[int]] = {}
+    for d in proc.iterdir():
+        if not d.name.isdigit():
+            continue
+        try:
+            cgroup = (d / "cgroup").read_text()
+        except OSError:
+            continue  # the process ended
+        for cid in CONTAINER_ID_RE.findall(cgroup):
+            if cid in ids:
+                out.setdefault(cid, []).append(int(d.name))
+                break
+    return out
+
+
+def sample_containers() -> tuple[dict[str, tuple[str, Any, str]], list[str]]:
+    """({full container ID: (image ID, healthcheck, .Path)}, errors) of every running
+    container of every source."""
+    found: dict[str, tuple[str, Any, str]] = {}
+    errors: list[str] = []
+    for source, exe, kw in container_sources():
+        try:
+            cids = [cid for cid, _ in list_containers(exe, kw)]
+        except ScanError as e:
+            errors.append(f"{source} {e}")
+            continue
+        if not cids:
+            continue
+        # docker's templates fail on a missing map key (a container without a healthcheck,
+        # seen 2026-12-08), `index` doesn't; podman's .Config is a struct, which index can't
+        # take
+        hc = '(index .Config "Healthcheck")' if source == "docker" else ".Config.Healthcheck"
+        fmt = "{{.Id}}\t{{.Image}}\t{{json " + hc + "}}\t{{.Path}}"
+        code, out, err = run([exe, "inspect", "--format", fmt, *cids], timeout=120, **kw)
+        if code != 0:
+            errors.append(f"{source} inspect failed ({code}): {err.strip()[:300]}")
+            continue
+        for line in out.splitlines():
+            parts = line.strip().split("\t")
+            if len(parts) != 4 or not CONTAINER_ID_RE.fullmatch(parts[0]):
+                continue
+            try:
+                check = json.loads(parts[2])
+            except ValueError:
+                check = {"Test": ["?"]}
+            found[parts[0]] = (parts[1], check, parts[3])
+    return found, errors
+
+
+def load_loaded(path: Path | None = None) -> Doc:
+    path = path or LOADED_STATE
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"format": LOADED_FORMAT, "images": {}}
+    if not isinstance(doc, dict) or doc.get("format") != LOADED_FORMAT:
+        return {"format": LOADED_FORMAT, "images": {}}
+    if not isinstance(doc.get("images"), dict):
+        doc["images"] = {}
+    return doc
+
+
+def record_sample(
+    state: Doc,
+    containers: dict[str, tuple[str, str]],
+    seen: dict[str, set[str]],
+    now: float,
+) -> list[str]:
+    """Add one sample to state: seen = {container ID: files its processes map}. Several
+    containers of one image are one sample of it. Returns the images that were sampled for
+    at least LOADED_TRIGGER_DAYS and mapped a file for the first time (a package that may
+    have been held back is loaded now)."""
+    images: dict[str, Doc] = state["images"]
+    by_image: dict[str, set[str]] = {}
+    unjudged: dict[str, str] = {}
+    for cid, paths in seen.items():
+        image, why = containers[cid]
+        by_image.setdefault(image, set()).update(paths)
+        if why:
+            unjudged.setdefault(image, why)
+    new_files = []
+    for image, paths in by_image.items():
+        e = images.setdefault(image, {"first": int(now), "samples": 0, "paths": {}})
+        known: dict[str, int] = e["paths"]
+        fresh = paths - known.keys()
+        if fresh and e["samples"] and now - e["first"] >= LOADED_TRIGGER_DAYS * 86400:
+            new_files.append(image)
+        for x in paths:
+            if x in known or len(known) < LOADED_PATHS_MAX:
+                known[x] = int(now)
+        e["samples"] += 1
+        e["last"] = int(now)
+        if image in unjudged and not e.get("unjudged"):
+            e["unjudged"] = unjudged[image]  # for the image's life: it ran then
+    for image in [i for i, e in images.items() if now - e.get("last", 0) > LOADED_KEEP_DAYS * 86400]:
+        del images[image]
+    return sorted(new_files)
+
+
+def write_loaded(state: Doc, path: Path | None = None) -> None:
+    """Root's file, readable by the user instance (which maps the paths to packages)."""
+    path = path or LOADED_STATE
+    path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    os.chmod(path.parent, 0o755)  # noqa: S103 - the user instance reads the file
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(state, fh, separators=(",", ":"))
+    os.replace(tmp, path)
+
+
+def sample(proc: Path = Path("/proc"), path: Path | None = None) -> int:
+    """`--sample`: one sample of what the running containers have loaded (root only)."""
+    if sys.platform != "linux" or os.geteuid() != 0:
+        print("--sample runs as root on Linux (vulnflow-agent-sample.service)", file=sys.stderr)
+        return 2
+    try:
+        containers, errors = sample_containers()
+    except ScanError as e:
+        print(f"  FAIL  {e}")
+        return 1
+    pids = container_pids(set(containers), proc)
+    seen: dict[str, set[str]] = {}
+    programs: dict[str, set[str]] = {}
+    for cid, ps in pids.items():
+        for pid in ps:
+            try:
+                maps = (proc / str(pid) / "maps").read_text(errors="replace")
+            except OSError:
+                continue  # ended, or a kernel thread
+            seen.setdefault(cid, set()).update(mapped_paths(maps))
+            try:  # the executable, as the container sees it (like maps)
+                exe = os.readlink(str(proc / str(pid) / "exe"))
+                programs.setdefault(cid, set()).add(exe.replace(" (deleted)", ""))
+            except OSError:
+                continue
+    judged = {
+        cid: (image, separate_healthcheck(check, {entry, *programs.get(cid, set())}))
+        for cid, (image, check, entry) in containers.items()
+    }
+    state = load_loaded(path)
+    new_files = record_sample(state, judged, seen, time.time())
+    write_loaded(state, path)
+    print(f"  ok    sampled {len(seen)} of {len(containers)} container(s)")
+    if new_files:
+        unit = "vulnflow-agent-root.service" if ROOT_CONFIG.exists() else "vulnflow-agent.service"
+        code, _, err = run(["systemctl", "start", "--no-block", unit], timeout=60)
+        what = "started" if code == 0 else f"could not start ({err.strip()[:200]})"
+        print(f"  ok    {len(new_files)} image(s) loaded a file for the first time: {what} {unit}")
+    for e in errors:
+        print(f"  FAIL  {e}")
+    return 1 if errors else 0
+
+
+def _chunks(items: list[str], limit: int = LOADED_VALUE_MAX) -> list[str]:
+    out: list[str] = []
+    cur = ""
+    for x in items:
+        if cur and len(cur) + 1 + len(x) > limit:
+            out.append(cur)
+            cur = ""
+        cur = f"{cur} {x}" if cur else x
+    if cur:
+        out.append(cur)
+    return out
+
+
+def loaded_component(files: PackageFiles, image_id: str, state: Doc) -> tuple[Doc | None, str]:
+    """(the `vulnflow-loaded` data component, a note). Its properties: `window` =
+    `<samples> <first sample day> <last sample day>`; then either `unjudged` (why) or
+    `judged` (how many packages ship a shared library) and `never:<n>`, the purls (without
+    qualifiers) of those none of whose files any sample saw mapped. No component before the
+    first sample of the image."""
+    e = (state.get("images") or {}).get(image_id) if image_id else None
+    if not isinstance(e, dict) or not e.get("samples"):
+        return None, "loaded: no sample of this image yet"
+
+    def day(t: Any) -> str:
+        return time.strftime("%Y-%m-%d", time.gmtime(int(t or 0)))
+
+    props = [
+        {
+            "name": LOADED_PREFIX + "window",
+            "value": f"{e['samples']} {day(e.get('first'))} {day(e.get('last'))}",
+        }
+    ]
+    why = str(e.get("unjudged") or "") or files.error
+    if why:
+        props.append({"name": LOADED_PREFIX + "unjudged", "value": why[:LOADED_VALUE_MAX]})
+        note = f"loaded: not judged ({why})"
+    else:
+        seen = set((e.get("paths") or {}).keys())
+        never = sorted({purl_key(p) for p, fs in files.packages.items() if not fs & seen})
+        props.append({"name": LOADED_PREFIX + "judged", "value": str(len(files.packages))})
+        props += [
+            {"name": f"{LOADED_PREFIX}never:{i}", "value": v} for i, v in enumerate(_chunks(never))
+        ]
+        n, judged = e["samples"], len(files.packages)
+        note = f"loaded: {len(never)} of {judged} package(s) never seen loaded in {n} sample(s)"
+    comp = {"type": "data", "bom-ref": LOADED_COMPONENT, "name": LOADED_COMPONENT, "properties": props}
+    return comp, note
+
+
 def project_version(tag: str, cfg: Doc) -> str:
     """A container project's version: the image tag and the host, `1.31.10-alpine+hetzner`.
 
@@ -1804,7 +2158,14 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--out", type=Path, help="write the SBOMs to this directory instead of uploading")
     # internal: copy_out runs this as a rootless container's user
     mode.add_argument("--extract-one", nargs=2, metavar=("TAR", "DEST"), help=argparse.SUPPRESS)
+    mode.add_argument(
+        "--sample",
+        action="store_true",
+        help="record which files the running containers have loaded (root, Linux; no config)",
+    )
     a = ap.parse_args(argv)
+    if a.sample:
+        return sample()
     if a.extract_one:
         try:
             extract_one(Path(a.extract_one[0]), Path(a.extract_one[1]))

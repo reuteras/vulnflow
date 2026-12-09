@@ -23,6 +23,9 @@
 # and with config-root.json, the root instance that scans only containers:
 #   /etc/vulnflow-agent-root/config.json + key               root, 700/600
 #   /etc/systemd/system/vulnflow-agent-root.{service,timer}
+# and when either config scans containers, the root sampler (#225) that records which
+# files the containers have loaded (in /var/lib/vulnflow-agent/loaded.json):
+#   /etc/systemd/system/vulnflow-agent-sample.{service,timer}
 set -euo pipefail
 umask 077
 
@@ -40,11 +43,11 @@ die() {
 [[ $EUID -ne 0 ]] || die "run as the user the agent should run as, not as root or with sudo"
 
 if [[ "${1:-}" == --uninstall ]]; then
-  for u in vulnflow-agent vulnflow-agent-root; do
+  for u in vulnflow-agent vulnflow-agent-root vulnflow-agent-sample; do
     sudo systemctl disable --now "$u.timer" 2>/dev/null || true
     sudo rm -f "$UNITS/$u.service" "$UNITS/$u.timer"
   done
-  sudo rm -rf "$UNITS/vulnflow-agent.service.d" "$LIB" "$CONF" "$CONF_ROOT"
+  sudo rm -rf "$UNITS/vulnflow-agent.service.d" "$LIB" "$CONF" "$CONF_ROOT" /var/lib/vulnflow-agent
   sudo systemctl daemon-reload
   echo "removed the vulnflow agent (revoke its key on the server: python3 -m vulnflow agent-revoke <host>)"
   exit 0
@@ -116,8 +119,25 @@ else
   sudo rm -rf "$UNITS/vulnflow-agent-root.service" "$UNITS/vulnflow-agent-root.timer" "$CONF_ROOT"
 fi
 
+if /usr/bin/python3 -I - "$bundle" <<'EOF'; then
+import json, os, sys
+d = sys.argv[1]
+for name in ("config.json", "config-root.json"):
+    f = os.path.join(d, name)
+    if os.path.exists(f) and json.load(open(f, encoding="utf-8")).get("containers"):
+        sys.exit(0)
+sys.exit(1)
+EOF
+  sudo install -m 644 -o root -g root "$tmp/deploy/agent/vulnflow-agent-sample.service" \
+    "$tmp/deploy/agent/vulnflow-agent-sample.timer" "$UNITS/"
+  timers="$timers vulnflow-agent-sample.timer"
+else
+  sudo systemctl disable --now vulnflow-agent-sample.timer 2>/dev/null || true
+  sudo rm -f "$UNITS/vulnflow-agent-sample.service" "$UNITS/vulnflow-agent-sample.timer"
+fi
+
 sudo systemctl daemon-reload
-# shellcheck disable=SC2086 # one or two unit names
+# shellcheck disable=SC2086 # up to three unit names
 sudo systemctl enable --now $timers
 
 command -v syft >/dev/null || echo "note: syft not found in your PATH; the system, languages and containers scans need it"
