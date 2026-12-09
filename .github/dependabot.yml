@@ -4,9 +4,7 @@ updates:
   # Python dev tools (uv.lock); vulnflow has no runtime dependencies today
   - package-ecosystem: "uv"
     directory: "/"
-    # The uv updater also picks up webapp/requirements.txt from here and bumps only that
-    # file, which makes the "Start page (webapp)" export check fail (#201).
-    # The /webapp entry below owns the webapp manifest and lockfile.
+    # The /webapp entry owns that project's manifest and lockfile.
     exclude-paths:
       - "webapp/**"
     schedule:
@@ -48,12 +46,9 @@ updates:
           - "*"
 
   # The start page's runtime dependencies (webapp/uv.lock: Flask, Authlib, ...): reviewed by
-  # hand, never auto-merged. After a bump, re-export webapp/requirements.txt (CI checks it).
+  # hand, never auto-merged.
   - package-ecosystem: "uv"
     directory: "/webapp"
-    # This file is generated from uv.lock. Exclude it from dependency discovery.
-    exclude-paths:
-      - "requirements.txt"
     schedule:
       interval: "daily"
     cooldown:

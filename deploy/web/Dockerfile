@@ -1,7 +1,7 @@
 # vulnflow's start page with tsidp login and the config view (#140): webapp/vulnflow_web,
 # served by gunicorn. Its own image so the vulnflow package and the glue image stay free
-# of dependencies; the pins and hashes are in webapp/uv.lock (exported to
-# webapp/requirements.txt). Same base images and layout as deploy/Dockerfile: a uv-managed
+# of dependencies; the build exports the pins and hashes from webapp/uv.lock.
+# Same base images and layout as deploy/Dockerfile: a uv-managed
 # Python and a venv built on Debian, run on Chainguard's glibc-dynamic.
 FROM ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af AS uv
 
@@ -13,10 +13,12 @@ ENV UV_PYTHON=3.15 \
     UV_LINK_MODE=copy
 # --require-hashes: only the exact files in the lock; --only-binary: wheels only, so no
 # package's build scripts run here
-COPY webapp/requirements.txt /tmp/requirements.txt
+COPY webapp/pyproject.toml webapp/uv.lock /tmp/webapp/
 RUN --mount=type=bind,from=uv,source=/uv,target=/bin/uv \
     uv python install \
  && uv venv /venv \
+ && uv export --project /tmp/webapp --frozen --no-dev --no-emit-project \
+      --format requirements-txt --output-file /tmp/requirements.txt --quiet \
  && uv pip install --python /venv/bin/python --require-hashes --no-deps \
       --only-binary :all: -r /tmp/requirements.txt \
  && rm /tmp/requirements.txt

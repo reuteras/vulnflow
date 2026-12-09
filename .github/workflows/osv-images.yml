@@ -24,7 +24,8 @@ name: osv-images
   pull_request:
     paths:
       - "**/Dockerfile"
-      - "webapp/requirements.txt"
+      - "webapp/pyproject.toml"
+      - "webapp/uv.lock"
       - ".github/workflows/osv-images.yml"
       - ".github/osv-scanner/Dockerfile"
       - ".github/osv-scanner/osv-scanner.toml"

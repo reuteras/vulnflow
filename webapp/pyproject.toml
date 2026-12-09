@@ -1,8 +1,6 @@
 # The start page with tsidp login and the config view (#140). Its own image
 # (deploy/web/Dockerfile) and lockfile: the vulnflow package itself stays dependency-free.
-# After changing the lock, re-export the image's hashed requirements (CI checks they match):
-#   uv export --project webapp --frozen --no-dev --no-emit-project \
-#     --format requirements-txt -o webapp/requirements.txt
+# The image build exports its hashed requirements from this lockfile.
 [project]
 name = "vulnflow-web"
 version = "0.1.0"
