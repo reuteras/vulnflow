@@ -60,7 +60,9 @@ listed there apply; this file explains them.
   `DT_API_KEY`, like `github-sboms`; re-upload at least daily or `prune` retires them.
 - `prune` (`vulnflow/prune.py`, run by every `dt2dojo` round) carries analyses to new project
   versions and deactivates stale ones with its own team `vulnflow-maintenance`
-  (`DT_MAINTENANCE_API_KEY`). The glue team `vulnflow` stays read-only: don't give it
+  (`DT_MAINTENANCE_API_KEY`). It never carries a decision that rests on an SBOM property
+  (`triage.sbom_claim`), and reopens such copies, and such originals outside agent projects
+  (`_retire_claims`; the round passes `machines.agent_project`). The glue team `vulnflow` stays read-only: don't give it
   `VULNERABILITY_ANALYSIS` or `PORTFOLIO_MANAGEMENT`.
 - Duplicates (`vulnflow/duplicates.py`, every `dt2dojo` round after `prune`, maintenance
   key): OSV's PyPI data has a PYSEC and a GHSA record per issue, so DT makes two findings.
@@ -68,6 +70,8 @@ listed there apply; this file explains them.
   findings whose ids alias each other on one component are an alias group, one stays open
   and the rest are suppressed with state NOT_SET and a "Duplicate of" comment. Groups
   somebody triaged are left alone; `data/duplicates.json` records what vulnflow suppressed.
+  A decision that rests on an SBOM property is never copied to an alias (go-reach and
+  brew-backports match aliases themselves, and a copy would be outside their ledger).
   `stats` counts per alias group via the same `alias_groups`.
 - Fixes (#208, `vulnflow/fixes.py`, `vulnflow fixes`, the report's first findings section and
   the TUI's tab 5): open findings grouped by the change that closes them (Debian package on
@@ -92,9 +96,11 @@ listed there apply; this file explains them.
   `machines.toml`, the agent's `go_check` runs govulncheck on each Go binary (offline, against
   the whole vulndb zip cached a day; never its online mode, which asks per module) and adds
   `vulnflow:govulncheck:*` properties; `vulnflow/goreach.py` (`go-reach`, dt2dojo round after
-  brew-backports, only with `VULNFLOW_GO_REACH=1`) closes module/package level and reopens
-  what it closed when a later scan says symbol. Never close on `symbol` or on a module with
-  an unscanned binary. Container images (#225): `container_go_check` copies each image's Go
+  brew-backports, only with `VULNFLOW_GO_REACH=1`) closes module/package level on agent
+  projects only (`trusted`, `machines.agent_project`) and reopens what it closed when a
+  later scan says symbol, the module has no `scanned` any more, or the project is no
+  longer an agent's. Never close on `symbol` or on a module with an unscanned binary, never
+  outside an agent project, never carry or copy the decision (`triage.sbom_claim`). Container images (#225): `container_go_check` copies each image's Go
   binaries out of the running container (`docker cp -L … -`; podman's cp has no `-L`; tar read by data, never
   extracted by name; a path `docker diff` lists as added or deleted is unscanned, a changed one counts only with the image's build info, `same_build`) and runs govulncheck on the
   copies, in the root instance as `nobody` or the binary's owner, never root
@@ -168,8 +174,10 @@ listed there apply; this file explains them.
   `debian-auto`): the agent keeps Homebrew's version without `_N` for NVD and adds
   `vulnflow:homebrew:revision` / `vulnflow:homebrew:resolves` (the installed formula's
   `resolves` lines, read from the Cellar, no network); findings whose id or alias is listed
-  become NOT_AFFECTED (CODE_NOT_PRESENT). Never fetch formulae per package: that would tell
-  GitHub what the hosts run.
+  become NOT_AFFECTED (CODE_NOT_PRESENT), on agent projects only (`machines.agent_project`;
+  elsewhere the property is the uploader's claim) and never carried or copied
+  (`triage.sbom_claim`). Never fetch formulae per package: that would tell GitHub what the
+  hosts run.
 - Debian tracker verdicts (`vulnflow/debauto.py`, `debian-auto`, every `dt2dojo` round
   between `prune` and the triage rules, maintenance key): a package update is a new DT
   component, so the round marks `fixed` rows NOT_AFFECTED and carries a person's accepted

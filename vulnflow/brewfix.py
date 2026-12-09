@@ -14,10 +14,17 @@ that's what the agent's Homebrew components are) and marks a finding NOT_AFFECTE
 (CODE_NOT_PRESENT) when its id or one of its aliases is in the list, through
 `triage.apply_ignores` (same ledger as `ignore`). Nothing is fetched from Homebrew: hosts
 whose agent predates this send no property, and nothing changes for them.
+
+Only on an agent's own project (`trusted`, machines.agent_project): elsewhere the property
+is whatever the uploader wrote, a claim and not evidence (security audit 2026-12-08,
+finding 1); those findings are counted, not touched. A decision made here is about that
+installed formula, so it is never carried to another version or copied to an alias
+(triage.sbom_claim, which recognises the comment written below: keep them in step).
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -39,6 +46,7 @@ class BrewReport:
     written: list[str] = field(default_factory=list)
     already: int = 0
     kept: int = 0  # somebody else triaged them
+    untrusted: int = 0  # matching findings outside agent projects: not touched
     gone: int = 0  # components replaced by an upload during the round: next round
     errors: list[str] = field(default_factory=list)
 
@@ -60,8 +68,11 @@ def backports(
     apply: bool = False,
     ledger: Path | None = None,
     today: date | None = None,
+    trusted: Callable[[str, str], bool] | None = None,
 ) -> BrewReport:
+    """trusted: machines.agent_project; None trusts no project (closes nothing)."""
     rep = BrewReport()
+    is_agents = trusted or (lambda name, version: False)
     today = today or date.today()
     props: dict[str, tuple[set[str], str]] = {}  # component uuid -> (resolves, revision)
     items: list[IgnoreItem] = []
@@ -103,6 +114,9 @@ def backports(
                 vids = vulnerability_ids(v)
                 hit = sorted((vids | {cve_id(i) for i in vids}) & resolves)
                 if not hit:
+                    continue
+                if not is_agents(p.name, p.version or ""):
+                    rep.untrusted += 1
                     continue
                 installed = f"{c.get('version')}" + (f"_{rev}" if rev else "")
                 items.append(

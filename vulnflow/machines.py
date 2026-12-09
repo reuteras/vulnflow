@@ -118,6 +118,28 @@ def agent_root_config(
     }
 
 
+def agent_project(machines: Machines | None) -> Callable[[str, str], bool]:
+    """Whether a project (name, version) is one of vulnflow's own agents': only on those do
+    the properties the agent computes (govulncheck, Homebrew's `resolves`, loaded libraries)
+    decide anything (go-reach, brew-backports, hold-back). Any other uploader (a CI
+    pipeline, a GitHub release, a hand upload) writes whatever properties it likes, so
+    there they are only claims (security audit 2026-12-08, finding 1).
+
+    Why by name and not by the project's DT teams: DT 5.2.2 never serialises a project's
+    teams (`Project.getAccessTeams` is `@JsonIgnore`); only the ACL endpoints show them, and
+    those need ACCESS_MANAGEMENT, which no dt2dojo key may have (it can mint keys for any
+    team). The names are acl_wanted's agent half, so the same projects portfolio access
+    control lets only that host's agent write once they exist. A key with
+    PROJECT_CREATION_UPLOAD could still create a new project with such a name; what a
+    property decides therefore never leaves its own project (triage.sbom_claim: not
+    carried to other versions, not copied to aliases), so that can only change a project
+    the uploader made up. Without machines.toml nothing is trusted."""
+    if machines is None:
+        return lambda name, version: False
+    wanted = list(acl_wanted(machines, []).values())  # agent teams only, no ci-<name>
+    return lambda name, version: any(match(name, version) for match in wanted)
+
+
 def acl_wanted(machines: Machines, ci_names: list[str]) -> dict[str, Callable[[str, str], bool]]:
     """The projects (name, version) each upload-only DT team may write once portfolio access
     control is on (bootstrap.dt_acl_sync): an agent's host project and code projects (every

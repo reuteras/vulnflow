@@ -58,8 +58,15 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
     per-product upstream release lookup or fetch anything to find a link; rewrite
     `data/fixes.json` **in place**, never rename; never give `web` the tracker, `data/` or a
     DT key for this.
+  - SBOM properties as evidence (`go-reach`, `brew-backports`):
+    only on an agent's project (`machines.agent_project`; anyone else's properties are the
+    uploader's claim), and what they decide never leaves its project: no carry-forward, no
+    alias copy (`triage.sbom_claim`). DT doesn't show a project's teams without
+    ACCESS_MANAGEMENT, which no round key gets. Security audit 2026-12-08.
   - Go reachability (`vulnflow/goreach.py`): never govulncheck's online mode; never close on
-    `symbol` or on a module with an unscanned binary.
+    `symbol` or on a module with an unscanned binary; reopen its own closures when the
+    evidence goes (no `scanned` any more), but not on a DT error or 404. A container
+    verdict must hold for every container of the image (`container_go_check`'s `cids`).
   - VEX (`vulnflow/vex.py`): never DT's own VEX upload, never import `affected`, never fetch
     VEX per image or package.
   - Needs action (`fixes.ACTION_TIER`) and unmapped Go advisories (`vulnflow/gomap.py`: KEV is

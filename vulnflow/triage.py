@@ -38,6 +38,25 @@ from typing import Any
 from .clients import project_label
 from .net import Http
 
+# The comments go-reach and brew-backports write (goreach._comment, brewfix): decisions
+# whose only evidence is a property in the project's own uploaded SBOM. Such a decision is
+# about that one upload's binary or formula, so it must never be carried to another
+# version (prune) or copied to an alias (duplicates); go-reach reopens its own when the
+# evidence goes away. Copies made before 2026-12-09 start with one of the COPY prefixes.
+SBOM_CLAIM_RE = re.compile(
+    r"^(?:govulncheck [^:]*: GO-\d{4}-\d+ |Homebrew \S+ \S+ backports the fix \(its formula resolves )"
+)
+SBOM_COPY_RE = re.compile(r"^(?:Carried forward from .*?: |Same vulnerability as \S+ \(alias\): )")
+
+
+def sbom_claim(reason: str) -> tuple[bool, bool]:
+    """(the reason is go-reach's or brew-backports' own, it is a copy of one)."""
+    copied = False
+    while m := SBOM_COPY_RE.match(reason):
+        reason, copied = reason[m.end() :], True
+    return bool(SBOM_CLAIM_RE.match(reason)), copied
+
+
 log = logging.getLogger(__name__)
 
 STATES = ("NOT_AFFECTED", "FALSE_POSITIVE", "EXPLOITABLE")

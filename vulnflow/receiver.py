@@ -32,6 +32,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socket import socket
 from typing import Any
 
 from .clients import OpenCVE
@@ -43,6 +44,9 @@ from .textsafe import plain
 
 log = logging.getLogger(__name__)
 MAX_BODY = 5 * 1024 * 1024
+# Handler threads at once (ReceiverServer). OpenCVE sends one webhook at a time; the cap only
+# bounds what a peer on the listener's networks can tie up before any token is checked.
+MAX_CONNECTIONS = 32
 
 
 @dataclass
@@ -568,7 +572,40 @@ def make_handler(pipeline: Pipeline, token: str) -> type[BaseHTTPRequestHandler]
     return Handler
 
 
+class ReceiverServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer with at most MAX_CONNECTIONS handler threads. The plain one starts
+    a thread for every connection before reading a byte, so before the token is checked: a
+    peer that can reach the listener (localhost, the OpenCVE and chat networks) could open
+    connections until the process runs out of threads or memory (security audit 2026-12-08,
+    finding 6). Over the cap a connection is closed at once; the socket timeout in
+    make_handler still bounds how long an admitted one can idle."""
+
+    def __init__(self, address: tuple[str, int], handler: type[BaseHTTPRequestHandler]):
+        self.slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
+        super().__init__(address, handler)
+
+    def process_request(
+        self, request: socket | tuple[bytes, socket], client_address: tuple[str, int]
+    ) -> None:
+        if not self.slots.acquire(blocking=False):  # before the thread, so before any parsing
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except Exception:  # the thread didn't start: it won't release the slot
+            self.slots.release()
+            raise
+
+    def process_request_thread(
+        self, request: socket | tuple[bytes, socket], client_address: tuple[str, int]
+    ) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+
 def serve(pipeline: Pipeline, token: str, host: str, port: int) -> None:
-    httpd = ThreadingHTTPServer((host, port), make_handler(pipeline, token))
+    httpd = ReceiverServer((host, port), make_handler(pipeline, token))
     log.info("listening on http://%s:%d/opencve", host, port)
     httpd.serve_forever()

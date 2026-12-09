@@ -101,10 +101,31 @@ maintenance key, only with `VULNFLOW_GO_REACH=1`):
   (same ledger as `ignore`, comment `govulncheck <version> db <date>: …`). Findings
   somebody else triaged are left alone. KEV findings are closed too: "not in the binary"
   is a fact, not a judgement.
+- Only on an agent's own project (`machines.agent_project`: `host:<host>`, `code:<name>`
+  and `container:…+<host>` for the hosts in `machines.toml`). A CI pipeline or a GitHub
+  release can put any `vulnflow:govulncheck:*` property in its SBOM; there it is a claim,
+  and the finding is counted (`untrusted`) but left alone (security audit 2026-12-08,
+  finding 1). The binding is by name because DT 5.2.2 shows a project's teams only to a
+  key with ACCESS_MANAGEMENT, which no round key gets. A key that may create projects
+  could still make one with an agent-like name, so the second rule is what keeps that
+  harmless: a decision this step makes stays in its project. `prune` doesn't carry it to
+  other versions (the next version's binary may call the function) and `duplicates`
+  doesn't copy it to aliases (`triage.sbom_claim`); copies made before 2026-12-09, and
+  closures on projects that aren't an agent's, are reopened by `prune`.
 - A finding this step closed is opened again (`apply_reverts`, only if nobody changed it
-  since) when a newer upload says `symbol` for it: a rebuilt binary that now calls the
-  function. Dependency-Track 5.2.2 replaces a component's properties on every upload
-  (`ImportBomActivity` → `synchronizeComponentProperties`), so the new level is there.
+  since) when the evidence is gone (finding 3): a newer upload says `symbol` for it (a
+  rebuilt binary that now calls the function), the component has no `scanned` property
+  any more (a binary with the module couldn't be checked, or govulncheck was turned off),
+  or the project is no longer an agent's. Dependency-Track 5.2.2 replaces a component's
+  properties on every upload (`ImportBomActivity` → `synchronizeComponentProperties`), so
+  what's there is the last upload's. A DT error or a 404 (the component was replaced
+  mid-round) is no answer and changes nothing.
+- Containers (finding 2): the verdict goes on the image's project, so it has to hold for
+  every container of the image. `docker diff` runs on each; a binary added or deleted in
+  any of them is unscanned, one changed in a single container is copied from that one and
+  verified (`same_build`), one changed in several is unscanned. When one name runs two
+  image IDs (a rollout, a moved tag) both are scanned into the project, and govulncheck
+  waits until only one runs.
 
 ## Turning it on
 

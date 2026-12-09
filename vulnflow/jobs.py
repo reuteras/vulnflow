@@ -203,14 +203,21 @@ def dt_to_dojo(
     """
     rep = Report()
     if maintenance is not None:
+        from .machines import agent_project
         from .prune import prune
 
-        pr = prune(inv, maintenance, dojo, apply=not dry_run, engagement=engagement)
+        # the projects whose SBOM properties are evidence, not an uploader's claim (#255
+        # review: go-reach, brew-backports and prune's _retire_claims)
+        trusted = agent_project(machines)
+        pr = prune(inv, maintenance, dojo, apply=not dry_run, engagement=engagement, trusted=trusted)
         tag = "[dry-run] " if dry_run else ""
         rep.done += [f"{tag}prune: carried {line}" for line in pr.carried]
         rep.done += [f"{tag}prune: deactivated {line}" for line in pr.deactivated]
         rep.done += [f"{tag}prune: reactivated {line}" for line in pr.reactivated]
         rep.done += [f"{tag}prune: review date passed, shown again: {line}" for line in pr.reopened]
+        rep.done += [
+            f"{tag}prune: SBOM-property decision reopened: {line}" for line in pr.claims_reopened
+        ]
         rep.errors += [f"prune: {e}" for e in pr.errors]
         # Debian tracker verdicts on new package versions (#182), before the rules
         from .debauto import auto_triage
@@ -236,6 +243,7 @@ def dt_to_dojo(
             maintenance,
             apply=not dry_run,
             ledger=data_dir / "ignored.jsonl" if data_dir is not None else None,
+            trusted=trusted,
         )
         deb_writes = [*deb_writes, *bf.written]
         rep.done += [f"{tag}homebrew: {line}" for line in bf.written]
@@ -252,6 +260,7 @@ def dt_to_dojo(
                 maintenance,
                 apply=not dry_run,
                 ledger=data_dir / "ignored.jsonl" if data_dir is not None else None,
+                trusted=trusted,
             )
             deb_writes = [*deb_writes, *gr.written, *gr.reopened]
             rep.done += [f"{tag}go-reach: {line}" for line in [*gr.written, *gr.reopened]]
@@ -310,6 +319,7 @@ def dt_to_dojo(
         analyses_changed = [
             *pr.carried,
             *pr.reopened,
+            *pr.claims_reopened,
             *pr.deactivated,
             *pr.reactivated,
             *deb_writes,
