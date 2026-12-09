@@ -1427,12 +1427,12 @@ def list_containers(exe: str, kw: dict[str, Any]) -> list[tuple[str, str]]:
 
 def running_images() -> tuple[list[tuple[str, str, str, str]], list[str]]:
     """(source, image, image ID, container) for every running container of docker, root's
-    podman and each user's rootless podman, each image once (first source wins), runner job
-    containers left out; plus the errors of a source that could not be listed. source is
-    "docker", "podman" or "podman@<user>". The image ID is the one the container runs, ""
-    when it could not be read (then the name is scanned); container is one that runs it
-    (container_go_check copies its Go binaries out of it)."""
-    images: dict[str, tuple[str, str, str]] = {}
+    podman and each user's rootless podman, runner job containers left out; plus the errors
+    of a source that could not be listed. source is "docker", "podman" or "podman@<user>".
+    The image ID is the one the container runs, "" when it could not be read (then the name
+    is scanned). Every container, not one per image name: collect_containers groups them
+    by project, and one name can run two image IDs (a rollout, a moved tag)."""
+    images: list[tuple[str, str, str, str]] = []
     errors: list[str] = []
     for source, exe, kw in container_sources():
         try:
@@ -1441,9 +1441,8 @@ def running_images() -> tuple[list[tuple[str, str, str, str]], list[str]]:
             errors.append(f"{source} {e}")
             continue
         ids = container_image_ids(exe, [cid for cid, _ in found], kw)
-        for cid, ref in found:
-            images.setdefault(ref, (source, ids.get(cid, ""), cid))
-    return sorted((src, ref, iid, cid) for ref, (src, iid, cid) in images.items()), errors
+        images += [(source, ref, ids.get(cid, ""), cid) for cid, ref in found]
+    return sorted(images), errors
 
 
 def container_image_ids(exe: str, containers: list[str], kw: dict[str, Any]) -> dict[str, str]:
@@ -1621,12 +1620,23 @@ def collect_containers(cfg: Doc) -> tuple[list[Result], list[str]]:
     images, problems = running_images()
     errors = [f"containers on {cfg.get('host')}: {p}" for p in problems]
     state = load_loaded() if LOADED_STATE.is_file() else None  # the sampler's (Linux)
+    # One project per image name and tag (split_image) and host, and the upload replaces
+    # its whole inventory: every image that runs under it must be in it (security audit
+    # 2026-12-08, finding 2). Usually that's one image ID; during a rollout or after a
+    # moved tag it can be two, and then both are scanned and merged.
+    projects: dict[tuple[str, str], dict[tuple[str, str], list[tuple[str, str, str]]]] = {}
     for source, ref, image_id, cid in images:
-        name, version = split_image(ref)
-        files = PackageFiles() if state is not None else None
+        runs = projects.setdefault(split_image(ref), {})
+        runs.setdefault((source, image_id or ref), []).append((ref, image_id, cid))
+    for (name, version), distinct in sorted(projects.items()):
+        single = len(distinct) == 1
+        files = PackageFiles() if state is not None and single else None
+        docs: list[Doc] = []
         try:
-            scanned = scan_image(source, ref, image_id, files)
-            docs = version_from_tag(no_kernel_packages(scanned), name, version)
+            for (source, _), runs in sorted(distinct.items()):
+                ref, image_id, _ = runs[0]
+                docs += no_kernel_packages(scan_image(source, ref, image_id, files))
+            docs = version_from_tag(docs, name, version)
         except ScanError as e:
             errors.append(f"container:{name}: {e}")
             continue
@@ -1637,10 +1647,20 @@ def collect_containers(cfg: Doc) -> tuple[list[Result], list[str]]:
         r = Result(
             f"container:{name}", project_version(version, cfg), sbom, spec["tags"], ["containers"]
         )
+        if not single:
+            # the verdicts below are about one image's files; with two they wait for the
+            # rollout to end (the merged inventory above is still uploaded)
+            r.notes.append(
+                f"{len(distinct)} different images run as {name}:{version}: govulncheck and "
+                "the loaded check wait until one does"
+            )
+            results.append(r)
+            continue
+        (source, _), runs = next(iter(distinct.items()))
         if cfg.get("govulncheck"):  # a failure is a note, never a failed upload
-            r.notes = container_go_check(cfg, source, cid, docs, sbom)
+            r.notes = container_go_check(cfg, source, [cid for _, _, cid in runs], docs, sbom)
         if state is not None and files is not None:
-            loaded, note = loaded_component(files, image_id, state)
+            loaded, note = loaded_component(files, runs[0][1], state)
             if loaded is not None:
                 sbom["components"].append(loaded)
             r.notes.append(note)
@@ -1747,13 +1767,19 @@ def copy_out(
         tar.unlink(missing_ok=True)
 
 
-def container_go_check(cfg: Doc, source: str, cid: str, docs: list[Doc], sbom: Doc) -> list[str]:
+def container_go_check(cfg: Doc, source: str, cids: list[str], docs: list[Doc], sbom: Doc) -> list[str]:
     """Go reachability for a container image (#225): each Go binary syft found in the image
-    is copied out of the running container that runs it and checked like the host's
-    (go_reachability, add_go_reachability), never run. A binary the container added or
-    deleted at runtime (container_changes) counts as unscanned; one it changed is checked,
-    but counts only when its build info is the one syft found in the image (same_build:
-    a change of owner or mode, not a new build). As root,
+    is copied out of a running container of it and checked like the host's
+    (go_reachability, add_go_reachability), never run.
+
+    cids: every running container of this one image (collect_containers): the verdict goes
+    on the image's project, so it must hold for all of them (security audit 2026-12-08,
+    finding 2), and their writable layers can differ. A binary any of them added or
+    deleted at runtime (container_changes) counts as unscanned. One a container changed is
+    copied out of that container and counts only when its build info is the one syft found
+    in the image (same_build: a change of owner or mode, not a new build); changed in more
+    than one container, it counts as unscanned. Otherwise the copy comes from the first
+    container: the others have the image's file. As root,
     govulncheck runs as `nobody` (govulncheck_runner) on copies in a directory only root
     can list.
 
@@ -1762,7 +1788,7 @@ def container_go_check(cfg: Doc, source: str, cid: str, docs: list[Doc], sbom: D
     in a directory of theirs, so root never parses what the user made; govulncheck must be
     one root can trust (root's own, from a root-owned path)."""
     runtime, _, user = source.partition("@")
-    if not cid:
+    if not cids or not all(cids):
         return ["govulncheck: no running container to copy the binaries from"]
     pw: pwd.struct_passwd | None = None
     try:
@@ -1777,7 +1803,8 @@ def container_go_check(cfg: Doc, source: str, cid: str, docs: list[Doc], sbom: D
         rt = which(runtime)
         if not rt:
             raise ScanError(f"{runtime} not found")
-        changed = container_changes(rt, cid, as_user(pw) if pw is not None else None)
+        diff_kw = as_user(pw) if pw is not None else None
+        changes = {cid: container_changes(rt, cid, diff_kw) for cid in cids}
         old = os.umask(0o022)  # the database must be readable by govulncheck's user
         try:
             db = govulndb(cache_dir(), time.time())
@@ -1796,16 +1823,20 @@ def container_go_check(cfg: Doc, source: str, cid: str, docs: list[Doc], sbom: D
         copies: dict[str, str] = {}
 
         def local(path: str) -> str:
-            if changed.get(path) == "A":
+            kinds = {cid: c[path] for cid, c in changes.items() if path in c}
+            if "A" in kinds.values():
                 raise ScanError("added in the running container, not the image's binary")
-            if changed.get(path) == "D":
+            if "D" in kinds.values():
                 raise ScanError("deleted in the running container")
+            if len(kinds) > 1:
+                raise ScanError(f"changed in {len(kinds)} running containers")
+            source_cid = next(iter(kinds), cids[0])  # the one that changed it, if one did
             dest = out / f"bin{len(copies)}"
-            copy_out(rt, cid, path, dest, follow=runtime == "docker", pw=pw, work=d)
+            copy_out(rt, source_cid, path, dest, follow=runtime == "docker", pw=pw, work=d)
             copies[path] = str(dest)
             return str(dest)
 
-        verify = {p for p, kind in changed.items() if kind == "C"}
+        verify = {p for c in changes.values() for p, kind in c.items() if kind == "C"}
         verdicts, notes = go_reachability(docs, exe, db, local=local, run_kw=kw, verify=verify)
     finally:
         shutil.rmtree(d, ignore_errors=True)

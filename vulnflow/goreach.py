@@ -19,8 +19,18 @@ aliases, writes through `triage.apply_ignores` (same ledger as `ignore`):
              (CODE_NOT_REACHABLE)
     symbol   reachable: stays open
 
+Only on an agent's own project (`trusted`, machines.agent_project): anywhere else the
+properties are whatever the uploader wrote (a CI pipeline, a GitHub release), a claim, not
+evidence (security audit 2026-12-08, finding 1). Those findings are counted, not touched.
+What this step writes is about one upload's binary, so it is never carried to another
+version or copied to an alias (triage.sbom_claim, prune, duplicates).
+
 A finding this step closed is opened again (`triage.apply_reverts`, only if nobody changed
-it since) when a later scan says `symbol`: a rebuilt binary that now calls the function.
+it since) when the evidence is gone (finding 3): a later scan says `symbol` (a rebuilt
+binary that now calls the function), the component's properties no longer have
+govulncheck's `scanned` (the agent couldn't check every binary with the module, or stopped
+running govulncheck), or the project is no longer an agent's. A DT error or a component
+replaced mid-round (404) is no answer and changes nothing until the next round.
 KEV findings are closed too: "not in the binary" is a fact, not a judgement. A stripped
 binary makes govulncheck report everything as `symbol`, so it closes nothing. Off unless
 VULNFLOW_GO_REACH=1; docs/reachability.md has the design and what was checked.
@@ -29,6 +39,7 @@ VULNFLOW_GO_REACH=1; docs/reachability.md has the design and what was checked.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -72,6 +83,7 @@ class ReachReport:
     already: int = 0
     kept: int = 0  # somebody else triaged them
     gone: int = 0  # components replaced by an upload during the round: next round
+    untrusted: int = 0  # findings with govulncheck properties outside agent projects
     errors: list[str] = field(default_factory=list)
 
 
@@ -96,6 +108,8 @@ def evidence(props: list[dict[str, Any]]) -> Evidence:
 
 
 def _comment(ev: Evidence, v: Verdict, today: date) -> str:
+    """The decision's comment. triage.SBOM_CLAIM_RE recognises it (and COMMENT_START is how
+    _ours finds this step's ledger entries): change them together."""
     what = (
         f"no vulnerable package of {v.where} is in the binary"
         if v.level == "module"
@@ -129,22 +143,26 @@ def reach(
     apply: bool = False,
     ledger: Path | None = None,
     today: date | None = None,
+    trusted: Callable[[str, str], bool] | None = None,
 ) -> ReachReport:
+    """trusted: machines.agent_project; None trusts no project (closes nothing)."""
     rep = ReachReport()
     today = today or date.today()
-    props: dict[str, Evidence] = {}  # component uuid -> its govulncheck properties
+    is_agents = trusted or (lambda name, version: False)
+    # component uuid -> its govulncheck properties; None: DT couldn't say this round
+    props: dict[str, Evidence | None] = {}
     items: dict[str, list[IgnoreItem]] = {lvl: [] for lvl in JUSTIFICATIONS}
 
-    def evidence_of(uuid: str, label: str) -> Evidence:
+    def evidence_of(uuid: str, label: str) -> Evidence | None:
         if uuid not in props:
             try:
                 got = dt.component_properties_or_none(uuid)
                 if got is None:
-                    rep.gone += 1  # no evidence: nothing closed this round
-                props[uuid] = evidence(got or [])
+                    rep.gone += 1  # replaced mid-round: no answer, next round
+                props[uuid] = evidence(got) if got is not None else None
             except Exception as e:
                 rep.errors.append(f"properties of {label}: {e}")
-                props[uuid] = Evidence()
+                props[uuid] = None
         return props[uuid]
 
     seen: set[str] = set()
@@ -169,8 +187,13 @@ def reach(
                 if not uuid or not str(c.get("purl") or "").startswith("pkg:golang/"):
                     continue
                 ev = evidence_of(uuid, f"{c.get('name')} {c.get('version')}")
-                hit = ev.match(vulnerability_ids(v)) if ev.verdicts else None
+                if ev is None or not ev.verdicts:
+                    continue
+                hit = ev.match(vulnerability_ids(v))
                 if hit is None or hit.level not in JUSTIFICATIONS:
+                    continue
+                if not is_agents(p.name, p.version or ""):
+                    rep.untrusted += 1
                     continue
                 items[hit.level].append(
                     IgnoreItem(
@@ -213,17 +236,33 @@ def reach(
     except ValueError as e:  # ReviewFileError: a damaged ledger
         rep.errors.append(str(e))
         logged = []
+    why: dict[tuple[str, str, str], str] = {}
     for it in logged:
-        if (it.project_uuid, it.component_uuid, it.vuln_uuid) not in ours:
+        k = (it.project_uuid, it.component_uuid, it.vuln_uuid)
+        if k not in ours:
             continue
-        ev = evidence_of(it.component_uuid, f"{it.component} {it.version}")
-        hit = ev.match({it.vuln_id})
-        if hit is not None and hit.level == "symbol":
-            reopen.append(it)
+        if not is_agents(it.project, it.project_version):
+            why[k] = "not an agent's project: open again"
+        else:
+            ev = evidence_of(it.component_uuid, f"{it.component} {it.version}")
+            if ev is None:
+                continue  # DT couldn't say: no evidence either way
+            hit = ev.match({it.vuln_id})
+            if not ev.scanned:
+                why[k] = "no govulncheck result any more: open again"
+            elif hit is not None and hit.level == "symbol":
+                why[k] = "reachable now: open again"
+            else:
+                continue
+        reopen.append(it)
+
+    def reason(it: RevertItem) -> str:
+        return why[(it.project_uuid, it.component_uuid, it.vuln_uuid)]
+
     if reopen and not apply:
-        rep.reopened = sorted(line(it, "reachable now: open again") for it in reopen)
+        rep.reopened = sorted(line(it, reason(it)) for it in reopen)
     elif reopen:
         done, _, errors = apply_reverts(dt.http, reopen, ledger)
-        rep.reopened = sorted(line(it, "reachable now: open again") for it in done)
+        rep.reopened = sorted(line(it, reason(it)) for it in done)
         rep.errors += errors
     return rep

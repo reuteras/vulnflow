@@ -46,7 +46,7 @@ from typing import Any
 from .clients import DependencyTrack, project_label
 from .config import Inventory
 from .prune import CARRY_STATES, _is_decision, _reason
-from .triage import MARKER, UNSET, current_analysis
+from .triage import MARKER, UNSET, current_analysis, sbom_claim
 
 log = logging.getLogger(__name__)
 
@@ -206,6 +206,11 @@ def _copy_decision(
         (a.get("analysisState"), a.get("analysisJustification"), a.get("analysisResponse"))
         for a in analyses
     }
+    if any(sbom_claim(_reason(a))[0] for a in analyses):
+        # go-reach's or brew-backports' own (triage.sbom_claim): they match aliases
+        # themselves and reopen what they closed; a copy would be outside their ledger
+        rep.left_alone.append(f"{label}: {component} {ids} (rests on an SBOM property)")
+        return
     if len(shapes) != 1 or not all(_is_decision(a) for a in analyses):
         rep.left_alone.append(f"{label}: {component} {ids} (different decisions)")
         return

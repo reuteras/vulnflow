@@ -3581,6 +3581,86 @@ def test_set_active_accepts_dt_304_only_when_the_project_changed():
         DependencyTrack("http://dt", "k", transport=t).set_active("p1", False)
 
 
+def test_prune_keeps_sbom_property_decisions_in_their_project(inv):
+    """Security audit 2026-12-08, findings 1 and 4: a decision go-reach or brew-backports
+    made from an SBOM property is about that upload's binary: never carried to another
+    version, and a copy made before (or an original outside an agent project) reopens."""
+    from vulnflow.prune import prune
+
+    now = 1_800_000_000.0
+    c = [{"name": t} for t in ("kind-container", "team-dev", "host-h1")]
+    projects = [
+        {"uuid": u, "name": "container:app", "version": v, "active": True, "tags": c,
+         "lastBomImport": int(now * 1000 - h * 3600 * 1000)}
+        for u, v, h in (("v1", "1+h1", 2), ("v2", "2+h1", 1))
+    ]  # fmt: skip
+
+    def f(p, cve, suppressed=False):
+        return {
+            "component": {"uuid": f"{p}-lib", "name": "golang.org/x/text", "version": "v0.3.0",
+                          "purl": "pkg:golang/golang.org/x/text@v0.3.0"},
+            "vulnerability": {"uuid": f"V-{cve}", "vulnId": cve},
+            "analysis": {"state": "NOT_AFFECTED", "isSuppressed": True} if suppressed else {},
+        }  # fmt: skip
+
+    def fresh() -> FakePortfolio:
+        fake = FakePortfolio(
+            [dict(p) for p in projects],
+            {
+                "v1": [f("v1", "GO-1", True), f("v1", "GO-2", True), f("v1", "CVE-P", True)],
+                "v2": [f("v2", "GO-1"), f("v2", "GO-2"), f("v2", "CVE-P")],
+            },
+        )
+        go = (
+            "govulncheck v1.10.0 db 2026-11-24: GO-2020-0015 no vulnerable package of "
+            "golang.org/x/text is in the binary; automatic, dt2dojo; reviewed 2026-12-02 via vulnflow"
+        )
+        for vid, comment in (
+            ("GO-1", go),  # go-reach's own
+            ("GO-2", f"Carried forward from container:app@0+h1: {go}; via vulnflow"),  # old copy
+            ("CVE-P", "Not used in our build; reviewed 2026-12-01 via vulnflow"),  # a person's
+        ):
+            fake.analyses[("v1", "v1-lib", f"V-{vid}")] = {
+                "analysisState": "NOT_AFFECTED",
+                "analysisJustification": "CODE_NOT_PRESENT",
+                "isSuppressed": True,
+                "analysisComments": [{"comment": comment}],
+            }
+        return fake
+
+    fake = fresh()
+    dt = DependencyTrack("http://dt", "k", transport=fake)
+    rep = prune(inv, dt, apply=True, now=now, trusted=lambda name, version: True)
+    assert rep.errors == []
+    # only the person's decision goes to version 2
+    assert rep.carried == [
+        "dev/container:app@2+h1: pkg:golang/golang.org/x/text@v0.3.0 CVE-P <- NOT_AFFECTED "
+        "from container:app@1+h1"
+    ]
+    assert rep.claims_reopened == [
+        "dev/container:app@1+h1: pkg:golang/golang.org/x/text@v0.3.0 GO-2 (a copy)"
+    ]
+    assert fake.analyses[("v1", "v1-lib", "V-GO-1")]["isSuppressed"]  # go-reach's, in place
+    reopened = fake.analyses[("v1", "v1-lib", "V-GO-2")]
+    assert (reopened["analysisState"], reopened["isSuppressed"]) == ("NOT_SET", False)
+    assert ("v2", "v2-lib", "V-GO-1") not in fake.analyses
+
+    # not an agent's project: the property was only the uploader's claim, the original goes too
+    fake = fresh()
+    dt = DependencyTrack("http://dt", "k", transport=fake)
+    rep = prune(inv, dt, now=now, trusted=lambda name, version: False)
+    assert [x.split(": ", 1)[1] for x in rep.claims_reopened] == [
+        "pkg:golang/golang.org/x/text@v0.3.0 GO-1 (not an agent's project)",
+        "pkg:golang/golang.org/x/text@v0.3.0 GO-2 (a copy)",
+    ]
+    assert [m for m, _ in fake.calls if m != "GET"] == []  # a dry run writes nothing
+    # without machines.toml: copies only, originals stay
+    rep = prune(inv, dt, now=now)
+    assert [x.split(": ", 1)[1] for x in rep.claims_reopened] == [
+        "pkg:golang/golang.org/x/text@v0.3.0 GO-2 (a copy)"
+    ]
+
+
 def test_prune_carries_accepted_risks_and_lifts_them_after_the_review_date(inv):
     from vulnflow.prune import prune
 
@@ -3833,6 +3913,9 @@ def test_brew_backports_close_what_homebrew_patched(inv, tmp_path):
                 "analysis": {}}  # fmt: skip
 
     projects = [{"uuid": "p1", "name": "host:mac", "version": "macos-27", "active": True,
+                 "tags": [{"name": "team-sysadm"}]},
+                # a CI pipeline's project: its SBOM's properties are the pipeline's claim
+                {"uuid": "p2", "name": "tool", "version": "v1", "active": True,
                  "tags": [{"name": "team-sysadm"}]}]  # fmt: skip
     generic = "pkg:generic/libssh2@1.11.1"
     findings = {
@@ -3842,7 +3925,8 @@ def test_brew_backports_close_what_homebrew_patched(inv, tmp_path):
             finding("libssh2", generic, "CVE-2026-1"),  # not in the formula: stays open
             finding("wget", "pkg:generic/wget@1.25.0", "CVE-2026-58469"),  # no property
             finding("curl", "pkg:deb/debian/curl@8", "CVE-2026-66032"),  # not Homebrew
-        ]
+        ],
+        "p2": [finding("libssh2", generic, "CVE-2026-66032")],
     }
     props = {
         "c-libssh2": [
@@ -3857,7 +3941,10 @@ def test_brew_backports_close_what_homebrew_patched(inv, tmp_path):
     ledger = tmp_path / "ignored.jsonl"
     today = date(2026, 12, 1)
 
-    dry = backports(inv, dt, ledger=ledger, today=today)
+    def ours(name, version):  # machines.agent_project
+        return name == "host:mac"
+
+    dry = backports(inv, dt, trusted=ours, ledger=ledger, today=today)
     assert dry.written == [
         "sysadm/host:mac@macos-27: libssh2 CVE-2026-66032 <- NOT_AFFECTED",
         "sysadm/host:mac@macos-27: libssh2 GHSA-x <- NOT_AFFECTED",
@@ -3869,8 +3956,10 @@ def test_brew_backports_close_what_homebrew_patched(inv, tmp_path):
         "api/v1/component/c-wget/property",
     ]
 
-    rep = backports(inv, dt, apply=True, ledger=ledger, today=today)
+    assert dry.untrusted == 1  # the CI project's finding: counted, left alone
+    rep = backports(inv, dt, trusted=ours, apply=True, ledger=ledger, today=today)
     assert rep.errors == [] and len(rep.written) == 2
+    assert ("p2", "c-libssh2", "v-CVE-2026-66032") not in fake.analyses
     a = fake.analyses[("p1", "c-libssh2", "v-GHSA-x")]
     assert (a["analysisState"], a["analysisJustification"]) == ("NOT_AFFECTED", "CODE_NOT_PRESENT")
     assert a["analysisComments"][0]["comment"] == (
@@ -3878,8 +3967,13 @@ def test_brew_backports_close_what_homebrew_patched(inv, tmp_path):
         "automatic, dt2dojo; reviewed 2026-12-01 via vulnflow"
     )
     assert ("p1", "c-libssh2", "v-CVE-2026-1") not in fake.analyses
+    from vulnflow.triage import sbom_claim
+
+    assert sbom_claim(a["analysisComments"][0]["comment"]) == (True, False)  # never carried
     assert len(ledger.read_text().splitlines()) == 2
-    assert backports(inv, dt, apply=True, ledger=ledger, today=today).written == []  # now suppressed
+    assert (
+        backports(inv, dt, trusted=ours, apply=True, ledger=ledger, today=today).written == []
+    )  # now suppressed
 
 
 def test_debian_auto_marks_fixed_and_carries_acceptances(inv, tmp_path):
@@ -6858,6 +6952,7 @@ def test_agent_pushes_host_containers_and_code(tmp_path, monkeypatch, capsys):
             "podman ps": (0, "c4\td\tdocker.io/library/redis:7.4\nc5\te\tnginx:1.27\n", ""),
             "podman inspect": (1, "", ""),
             "syft docker:nginx:1.27": (0, good, ""),
+            "syft podman:nginx:1.27": (0, good, ""),
             "syft docker:broken:1": (1, "", "cannot pull"),
             "syft podman:docker.io/library/redis:7.4": (0, syft_doc(("redis", "7.4.2")), ""),
             "syft dir:/srv/myapp": (0, syft_doc(("django", "5.1")), ""),
@@ -6902,8 +6997,10 @@ def test_agent_pushes_host_containers_and_code(tmp_path, monkeypatch, capsys):
         ),
         "code:myapp": ("v1.4.0", ["team-dev", "kind-app", "host-web1"], ["django"]),
     }
-    # nginx runs under both runtimes: scanned once, from docker
-    assert sum(c[2].endswith("nginx:1.27") for c in tools.calls if c[0].endswith("syft")) == 1
+    # nginx runs twice under docker (scanned once: the same image) and once under podman,
+    # whose store has its own image: both are in the one project (audit 2026-12-08, #2)
+    scans = [c[2] for c in tools.calls if c[0].endswith("syft") and c[2].endswith("nginx:1.27")]
+    assert scans == ["docker:nginx:1.27", "podman:nginx:1.27"]
     calls = zip(tools.calls, tools.envs, strict=True)
     syft_env = [e for c, e in calls if c[0].endswith("syft")]
     assert syft_env and all(e and e["SYFT_FILE_METADATA_SELECTION"] == "none" for e in syft_env)
@@ -7144,15 +7241,23 @@ def test_agent_rootless_podman_and_runner_jobs(tmp_path, monkeypatch):
     monkeypatch.setattr(a, "syft", syft)
     results, errors = a.collect_containers({"host": "h1", "containers": {"tags": []}})
     assert errors == []
-    # the runner's job container is skipped; nginx (docker and alice) is scanned once, from docker
+    # the runner's job container is skipped; nginx runs as docker's image and alice's (another
+    # image ID): both are in the project (audit 2026-12-08, finding 2)
     got = {r.project: [c["name"] for c in r.sbom["components"]] for r in results}
-    assert got == {"container:nginx": ["openssl"], "container:docker.io/grafana/grafana": ["grafana"]}
+    assert got == {
+        "container:nginx": ["openssl", "grafana"],  # the fake syft says grafana for alice's
+        "container:docker.io/grafana/grafana": ["grafana"],
+    }
+    nginx = next(r for r in results if r.project == "container:nginx")
+    assert nginx.notes == [
+        "2 different images run as nginx:1.27: govulncheck and the loaded check wait until one does"
+    ]
     save = next(c for c in tools.calls if c[1:3] == ["image", "save"])
     assert save[-1] == "b" * 64  # the image the container runs, not whatever the tag is now
     as_alice = [
         (c[1], e) for c, e in zip(tools.calls, tools.envs, strict=True) if e and e.get("USER") == "alice"
     ]
-    assert [what for what, _ in as_alice] == ["ps", "inspect", "image"]
+    assert [what for what, _ in as_alice] == ["ps", "inspect", "image", "image"]
     for _, env in as_alice:
         assert env["XDG_RUNTIME_DIR"] == "/run/user/1000" and env["HOME"] == "/home/alice"
     assert saved and not saved[0].parent.exists()  # the archive dir is removed afterwards
@@ -11376,7 +11481,7 @@ def test_go_reach_closes_unreachable_and_reopens_when_reachable(inv, tmp_path):
     def prop(name, value):
         return {"groupName": "vulnflow", "propertyName": f"govulncheck:{name}", "propertyValue": value}
 
-    props = {
+    props: dict[str, Any] = {
         uid(text): [
             prop("scanned", "v1.10.0 db 2026-11-24"),
             prop("GO-2020-0015", f"module {text}"),
@@ -11389,8 +11494,16 @@ def test_go_reach_closes_unreachable_and_reopens_when_reachable(inv, tmp_path):
     dt = DependencyTrack("http://dt", "k", transport=fake)
     ledger = tmp_path / "ignored.jsonl"
     today = date(2026, 12, 2)
+    agents = {"host:web1"}
 
-    dry = reach(inv, dt, ledger=ledger, today=today)
+    def ours(name, version):  # machines.agent_project
+        return name in agents
+
+    # without machines.toml nothing is an agent's: SBOM properties decide nothing
+    assert reach(inv, dt, ledger=ledger, today=today).written == []
+    fake.calls.clear()
+
+    dry = reach(inv, dt, trusted=ours, ledger=ledger, today=today)
     assert dry.errors == [] and dry.written == [
         f"sysadm/host:web1@debian-13: {text} GO-2020-0015 <- NOT_AFFECTED (CODE_NOT_PRESENT)",
         f"sysadm/host:web1@debian-13: {text} GHSA-69ch-w2m2-3vjp <- NOT_AFFECTED (CODE_NOT_REACHABLE)",
@@ -11401,7 +11514,7 @@ def test_go_reach_closes_unreachable_and_reopens_when_reachable(inv, tmp_path):
         f"api/v1/component/{uid('golang.org/x/net')}/property",
     ]
 
-    rep = reach(inv, dt, apply=True, ledger=ledger, today=today)
+    rep = reach(inv, dt, trusted=ours, apply=True, ledger=ledger, today=today)
     assert rep.errors == [] and len(rep.written) == 2 and rep.reopened == []
     a = fake.analyses[("p1", uid(text), "v-GO-2020-0015")]
     assert (a["analysisState"], a["analysisJustification"]) == ("NOT_AFFECTED", "CODE_NOT_PRESENT")
@@ -11412,22 +11525,45 @@ def test_go_reach_closes_unreachable_and_reopens_when_reachable(inv, tmp_path):
     b = fake.analyses[("p1", uid(text), "v-GHSA-69ch-w2m2-3vjp")]
     assert b["analysisJustification"] == "CODE_NOT_REACHABLE" and b["isSuppressed"]
     assert ("p1", uid(text), "v-CVE-2021-38561") not in fake.analyses
-    assert reach(inv, dt, apply=True, ledger=ledger, today=today).written == []  # suppressed now
+    assert (
+        reach(inv, dt, trusted=ours, apply=True, ledger=ledger, today=today).written == []
+    )  # suppressed now
 
     # the binary was rebuilt and now calls the function: open again
     props[uid(text)][2] = prop(
         "GO-2022-1059", f"symbol {text}/language.Parse CVE-2022-32149,GHSA-69ch-w2m2-3vjp"
     )
-    again = reach(inv, dt, ledger=ledger, today=today)
+    again = reach(inv, dt, trusted=ours, ledger=ledger, today=today)
     assert again.reopened == [
         f"sysadm/host:web1@debian-13: {text} GHSA-69ch-w2m2-3vjp <- reachable now: open again"
     ]
-    rep = reach(inv, dt, apply=True, ledger=ledger, today=today)
+    rep = reach(inv, dt, trusted=ours, apply=True, ledger=ledger, today=today)
     assert rep.errors == [] and len(rep.reopened) == 1
     b = fake.analyses[("p1", uid(text), "v-GHSA-69ch-w2m2-3vjp")]
     assert not b["isSuppressed"]
     assert fake.analyses[("p1", uid(text), "v-GO-2020-0015")]["isSuppressed"]  # untouched
-    assert reach(inv, dt, apply=True, ledger=ledger, today=today).reopened == []  # done once
+    assert (
+        reach(inv, dt, trusted=ours, apply=True, ledger=ledger, today=today).reopened == []
+    )  # done once
+
+    # the agent couldn't check every binary with the module any more: no `scanned`, so
+    # the closure has no evidence left (audit 2026-12-08, finding 3)
+    saved = list(props[uid(text)])
+    props[uid(text)] = [x for x in saved if x["propertyName"] != "govulncheck:scanned"]
+    assert reach(inv, dt, trusted=ours, ledger=ledger, today=today).reopened == [
+        f"sysadm/host:web1@debian-13: {text} GO-2020-0015 <- no govulncheck result any more: open again"
+    ]
+    # a DT error or a component replaced mid-round is no answer: nothing reopened
+    props[uid(text)] = None  # FakePortfolio: 404, replaced by an upload mid-round
+    assert reach(inv, dt, trusted=ours, ledger=ledger, today=today).reopened == []
+    props[uid(text)] = saved
+    # no longer an agent's project (taken out of machines.toml): open again
+    agents.clear()
+    gone = reach(inv, dt, trusted=ours, ledger=ledger, today=today)
+    assert gone.reopened == [
+        f"sysadm/host:web1@debian-13: {text} GO-2020-0015 <- not an agent's project: open again"
+    ]
+    assert gone.written == []
 
 
 # ---- VEX (#212) ------------------------------------------------------------------------------
@@ -12876,7 +13012,7 @@ def test_agent_container_go_check_changed_binary_counts_only_as_the_image_build(
     monkeypatch.setattr(agent, "which", lambda tool: f"/usr/bin/{tool}")
     monkeypatch.setattr(agent, "govulndb", lambda cache, now: tmp_path / "db")
     monkeypatch.setattr(agent, "ARCHIVE_DIR", str(tmp_path))
-    notes = agent.container_go_check({"govulncheck": str(gvc)}, "docker", "c0ffee", docs, sbom)
+    notes = agent.container_go_check({"govulncheck": str(gvc)}, "docker", ["c0ffee"], docs, sbom)
     assert notes[0] == "govulncheck: 2 Go module(s) checked in 2 binary(ies)"
     assert sorted(notes[1:]) == [
         "govulncheck /app/gone: deleted in the running container",
@@ -12942,7 +13078,7 @@ def test_agent_container_go_check_copies_binaries_out_and_skips_changed_ones(tmp
     monkeypatch.setattr(agent, "which", lambda tool: f"/usr/bin/{tool}")
     monkeypatch.setattr(agent, "govulndb", lambda cache, now: tmp_path / "db")
     monkeypatch.setattr(agent, "ARCHIVE_DIR", str(tmp_path))
-    notes = agent.container_go_check({"govulncheck": str(gvc)}, "docker", "c0ffee", docs, sbom)
+    notes = agent.container_go_check({"govulncheck": str(gvc)}, "docker", ["c0ffee"], docs, sbom)
     assert notes[0] == "govulncheck: 1 Go module(s) checked in 1 binary(ies)"
     assert sorted(notes[1:]) == [
         "govulncheck /usr/bin/two: cp /usr/bin/two: not one regular file of at most 512 MB",
@@ -12961,13 +13097,13 @@ def test_agent_container_go_check_copies_binaries_out_and_skips_changed_ones(tmp
     # root's podman: its cp has no -L (podman 5.4.2), so none is passed
     calls.clear()
     tars["/usr/bin/app"] = _tar_of({"app": b"\x7fELF app"})
-    notes = agent.container_go_check({"govulncheck": str(gvc)}, "podman", "c0ffee", docs[:1], sbom)
+    notes = agent.container_go_check({"govulncheck": str(gvc)}, "podman", ["c0ffee"], docs[:1], sbom)
     assert notes == ["govulncheck: 1 Go module(s) checked in 1 binary(ies)"]
     cp = next(c[0] for c in calls if c[0][1] == "cp")
     assert cp == ["/usr/bin/podman", "cp", "c0ffee:/usr/bin/app", "-"]
 
     # rootless podman needs root to act for the user: not from a user instance
-    assert agent.container_go_check({"govulncheck": str(gvc)}, "podman@ann", "c1", docs, sbom) == [
+    assert agent.container_go_check({"govulncheck": str(gvc)}, "podman@ann", ["c1"], docs, sbom) == [
         "govulncheck: rootless podman needs the root instance"
     ]
 
@@ -13014,7 +13150,7 @@ def test_agent_container_go_check_rootless_podman_runs_as_its_user(tmp_path, mon
     monkeypatch.setattr(agent, "_untrusted_by", lambda path: None)  # root's own govulncheck
     monkeypatch.setattr(agent.os, "geteuid", lambda: 0)
     monkeypatch.setattr(agent.pwd, "getpwnam", lambda name: me)
-    notes = agent.container_go_check({"govulncheck": str(gvc)}, "podman@ann", "ab12", docs, sbom)
+    notes = agent.container_go_check({"govulncheck": str(gvc)}, "podman@ann", ["ab12"], docs, sbom)
     assert notes == ["govulncheck: 1 Go module(s) checked in 1 binary(ies)"]
     assert seen == [("diff", me.pw_uid), ("cp", me.pw_uid), ("extract", me.pw_uid),
                     ("govulncheck", me.pw_uid)]  # fmt: skip
@@ -13022,7 +13158,7 @@ def test_agent_container_go_check_rootless_podman_runs_as_its_user(tmp_path, mon
 
     # a govulncheck root can't trust is not run for a rootless container
     monkeypatch.setattr(agent, "_untrusted_by", lambda path: me.pw_uid)
-    assert agent.container_go_check({"govulncheck": str(gvc)}, "podman@ann", "ab12", docs, sbom) == [
+    assert agent.container_go_check({"govulncheck": str(gvc)}, "podman@ann", ["ab12"], docs, sbom) == [
         f"govulncheck: {gvc} is not root's; rootless podman not checked"
     ]
 
@@ -13375,6 +13511,12 @@ class _FakeLoadedDT:
 
 
 XML = "pkg:deb/debian/libxml2@2.9.14%2Bdfsg-1.3"
+
+
+def AGENTS(name: str, version: str) -> bool:  # trusts every project, as machines.agent_project would
+    return True
+
+
 LOADED_OK = [
     ("vulnflow:loaded:window", "12 2026-11-20 2026-12-08"),
     ("vulnflow:loaded:judged", "40"),
@@ -13392,7 +13534,7 @@ def test_holdback_not_loaded(inv):
     ranker = Ranker(inv.rules, kev={"CVE-2026-9": {"cveID": "CVE-2026-9"}}, record=[])
     tracker = _FakeDebTracker({"CVE-2026-2": "end-of-life", "CVE-2026-3": "low"})
     dt = _FakeLoadedDT({"p1": LOADED_OK})
-    hb = HoldBack(ranker, tracker=tracker, dt=dt, today=date(2026, 12, 9))
+    hb = HoldBack(ranker, tracker=tracker, dt=dt, trusted=AGENTS, today=date(2026, 12, 9))
     findings = [
         _held_finding("CVE-2026-3", "c1"),  # low, never loaded: held back
         _held_finding("CVE-2026-4", "c2"),  # the tracker has nothing: held back
@@ -13424,6 +13566,23 @@ def test_holdback_not_loaded(inv):
     assert dt.calls == ["p1"]
 
 
+def test_holdback_not_loaded_only_on_an_agents_project(inv):
+    """A CI key can upload a `vulnflow-loaded` component in its own SBOM: outside an
+    agent's project it is never read, so nothing is held back for it."""
+    from datetime import date
+
+    from vulnflow.holdback import HoldBack
+    from vulnflow.ranking import Ranker
+
+    findings = json.dumps({"findings": [_held_finding("CVE-2026-3", "c1")]}).encode()
+    for trusted in (None, lambda name, version: False):
+        dt = _FakeLoadedDT({"p1": LOADED_OK})
+        hb = HoldBack(Ranker(inv.rules, record=[]), tracker=_FakeDebTracker({"CVE-2026-3": "low"}),
+                      dt=dt, trusted=trusted, today=date(2026, 12, 9))  # fmt: skip
+        assert hb.split(findings, _held_project(), "sysadm")[1] == {}
+        assert dt.calls == [] and hb.images == {}
+
+
 def test_holdback_not_loaded_needs_the_window_and_the_tracker(inv):
     from datetime import date
 
@@ -13432,7 +13591,11 @@ def test_holdback_not_loaded_needs_the_window_and_the_tracker(inv):
 
     def held_for(props, tracker, today=date(2026, 12, 9)):
         hb = HoldBack(
-            Ranker(inv.rules, record=[]), tracker=tracker, dt=_FakeLoadedDT({"p1": props}), today=today
+            Ranker(inv.rules, record=[]),
+            tracker=tracker,
+            dt=_FakeLoadedDT({"p1": props}),
+            trusted=AGENTS,
+            today=today,
         )
         findings = [_held_finding("CVE-2026-3", "c1"),
                     _held_finding("CVE-2026-5", "c5", purl="pkg:apk/alpine/musl-utils@1.2")]  # fmt: skip
@@ -13495,3 +13658,111 @@ def test_report_slimming_section():
         "dev | `container:app@1+h1` | 2 of 30 | 3 | libxml2 (3)",
     ]
     assert not s.notable  # a list to work through, not a reason to send a quiet daily
+
+
+def test_duplicates_never_copies_an_sbom_property_decision():
+    """Security audit 2026-12-08, finding 4: go-reach's closure of GO-x is not copied to the
+    CVE alias (go-reach matches aliases itself, and a copy would be outside its ledger)."""
+    from vulnflow.duplicates import DuplicatesReport, _copy_decision
+
+    def f(vid):
+        return {"component": {"uuid": "c1"}, "vulnerability": {"uuid": f"V-{vid}", "vulnId": vid},
+                "analysis": {}}  # fmt: skip
+
+    fake = FakePortfolio([], {"p1": [f("GO-2020-0015"), f("CVE-2020-1")]})
+    fake.analyses[("p1", "c1", "V-GO-2020-0015")] = {
+        "analysisState": "NOT_AFFECTED",
+        "analysisJustification": "CODE_NOT_PRESENT",
+        "isSuppressed": True,
+        "analysisComments": [
+            {"comment": "govulncheck v1.10.0 db 2026-11-24: GO-2020-0015 no vulnerable package of "
+                        "x is in the binary; automatic, dt2dojo; reviewed 2026-12-02 via vulnflow"}
+        ],
+    }  # fmt: skip
+    rep = DuplicatesReport()
+    dt = DependencyTrack("http://dt", "k", transport=fake)
+    group = [f("GO-2020-0015"), f("CVE-2020-1")]
+    _copy_decision(
+        dt, "p1", "dev/app", "x", "GO-2020-0015 CVE-2020-1", group, group[:1], rep, apply=True
+    )
+    assert rep.copied == []
+    assert rep.left_alone == ["dev/app: x GO-2020-0015 CVE-2020-1 (rests on an SBOM property)"]
+    assert ("p1", "c1", "V-CVE-2020-1") not in fake.analyses
+
+
+def test_agent_container_go_check_holds_for_every_container_of_the_image(tmp_path, monkeypatch):
+    """Security audit 2026-12-08, finding 2: the verdict goes on the image's project, so it
+    must hold for every container that runs the image; their writable layers can differ."""
+    agent = load_agent()
+    text = "golang.org/x/text"
+    gvc = tmp_path / "govulncheck"
+    gvc.write_text("#!/bin/sh\n")
+    gvc.chmod(0o755)
+    same = [(text, "v0.3.0")]
+    docs = [
+        {"components": [_go_comp(text, "v0.3.0", "/app/one")]},
+        {"components": [_go_comp("golang.org/x/net", "v0.1.0", "/app/two")]},
+        {"components": [_go_comp("golang.org/x/sys", "v0.1.0", "/app/three")]},
+    ]
+    sbom = agent.merge_boms(docs)
+    diffs = {  # c1 left the image alone; c2 chowned one, c3 chowned it too and added one
+        "c1": "",
+        "c2": "C /app/one\nC /app/two\n",
+        "c3": "C /app/two\nA /app/three\n",
+    }
+    copied: list[tuple[str, str]] = []
+
+    def fake_run(argv, timeout=0, stdout_file=None, **kw):
+        if argv[1] == "diff":
+            return 0, diffs[argv[2]], ""
+        if argv[1] == "cp":
+            cid, path = argv[-2].split(":", 1)
+            copied.append((cid, path))
+            stdout_file.write(_tar_of({"bin": path.encode()}))
+            return 0, "", ""
+        mods = [{"path": m, "version": v} for m, v in same]
+        sb = json.dumps({"SBOM": {"go_version": "go1.26.11", "modules": mods}})
+        return 0, sb + "\n" + _govulncheck_out([("GO-2022-1059", text, f"{text}/language", "")]), ""
+
+    monkeypatch.setattr(agent, "run", fake_run)
+    monkeypatch.setattr(agent, "which", lambda tool: f"/usr/bin/{tool}")
+    monkeypatch.setattr(agent, "govulndb", lambda cache, now: tmp_path / "db")
+    monkeypatch.setattr(agent, "ARCHIVE_DIR", str(tmp_path))
+    cfg = {"govulncheck": str(gvc)}
+    notes = agent.container_go_check(cfg, "docker", ["c1", "c2", "c3"], docs, sbom)
+    assert copied == [("c2", "/app/one")]  # from the container that changed it, and verified
+    assert sorted(notes[1:]) == [
+        "govulncheck /app/three: added in the running container, not the image's binary",
+        "govulncheck /app/two: changed in 2 running containers",
+    ]
+    assert notes[0] == "govulncheck: 1 Go module(s) checked in 1 binary(ies)"
+
+
+def test_receiver_limits_connection_admission(monkeypatch):
+    """Security audit 2026-12-08, finding 6 (test from #255): over the cap a connection is
+    closed before a thread starts; a finished one frees its slot."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    from socket import socket
+
+    from vulnflow import receiver
+
+    monkeypatch.setattr(receiver, "MAX_CONNECTIONS", 1)
+    admitted, closed = [], []
+    monkeypatch.setattr(
+        ThreadingHTTPServer, "process_request", lambda _srv, req, _addr: admitted.append(req)
+    )
+    monkeypatch.setattr(ThreadingHTTPServer, "process_request_thread", lambda _srv, _req, _addr: None)
+    monkeypatch.setattr(ThreadingHTTPServer, "shutdown_request", lambda _srv, req: closed.append(req))
+    with (
+        receiver.ReceiverServer(("127.0.0.1", 0), BaseHTTPRequestHandler) as server,
+        socket() as first,
+        socket() as second,
+    ):
+        address = ("127.0.0.1", 1)
+        server.process_request(first, address)
+        server.process_request(second, address)
+        assert admitted == [first] and closed == [second]
+        server.process_request_thread(first, address)
+        server.process_request(second, address)
+        assert admitted == [first, second]
+        server.process_request_thread(second, address)

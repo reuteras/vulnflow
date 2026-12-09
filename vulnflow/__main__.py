@@ -2524,6 +2524,8 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
+        from .machines import agent_project
+
         prune_res = prune(
             inv,
             maint,
@@ -2531,6 +2533,7 @@ def main(argv: list[str] | None = None) -> int:
             apply=a.apply,
             superseded_days=a.superseded_days,
             gone_days=a.gone_days,
+            trusted=agent_project(load_machines(a.machines, inv.teams)),
         )
         for line in prune_res.reactivated:
             print(f"  reactivate  {line}")
@@ -2540,10 +2543,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  deactivate  {line}")
         for line in prune_res.carried:
             print(f"  carry       {line}")
+        for line in prune_res.claims_reopened:
+            print(f"  reopen      {line} (an SBOM property's decision)")
         print(
             f"  {len(prune_res.carried)} decision(s) carried forward, {len(prune_res.deactivated)} "
             f"project(s) deactivated, {len(prune_res.reactivated)} reactivated, "
-            f"{len(prune_res.reopened)} past their review date"
+            f"{len(prune_res.reopened)} past their review date, "
+            f"{len(prune_res.claims_reopened)} SBOM-property decision(s) reopened"
             + ("" if a.apply else "; dry run, add --apply"),
             file=sys.stderr,
         )
@@ -2675,7 +2681,15 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
-        br = backports(inv, maint, apply=a.apply, ledger=data_dir / "ignored.jsonl")
+        from .machines import agent_project
+
+        br = backports(
+            inv,
+            maint,
+            apply=a.apply,
+            ledger=data_dir / "ignored.jsonl",
+            trusted=agent_project(load_machines(a.machines, inv.teams)),
+        )
         for line in br.written:
             print(f"  {'write' if a.apply else 'would'}  {line}")
         for e in br.errors:
@@ -2684,6 +2698,7 @@ def main(argv: list[str] | None = None) -> int:
             f"  {len(br.written)} finding(s) {'written' if a.apply else 'to write'}, {br.already} "
             f"already done, {br.kept} triaged by somebody else"
             + (f", {br.gone} uploaded again meanwhile (rerun)" if br.gone else "")
+            + (f", {br.untrusted} not an agent's project (left alone)" if br.untrusted else "")
             + ("" if a.apply else "; dry run, add --apply"),
             file=sys.stderr,
         )
@@ -2700,7 +2715,15 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
-        gr = reach(inv, maint, apply=a.apply, ledger=data_dir / "ignored.jsonl")
+        from .machines import agent_project
+
+        gr = reach(
+            inv,
+            maint,
+            apply=a.apply,
+            ledger=data_dir / "ignored.jsonl",
+            trusted=agent_project(load_machines(a.machines, inv.teams)),
+        )
         for line in [*gr.written, *gr.reopened]:
             print(f"  {'write' if a.apply else 'would'}  {line}")
         for e in gr.errors:
@@ -2710,6 +2733,7 @@ def main(argv: list[str] | None = None) -> int:
             f"{'' if a.apply else ' (to write)'}, {gr.already} already done, {gr.kept} triaged "
             "by somebody else"
             + (f", {gr.gone} uploaded again meanwhile (rerun)" if gr.gone else "")
+            + (f", {gr.untrusted} not an agent's project (left alone)" if gr.untrusted else "")
             + ("" if a.apply else "; dry run, add --apply"),
             file=sys.stderr,
         )
