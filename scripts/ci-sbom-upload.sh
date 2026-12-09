@@ -15,8 +15,11 @@ jq -n --arg name "$PROJECT_NAME" --arg ver "$PROJECT_VERSION" --arg tag "$TEAM_T
   '{projectName:$name, projectVersion:$ver, autoCreate:true,
     projectTags:[{name:$tag},{name:"kind-app"}], bom:($bom|@base64)}' > payload.json
 
-curl -fsS -X PUT "$DT_URL/api/v1/bom" \
-  -H "X-Api-Key: $DT_API_KEY" -H "Content-Type: application/json" \
+# The key goes to curl on stdin (-H @-; printf is a bash builtin, so no process of its
+# own): on a shared runner any process can read another's arguments in /proc/<pid>/cmdline
+# (security audit 2026-12-08, finding 5). deploy/forgejo/sbom.yml uses a private header file.
+printf 'X-Api-Key: %s\n' "$DT_API_KEY" | curl -fsS -X PUT "$DT_URL/api/v1/bom" \
+  -H @- -H "Content-Type: application/json" \
   --data @payload.json
 echo
 rm -f payload.json

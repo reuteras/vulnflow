@@ -13,6 +13,13 @@ projects are one group each):
   the same build) and the same vulnerability, where nobody has triaged the finding yet. The
   newest decision wins; state, justification, response and comment go along. The comment
   says where it came from and ends "via vulnflow", so `unignore --from` can revert a copy.
+- not carried: a decision go-reach or brew-backports made from a property of the
+  project's own SBOM (`triage.sbom_claim`) is about that upload's binary or formula, not
+  about the component in general: the next version's binary may call the function. Those
+  stay where they were made (duplicates doesn't copy them to aliases either), and each
+  round reopens the ones that got out anyway: a copy made before 2026-12-09, or one on a
+  project that isn't an agent's (`trusted`, machines.agent_project), where the property
+  was only the uploader's claim (security audit 2026-12-08, findings 1 and 4).
 - review dates: a suppressed decision whose comment says "review by YYYY-MM-DD" (`ignore
   --review-by`) is unsuppressed after that day, so it shows up again in the lists and, at
   the next export, in DefectDojo. That is the expiry DT's analyses lack, and why accepted
@@ -55,13 +62,14 @@ from __future__ import annotations
 import json
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
 from typing import Any
 
 from .clients import DefectDojo, DependencyTrack, DTProject, project_label
 from .config import Inventory, Team
-from .triage import ACCEPT_RESPONSES, MARKER, UNSET, current_analysis, review_date
+from .triage import ACCEPT_RESPONSES, MARKER, UNSET, current_analysis, review_date, sbom_claim
 
 log = logging.getLogger(__name__)
 
@@ -80,11 +88,14 @@ class PruneReport:
     deactivated: list[str] = field(default_factory=list)
     reactivated: list[str] = field(default_factory=list)
     reopened: list[str] = field(default_factory=list)
+    claims_reopened: list[str] = field(default_factory=list)  # _retire_claims
     errors: list[str] = field(default_factory=list)
 
     @property
     def changed(self) -> bool:
-        return bool(self.carried or self.deactivated or self.reactivated or self.reopened)
+        return bool(
+            self.carried or self.deactivated or self.reactivated or self.reopened or self.claims_reopened
+        )
 
 
 @dataclass
@@ -166,8 +177,10 @@ def _suppressed(
 
 
 def _is_decision(a: dict[str, Any]) -> bool:
+    """A suppressed decision a person (or a rule) made, to carry to other versions and
+    copy to aliases. Not one that rests on an SBOM property (triage.sbom_claim)."""
     state = str(a.get("analysisState") or "")
-    if not a.get("isSuppressed"):
+    if not a.get("isSuppressed") or sbom_claim(_reason(a))[0]:
         return False
     if state == "EXPLOITABLE":  # an accepted risk, not "exploitable, fix it"
         return str(a.get("analysisResponse") or "") in ACCEPT_RESPONSES
@@ -210,6 +223,55 @@ def _reopen(
             dt.http.put("api/v1/analysis", json_body=body)
         except Exception as e:
             rep.errors.append(f"reopen {m.label}: {comp} {vid}: {e}")
+
+
+def _retire_claims(
+    dt: DependencyTrack,
+    m: _Proj,
+    found: list[tuple[dict[str, Any], dict[str, Any]]],
+    trusted: bool | None,
+    apply: bool,
+    rep: PruneReport,
+) -> None:
+    """Reopen the SBOM-claim decisions (triage.sbom_claim) that left the project they were
+    made for, or were made where the SBOM isn't the agent's: a copy (carried or alias) and,
+    when `trusted` is False, the original too. trusted None (no machines.toml): copies only.
+    The analysis is read again just before: a person may have decided since (then it is
+    theirs, and stays). Mutates `found`: a reopened one is no decision to carry."""
+    for f, a in found:
+        if not a.get("isSuppressed") or a.get("analysisState") != "NOT_AFFECTED":
+            continue
+        claim, copied = sbom_claim(_reason(a))
+        if not claim or (not copied and trusted is not False):
+            continue
+        comp, vid = _key(f)
+        why = "a copy" if copied else "not an agent's project"
+        line = f"{m.team.key}/{m.label}: {comp} {vid} ({why})"
+        if apply:
+            component, vuln = str(f["component"]["uuid"]), str(f["vulnerability"]["uuid"])
+            try:
+                now = current_analysis(dt.http, m.p.uuid, component, vuln)
+                if not now.get("isSuppressed") or sbom_claim(_reason(now)) != (claim, copied):
+                    continue
+                dt.http.put(
+                    "api/v1/analysis",
+                    json_body={
+                        "project": m.p.uuid,
+                        "component": component,
+                        "vulnerability": vuln,
+                        "analysisState": "NOT_SET",
+                        "isSuppressed": False,
+                        "comment": (
+                            f"Reopened: rested on an SBOM property ({why}), which only counts "
+                            f"in the agent project it was uploaded with; {MARKER}"
+                        ),
+                    },
+                )
+            except Exception as e:
+                rep.errors.append(f"reopen {line}: {e}")
+                continue
+        a["isSuppressed"] = False
+        rep.claims_reopened.append(line)
 
 
 def _carry(
@@ -321,7 +383,10 @@ def prune(
     gone_days: float = 7,
     engagement: str = "Dependency-Track",
     now: float | None = None,
+    trusted: Callable[[str, str], bool] | None = None,
 ) -> PruneReport:
+    """trusted: machines.agent_project; None (no machines.toml) reopens only copies of SBOM
+    claims, not the originals (see _retire_claims)."""
     rep = PruneReport()
     now = time.time() if now is None else now
     today = date.fromtimestamp(now)
@@ -374,9 +439,11 @@ def prune(
         ]
         for m, found in sources:
             if m.p.active:
+                ours = trusted(m.p.name, m.p.version or "") if trusted is not None else None
+                _retire_claims(dt, m, found, ours, apply, rep)
                 _reopen(dt, m, found, today, apply, rep)
         if len(group) > 1 and targets:
             _carry(dt, sources, targets, apply, rep)
-    for lines in (rep.carried, rep.deactivated, rep.reactivated, rep.reopened):
+    for lines in (rep.carried, rep.deactivated, rep.reactivated, rep.reopened, rep.claims_reopened):
         lines.sort()
     return rep

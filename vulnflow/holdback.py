@@ -28,9 +28,11 @@ Reasons today:
   no sample saw loaded for at least NOT_LOADED_DAYS with at least NOT_LOADED_SAMPLES
   samples. The agent's sampler and daily run put that in the image's `vulnflow-loaded`
   data component (`window`, `never:<n>` purls without qualifiers, or `unjudged`); it is
-  read once per container project and round. A Debian package's finding needs the round's
-  tracker, so that `end-of-life` is never held back for this reason either. The component's
-  data per project goes to the file's `images`, for the report's slimming section.
+  read once per container project and round, and only on an agent's own project
+  (machines.agent_project): in anyone else's SBOM it is the uploader's claim. A Debian
+  package's finding needs the round's tracker, so that `end-of-life` is never held back
+  for this reason either. The component's data per project goes to the file's `images`,
+  for the report's slimming section.
 
 The file is bind-mounted from the host into dt2dojo like fixes.json (the host's `report`,
 `priorities` and TUI read it), so it is rewritten **in place** (`fixfile.write`). Keys are
@@ -42,7 +44,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
@@ -165,12 +167,16 @@ class HoldBack:
     """One round's decisions. `ranker` gives tiers and the KEV index; `tracker` is the
     round's debian.DebianTracker (or None); `clients` the client projects' names; `dt` the
     DependencyTrack client the `vulnflow-loaded` components are read with (None: no
-    `not-loaded`)."""
+    `not-loaded`); `trusted` machines.agent_project: the component is read only on an
+    agent's own project (None trusts none). Anyone with BOM upload (a CI key) can put a
+    `vulnflow-loaded` component in their own SBOM, and DT can't show us a project's teams
+    without ACCESS_MANAGEMENT (security audit 2026-12-08, finding 1)."""
 
     ranker: Any
     tracker: Any = None
     clients: frozenset[str] = frozenset()
     dt: Any = None
+    trusted: Callable[[str, str], bool] | None = None
     today: date = field(default_factory=date.today)
     held: dict[str, Held] = field(default_factory=dict)
     images: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -203,7 +209,8 @@ class HoldBack:
         if p.uuid in self._loaded:
             return self._loaded[p.uuid]
         found: Loaded | None = None
-        if self.dt is not None and p.name.startswith("container:"):
+        is_agents = self.trusted is not None and self.trusted(p.name, p.version or "")
+        if self.dt is not None and p.name.startswith("container:") and is_agents:
             try:
                 comp = next(iter(self.dt.components_named(p.uuid, LOADED_COMPONENT)), None)
                 if comp is not None:
