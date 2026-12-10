@@ -9,7 +9,7 @@ name: vulnflow-dtrack
 
 services:
   apiserver:
-    image: ghcr.io/dependencytrack/apiserver:5.2.2
+    image: ghcr.io/dependencytrack/apiserver:5.2.3
     depends_on:
       postgres:
         condition: service_healthy
@@ -31,7 +31,7 @@ services:
     restart: unless-stopped
 
   frontend:
-    image: ghcr.io/dependencytrack/frontend:5.2.2
+    image: ghcr.io/dependencytrack/frontend:5.2.3
     environment:
       # Browser-facing URL of the API server (the browser calls it directly)
       API_BASE_URL: "${DT_PUBLIC_API_URL:-http://localhost:8180}"
