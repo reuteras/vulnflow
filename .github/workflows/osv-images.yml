@@ -29,6 +29,7 @@ name: osv-images
       - ".github/workflows/osv-images.yml"
       - ".github/osv-scanner/Dockerfile"
       - ".github/osv-scanner/osv-scanner.toml"
+      - ".github/osv-scanner/osv-scanner.toml"
   workflow_dispatch:
 
 permissions: {}
