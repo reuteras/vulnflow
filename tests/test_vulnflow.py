@@ -5055,7 +5055,8 @@ def test_machines_github_verify(inv, tmp_path):
     )
     v = load_machines(mf, inv.teams).github["x"].verify
     assert v is not None
-    assert v.identity.endswith("refs/tags/*") and v.issuer.endswith("githubusercontent.com")
+    assert v.identity.endswith("refs/tags/*")
+    assert v.issuer == "https://token.actions.githubusercontent.com"
     mf.write_text('[github.x]\nrepo = "a/b"\n')
     assert load_machines(mf, inv.teams).github["x"].verify is None
     for bad, msg in (

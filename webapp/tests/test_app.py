@@ -57,7 +57,7 @@ def test_start_page_without_login(tmp_path, monkeypatch):
     monkeypatch.setenv("OPENCVE_URL", "https://vf.example.ts.net:8480")
     c = make_app(tmp_path).test_client()
     r = c.get("/")
-    assert r.status_code == 200 and b"https://vf.example.ts.net:8480" in r.data
+    assert r.status_code == 200 and b'href="https://vf.example.ts.net:8480"' in r.data
     assert b"Log in with Tailscale" in r.data and b"/config" not in r.data
     csp = r.headers["Content-Security-Policy"]
     assert "default-src 'none'" in csp and "script-src" not in csp
