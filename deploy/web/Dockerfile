@@ -3,7 +3,7 @@
 # of dependencies; the build exports the pins and hashes from webapp/uv.lock.
 # Same base images and layout as deploy/Dockerfile: a uv-managed
 # Python and a venv built on Debian, run on Chainguard's glibc-dynamic.
-FROM ghcr.io/astral-sh/uv:0.13.14@sha256:c27ad011934a5ce853963fef628d402706dac38f6621bf9ccdae416e8fb225e8 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.15@sha256:9e1afff0fa28872489c48436636abdb8b81f1a7cb4ad2052e73cb28b834f0027 AS uv
 
 FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS build
 ENV UV_PYTHON=3.15 \
@@ -32,7 +32,7 @@ RUN set -eu; \
         "$py"/lib/python3.*/idlelib "$py"/lib/python3.*/tkinter \
         "$py"/lib/python3.*/turtledemo "$py"/lib/python3.*/lib-dynload/_tkinter.*
 
-FROM cgr.dev/chainguard/glibc-dynamic:latest@sha256:4f076ea9e26eb05353ab8aa0af7c43f0f6086152a52dc30b212dbdd7147565c3
+FROM cgr.dev/chainguard/glibc-dynamic:latest@sha256:a6de5304f0918018c49bb04bc21f39e6ca8495b5dca2db3a4afe2ae85b466763
 # The venv's python is a symlink to the interpreter, so both keep their paths.
 COPY --from=build /python /python
 COPY --from=build /venv /venv
