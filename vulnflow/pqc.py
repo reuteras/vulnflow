@@ -175,7 +175,9 @@ def project_libraries(team: str, project: str, version: str, comps: list[dict[st
     return out
 
 
-def readiness(inv: Inventory, dt: DependencyTrack, team: str | None = None) -> tuple[list[Seen], list[str]]:
+def readiness(
+    inv: Inventory, dt: DependencyTrack, team: str | None = None
+) -> tuple[list[Seen], list[str]]:
     """Seen rows for the teams' active projects. A project in two teams counts for both
     (its components are fetched once); failures go to the errors and the walk carries on."""
     rows: list[Seen] = []

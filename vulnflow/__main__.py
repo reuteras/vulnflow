@@ -2679,11 +2679,11 @@ def main(argv: list[str] | None = None) -> int:
         dt = _dtrack(required=True)
         if dt is None:  # unreachable: required=True exits first
             return 2
-        seen, errors = readiness(inv, dt, a.team)
+        pq_rows, errors = readiness(inv, dt, a.team)
         if a.json:
-            print(json.dumps([r.to_json() for r in seen], indent=2))
+            print(json.dumps([r.to_json() for r in pq_rows], indent=2))
         else:
-            for line in text_lines(seen, everything=a.all):
+            for line in text_lines(pq_rows, everything=a.all):
                 print(line)
         for msg in errors:
             print(f"  error {msg}", file=sys.stderr)
