@@ -7,8 +7,10 @@
 #   part      o (operating system, default), h (hardware) or a (application)
 #   cpe       a full CPE 2.3 name instead of vendor/product/part (version may then be empty)
 #   exposure, input, criticality, eol, certified, review   asset context, as in machines.toml
-name,team,vendor,product,version,part,cpe,exposure,input,criticality,eol,certified,review
-fw-edge-01,network,fortinet,fortios,7.4.3,,,internet,public,critical,,,
-esx-03,virt,vmware,esxi,8.0.3,,,restricted,staff,high,,,
-sw-core-01,network,,,,,cpe:2.3:o:cisco:ios_xe:17.9.4:*:*:*:*:*:*:*,internal,staff,high,,,
-ups-02,itmgmt,apc,network_management_card_firmware,2.4.0,,,restricted,staff,normal,true,,2027-03-01
+#   crypto    optional, by hand: what the device uses, `;`-separated <use>=<algorithm>
+#             (ssh, tls, ipsec, cert ...); `vulnflow pqc` classes each for the PQC migration
+name,team,vendor,product,version,part,cpe,exposure,input,criticality,eol,certified,review,crypto
+fw-edge-01,network,fortinet,fortios,7.4.3,,,internet,public,critical,,,,tls=x25519;cert=rsa-2048;ipsec=ecp384
+esx-03,virt,vmware,esxi,8.0.3,,,restricted,staff,high,,,,
+sw-core-01,network,,,,,cpe:2.3:o:cisco:ios_xe:17.9.4:*:*:*:*:*:*:*,internal,staff,high,,,,ssh=curve25519-sha256;ssh=ecdh-sha2-nistp256
+ups-02,itmgmt,apc,network_management_card_firmware,2.4.0,,,restricted,staff,normal,true,,2027-03-01,

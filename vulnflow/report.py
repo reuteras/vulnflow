@@ -72,6 +72,7 @@ from .intel import kev_id
 from .machines import host_scans, project_name
 from .patches import open_findings
 from .pqc import CodeCrypto as PqcCode
+from .pqc import DeviceCrypto as PqcDevice
 from .pqc import HostCrypto as PqcHost
 from .pqc import Seen as PqcSeen
 from .ranking import VectorCache, rank_finding
@@ -1236,6 +1237,37 @@ def pqc_code_section(projects: list[PqcCode]) -> Section:
         for c in projects
     ]  # fmt: skip
     _table(s, ["Team", "Project", "Quantum-vulnerable", "Post-quantum", "Other"], rows, PQC_LIST_MAX)
+    return s
+
+
+def pqc_devices_section(devices: list[PqcDevice]) -> Section:
+    """`report pqc`'s network devices (#226 step 5): the device list's hand-entered `crypto`
+    column, quantum-vulnerable first. Never notable."""
+    s = Section("Device crypto")
+    s.blocks.append(
+        Para(
+            "From the device list's optional `crypto` column (devices.csv, entered by hand: "
+            "nothing scans a network device): the key exchange, certificate keys and groups "
+            "each device uses."
+        )
+    )
+    if not devices:
+        s.blocks.append(Para("No device lists its crypto yet."))
+        return s
+    vulnerable = sum(1 for d in devices if d.of("vulnerable"))
+    pq = sum(1 for d in devices if d.of("pq"))
+    s.blocks.append(
+        Para(
+            f"**{vulnerable}** of {len(devices)} devices use quantum-vulnerable algorithms; "
+            f"{pq} use a post-quantum one."
+        )
+    )
+    rows = [
+        [d.team, code(project_label(d.project, d.project_version))]
+        + [", ".join(d.of(cls)) or "-" for cls in ("vulnerable", "pq", "other")]
+        for d in devices
+    ]
+    _table(s, ["Team", "Device", "Quantum-vulnerable", "Post-quantum", "Other"], rows, PQC_LIST_MAX)
     return s
 
 

@@ -428,7 +428,12 @@ def _access(data: dict[str, Any], teams: dict[str, Team], path: str | Path) -> d
 DEVICE_COLUMNS = (
     *("name", "team", "vendor", "product", "version", "part", "cpe"),
     *("exposure", "input", "criticality", "eol", "certified", "review"),
+    "crypto",  # optional: the device's key exchange, certificate key ... by hand (#226)
 )
+DEVICE_CONTEXT = DEVICE_COLUMNS[7:13]  # the asset context columns
+DEVICE_CRYPTO_MAX = 20
+_CRYPTO_USE_RE = re.compile(r"^[a-z][a-z0-9-]{0,19}$")
+_CRYPTO_ALG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@._+-]{0,79}$")
 DEVICE_PARTS = {"o": "operating-system", "h": "device", "a": "application"}  # CPE part -> CycloneDX
 _DEVICE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$")
 _CPE_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+~-]*$")
@@ -444,6 +449,8 @@ class Device:
     cpe: str  # cpe:2.3:<part>:<vendor>:<product>:<version>:*:*:*:*:*:*:*
     version: str
     context: AssetContext = AssetContext()
+    # (use, algorithm) from the `crypto` column, entered by hand: ("ssh", "curve25519-sha256")
+    crypto: tuple[tuple[str, str], ...] = ()
 
     @property
     def project(self) -> str:
@@ -505,13 +512,43 @@ def _device(row: dict[str, Any], teams: dict[str, Team], where: str) -> Device:
         cpe = f"cpe:2.3:{part}:{vendor}:{product}:{version}:*:*:*:*:*:*:*"
     if not _CPE_VERSION_RE.match(version) or version in ("-",):
         raise SystemExit(f"{where}: version {version!r} must be a concrete version (7.4.3)")
-    ctx: dict[str, Any] = {k: cell[k] for k in DEVICE_COLUMNS[7:] if str(cell.get(k, "")).strip() != ""}
+    ctx: dict[str, Any] = {k: cell[k] for k in DEVICE_CONTEXT if str(cell.get(k, "")).strip() != ""}
     for k in ("eol", "certified"):
         if k in ctx:
             ctx[k] = _bool_cell(ctx[k], where, k)
     # a device is a vendor system (its fixes come from the vendor); the `vendor` column is
     # the NVD vendor name, so the flag is set here rather than read
-    return Device(name, team, cpe, version, _context({**ctx, "vendor": True}, where))
+    crypto = _device_crypto(cell.get("crypto"), where)
+    return Device(name, team, cpe, version, _context({**ctx, "vendor": True}, where), crypto)
+
+
+def _device_crypto(value: Any, where: str) -> tuple[tuple[str, str], ...]:
+    """The `crypto` cell: `;`-separated `<use>=<algorithm>` (or a bare algorithm), e.g.
+    `ssh=curve25519-sha256;tls=x25519;cert=rsa-2048;ipsec=ecp384`; in JSON also a list of
+    such strings. Names only, as the device shows them; nothing is looked up."""
+    if isinstance(value, list):
+        if not all(isinstance(v, str) for v in value):
+            raise SystemExit(f"{where}: crypto must be a list of strings")
+        items = [v.strip() for v in value]
+    elif isinstance(value, str):
+        items = [v.strip() for v in value.split(";")]
+    elif value is None:
+        items = []
+    else:
+        raise SystemExit(f"{where}: crypto must be a string or a list of strings")
+    out: list[tuple[str, str]] = []
+    for item in filter(None, items):
+        use, _, alg = item.rpartition("=")
+        use, alg = use.strip().lower(), alg.strip()
+        if use and not _CRYPTO_USE_RE.match(use):
+            raise SystemExit(f"{where}: crypto {item!r}: the use is a word like ssh, tls or cert")
+        if not _CRYPTO_ALG_RE.match(alg):
+            raise SystemExit(f"{where}: crypto {item!r}: an algorithm name like x25519 or rsa-2048")
+        if (use, alg) not in out:
+            out.append((use, alg))
+    if len(out) > DEVICE_CRYPTO_MAX:
+        raise SystemExit(f"{where}: crypto: at most {DEVICE_CRYPTO_MAX} entries")
+    return tuple(out)
 
 
 def load_devices(path: str | Path, teams: dict[str, Team]) -> dict[str, Device]:

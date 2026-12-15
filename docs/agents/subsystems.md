@@ -232,4 +232,9 @@ listed there apply; this file explains them.
   properties dropped). The server reads only component names from the lists `readiness`
   already fetched (no property call) and classifies them by name (`pqc.algorithm_class`:
   PQ first, then public-key algorithms Shor breaks, the rest "other"). A hint, JS/TS only
-  in 13.9.0. The device column is a later step of #226.
+  in 13.9.0. `code_crypto` skips `host:` and `net:` projects.
+- Device crypto (#226 step 5; the device list's optional `crypto` column, `config._device_crypto`,
+  `devices.crypto_component`, `pqc.device_crypto`, `vulnflow pqc`, `report pqc`'s "Device
+  crypto"): `<use>=<algorithm>` entered by hand, nothing scans or looks up a device. Uploaded
+  as `cryptographic-asset` components (name = algorithm, version = use, unique for DT's
+  merge) and part of the upload signature; the report reads the list itself, not DT.

@@ -86,7 +86,8 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
     connects anywhere, never a private key (a file with one in it is skipped whole), never in
     the root instance; the server reads them only from an agent's own host project.
     cdxgen (crypto in code): only in the Forgejo workflow, exact version and sha256, never
-    with the DT key in its step, never with installs on.
+    with the DT key in its step, never with installs on. Device crypto (`devices.csv`'s
+    `crypto` column): by hand only, nothing scans or connects to a device.
   - Triage rules (`vulnflow/rules.py`): dt2dojo writes the host's bind-mounted
     `data/ignored.jsonl`; don't give the container its own ledger again.
 - The operator's hosts and groups, and the detailed OpenCVE subscriptions

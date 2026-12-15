@@ -9119,10 +9119,11 @@ def test_tui_tabs_alerts_hosts_and_quit(inv, tmp_path):
 
 # ---------------------------------------------------------------------- device list (step 5)
 def test_device_list_csv_json_and_errors(inv, tmp_path):
-    from vulnflow.config import CONTEXT_KEYS, DEVICE_COLUMNS, load_devices
+    from vulnflow.config import CONTEXT_KEYS, DEVICE_COLUMNS, DEVICE_CONTEXT, load_devices
 
     # every context key is a column, but `vendor` (that column is the NVD vendor; always on)
-    assert set(DEVICE_COLUMNS[7:]) == CONTEXT_KEYS - {"vendor"}
+    assert set(DEVICE_CONTEXT) == CONTEXT_KEYS - {"vendor"}
+    assert set(DEVICE_COLUMNS) - set(DEVICE_CONTEXT) == {*DEVICE_COLUMNS[:7], "crypto"}
     devs = load_devices(ROOT / "devices.example.csv", inv.teams)  # the committed example parses
     fw = devs["fw-edge-01"]
     assert (fw.project, fw.team, fw.version) == ("net:fw-edge-01", "network", "7.4.3")
@@ -13886,7 +13887,7 @@ def test_pqc_command_reads_components_of_active_projects(tmp_path, monkeypatch, 
     out = json.loads(capsys.readouterr().out)
     rows = out["libraries"]
     assert out["hosts"] == []  # no machines.toml: no agent project to trust
-    assert out["code"] == []
+    assert out["code"] == [] and out["devices"] == []
     assert [(r["library"], r["ready"]) for r in rows] == [("go", False), ("openssh", True)]
     assert {r["project"] for r in rows} == {"host:second"}
     assert ("GET", "api/v1/component/project/h1") in fake.calls
@@ -13942,6 +13943,7 @@ def test_pqc_report_in_full_compares_with_the_last_one(tmp_path, monkeypatch, ca
     assert "Version not readable from the SBOM" in out  # stdlib without a version
     assert "## Host crypto facts" in out and "No host reports crypto facts yet." in out
     assert "## Crypto in code" in out and "No project reports crypto in its code yet." in out
+    assert "## Device crypto" in out and "No device lists its crypto yet." in out
     state = json.loads((tmp_path / "data" / "report-state.json").read_text())
     assert state["pqc"]["ready"] == 1 and state["pqc"]["total"] == 3
 
@@ -14423,7 +14425,8 @@ def test_pqc_classifies_algorithm_names():
     from vulnflow.pqc import algorithm_class
 
     for name in ("rsa", "rsaEncryption", "ecdsa-with-SHA256", "ed25519", "ECDH", "dh",
-                 "secp256r1", "P-256", "id-ecPublicKey", "x25519"):  # fmt: skip
+                 "secp256r1", "P-256", "id-ecPublicKey", "x25519", "curve25519-sha256",
+                 "ecdh-sha2-nistp256", "ecp384"):  # fmt: skip
         assert algorithm_class(name) == "vulnerable", name
     for name in ("ML-DSA-65", "ml-kem-768", "x25519mlkem768", "SLH-DSA-SHA2-128s",
                  "sntrup761x25519-sha512"):  # fmt: skip
@@ -14530,3 +14533,86 @@ def test_agent_reports_the_ssh_client_settings_without_connecting(monkeypatch):
     assert agent.ssh_client_facts() == ([], ["ssh -G failed (255): bad config"])
     monkeypatch.setattr(agent, "which", lambda tool: None)
     assert agent.ssh_client_facts() == ([], [])
+
+
+def test_device_crypto_column_parses_uploads_and_reports(inv, tmp_path):
+    import base64
+
+    from vulnflow.config import load_devices, load_machines
+    from vulnflow.devices import device_bom, import_devices
+    from vulnflow.pqc import device_crypto, device_lines
+    from vulnflow.report import pqc_devices_section
+
+    devs = load_devices(ROOT / "devices.example.csv", inv.teams)
+    fw = devs["fw-edge-01"]
+    assert fw.crypto == (("tls", "x25519"), ("cert", "rsa-2048"), ("ipsec", "ecp384"))
+    assert devs["esx-03"].crypto == ()
+
+    head = "name,team,vendor,product,version,crypto\n"
+    f = tmp_path / "d.csv"
+    f.write_text(
+        head + "fw,network,fortinet,fortios,7.4.3, SSH=mlkem768x25519-sha256 ;;rsa-4096;rsa-4096\n"
+    )
+    (d,) = load_devices(f, inv.teams).values()
+    assert d.crypto == (("ssh", "mlkem768x25519-sha256"), ("", "rsa-4096"))  # lower use, no repeats
+    for bad in ("ssh=", "ssh=a b", "1ssh=x25519", ";".join(f"rsa-{i}" for i in range(21)), "a=b=c"):
+        f.write_text(head + f"fw,network,fortinet,fortios,7.4.3,{bad}\n")
+        with pytest.raises(SystemExit, match="crypto"):
+            load_devices(f, inv.teams)
+    j = tmp_path / "d.json"
+    row = {"name": "fw", "team": "network", "vendor": "fortinet", "product": "fortios", "version": "1"}
+    j.write_text(json.dumps([{**row, "crypto": ["tls=x25519", "cert=ML-DSA-65"]}]))
+    assert load_devices(j, inv.teams)["fw"].crypto == (("tls", "x25519"), ("cert", "ML-DSA-65"))
+    for bad_value in ([1], {"tls": "x25519"}, 3):
+        j.write_text(json.dumps([{**row, "crypto": bad_value}]))
+        with pytest.raises(SystemExit, match="crypto"):
+            load_devices(j, inv.teams)
+
+    bom = json.loads(device_bom(fw))
+    assert bom["specVersion"] == "1.6"
+    device, *assets = bom["components"]
+    assert device["name"] == "fortios" and "properties" not in device
+    assert [(a["type"], a["name"], a["version"]) for a in assets] == [
+        ("cryptographic-asset", "x25519", "tls"),
+        ("cryptographic-asset", "rsa-2048", "cert"),
+        ("cryptographic-asset", "ecp384", "ipsec"),
+    ]
+    props = {p["name"]: p["value"] for p in assets[1]["properties"]}
+    assert props == {
+        "vulnflow:crypto:kind": "device",
+        "vulnflow:crypto:use": "cert",
+        "vulnflow:crypto:source": "devices",
+    }
+    assert json.loads(device_bom(devs["esx-03"]))["specVersion"] == "1.5"  # no column: as before
+
+    # a changed crypto column uploads again the same day
+    devices = tmp_path / "devices.csv"
+    devices.write_text(
+        "name,team,vendor,product,version,crypto\nfw,network,fortinet,fortios,7.4.3,tls=x25519\n"
+    )
+    machines = load_machines(tmp_path / "none.toml", inv.teams, devices)
+    t = FakeTransport({"PUT /api/v1/bom": {"token": "tok"}})
+    dt = DependencyTrack("http://dt", secrets.token_hex(8), transport=t)
+    state = tmp_path / "device-sboms.json"
+    assert len(import_devices(machines, inv, dt, state, now=1000.0).uploaded) == 1
+    assert import_devices(machines, inv, dt, state, now=1001.0).unchanged == ["fw"]
+    devices.write_text(devices.read_text().replace("tls=x25519", "tls=X25519MLKEM768"))
+    machines = load_machines(tmp_path / "none.toml", inv.teams, devices)
+    assert len(import_devices(machines, inv, dt, state, now=1002.0).uploaded) == 1
+    sent = json.loads(base64.b64decode(json.loads(t.calls[-1][3])["bom"]))
+    assert sent["components"][1]["name"] == "X25519MLKEM768"
+
+    rows = device_crypto(devs)
+    assert [r.project for r in rows] == ["net:fw-edge-01", "net:sw-core-01"]  # esx-03: no column
+    assert rows[0].of("vulnerable") == ["tls=x25519", "cert=rsa-2048", "ipsec=ecp384"]
+    assert rows[1].of("vulnerable") == ["ssh=curve25519-sha256", "ssh=ecdh-sha2-nistp256"]
+    assert device_crypto(devs, "virt") == []
+    lines = device_lines(rows)
+    assert "    quantum-vulnerable  tls=x25519, cert=rsa-2048, ipsec=ecp384" in lines
+    assert device_lines([])[0].startswith("Device crypto: none listed")
+    assert rows[0].to_json()["algorithms"][0] == {"use": "tls", "name": "x25519", "class": "vulnerable"}
+    s = pqc_devices_section(rows)
+    assert not s.notable
+    text = s.text()
+    assert "**2** of 2 devices use quantum-vulnerable algorithms; 0 use a post-quantum one." in text
+    assert "`net:fw-edge-01@7.4.3`" in text
