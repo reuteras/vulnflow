@@ -47,6 +47,7 @@ Exit code: 0, or 1 when a section could not be built (the error is in the report
 
 from __future__ import annotations
 
+import fcntl
 import html
 import json
 import os
@@ -70,6 +71,7 @@ from .holdback import summary
 from .intel import kev_id
 from .machines import host_scans, project_name
 from .patches import open_findings
+from .pqc import Seen as PqcSeen
 from .ranking import VectorCache, rank_finding
 from .receiver import NOTIFY_LABELS
 from .rules import RULE_TAG
@@ -78,7 +80,7 @@ from .upstreams import Status
 
 RULE_RE = re.compile(re.escape(RULE_TAG) + r"([A-Za-z0-9][A-Za-z0-9._-]*)")
 
-KINDS = ("daily", "weekly")
+KINDS = ("daily", "weekly", "pqc")
 IMPORTANT = ("CRITICAL", "HIGH")
 SEVERITY_ORDER = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO", "UNASSIGNED")
 LIST_MAX = 40  # listed rows per table/list; the rest is counted
@@ -131,8 +133,8 @@ def _cut_rows(rows: list[list[str]], limit: int = LIST_MAX) -> tuple[list[list[s
     return rows[:limit], max(0, len(rows) - limit)
 
 
-def _table(section: Section, header: list[str], rows: list[list[str]]) -> None:
-    shown, more = _cut_rows(rows)
+def _table(section: Section, header: list[str], rows: list[list[str]], limit: int = LIST_MAX) -> None:
+    shown, more = _cut_rows(rows, limit)
     section.blocks.append(Table(header, shown))
     if more:
         section.blocks.append(Para(f"... and {more} more."))
@@ -1082,6 +1084,89 @@ def clients_section(
     return s
 
 
+# ---- post-quantum readiness (#226) -----------------------------------------------------
+
+
+PQC_LIST_MAX = 500  # the PQC report's own list: its readers plan from it
+
+
+def pqc_state(seen: list[PqcSeen], today: date) -> dict[str, Any]:
+    """What the next PQC report compares with."""
+    return {
+        "date": today.isoformat(),
+        "ready": sum(1 for r in seen if r.ready),
+        "total": len(seen),
+    }
+
+
+def pqc_section(
+    seen: list[PqcSeen], *, full: bool = False, previous: dict[str, Any] | None = None
+) -> Section:
+    """Per team and crypto library: projects whose oldest copy offers a post-quantum hybrid
+    key exchange by default, those not yet, then the projects not yet. Planning, not an
+    alarm: never notable. `full` is the PQC report for whoever runs the migration: the rules
+    with their sources, the change since the last PQC report (`previous`, from
+    `pqc_state`) and every project not yet ready, up to PQC_LIST_MAX."""
+    from .pqc import BY_KEY, LIBRARIES, needs
+    from .pqc import summary as pqc_summary
+
+    s = Section("Post-quantum readiness of crypto libraries")
+    rules = "; ".join(f"{lib.label} {needs(lib)}" for lib in LIBRARIES)
+    s.blocks.append(
+        Para(
+            "From the SBOMs: whether the oldest copy of a library in a host or image offers a "
+            f"post-quantum hybrid key exchange by default ({rules}). What it can do, not what "
+            "it is configured to use. `python3 -m vulnflow pqc` lists every project."
+        )
+    )
+    if full:
+        _table(
+            s,
+            ["Library", "PQ by default from", "What it brings", "Source"],
+            [[lib.label, needs(lib), lib.brings, lib.source] for lib in LIBRARIES],
+        )
+    if not seen:
+        s.blocks.append(Para("No crypto library found in the teams' active projects."))
+        return s
+    counts = pqc_summary(seen)
+    ready = sum(c[2] for c in counts)
+    line = f"**{ready}** of {len(seen)} library copies (one per project) are ready."
+    if previous and previous.get("date"):
+        before, total = int(previous.get("ready") or 0), int(previous.get("total") or 0)
+        line += f" Last report ({previous['date']}): {before} of {total} ({ready - before:+d} ready)."
+    s.blocks.append(Para(line))
+    _table(
+        s,
+        ["Team", "Library", "Ready", "Not yet", "Unknown version"],
+        [[t, BY_KEY[lib].label, str(ok), str(no), str(unk)] for t, lib, ok, no, unk in counts],
+    )
+    rows = [
+        [r.team, code(project_label(r.project, r.project_version)),
+         BY_KEY[r.library].label, code(r.version), needs(BY_KEY[r.library])]
+        for r in seen
+        if r.ready is False
+    ]  # fmt: skip
+    if rows:
+        s.blocks.append(Para("Not yet (the oldest copy in the project):"))
+        _table(
+            s,
+            ["Team", "Project", "Library", "Oldest", "Needs"],
+            rows,
+            PQC_LIST_MAX if full else LIST_MAX,
+        )
+    if full:
+        unknown = [
+            [r.team, code(project_label(r.project, r.project_version)),
+             BY_KEY[r.library].label, code(r.version or "(none)")]
+            for r in seen
+            if r.ready is None
+        ]  # fmt: skip
+        if unknown:
+            s.blocks.append(Para("Version not readable from the SBOM (check by hand):"))
+            _table(s, ["Team", "Project", "Library", "Version"], unknown, PQC_LIST_MAX)
+    return s
+
+
 # ---- state -----------------------------------------------------------------------------
 
 
@@ -1100,6 +1185,20 @@ def save_state(path: Path, state: dict[str, Any]) -> None:
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(state, f, separators=(",", ":"))
     tmp.replace(path)
+
+
+def update_state(path: Path, changes: dict[str, Any]) -> None:
+    """Set the entries a report changed. The daily, weekly and pqc reports share the file and
+    can run at the same time (persistent timers all fire at boot): under a lock, read the
+    file again and change only `changes`, so no report writes back another's entries as it
+    found them."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path.with_suffix(".lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+    with os.fdopen(fd, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # released when the file closes
+        state = load_state(path)
+        state.update(changes)
+        save_state(path, state)
 
 
 def error_section(title: str, message: str) -> Section:

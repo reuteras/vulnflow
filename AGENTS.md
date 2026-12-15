@@ -80,6 +80,8 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   - Package CPEs: `drop_pkg_cpe` (agent) and `clients.drop_pkg_cpes` (`NO_CPE_PURLS`) stay in step.
   - Homebrew backports (`vulnflow/brewfix.py`): never fetch formulae per package.
   - Debian tracker (`vulnflow/debauto.py`): never accepts a risk nobody accepted.
+  - Post-quantum readiness (`vulnflow/pqc.py`): versions from the SBOMs only, no lookup per
+    product or host; a new rule in `LIBRARIES` names the release notes it was checked against.
   - Triage rules (`vulnflow/rules.py`): dt2dojo writes the host's bind-mounted
     `data/ignored.jsonl`; don't give the container its own ledger again.
 - The operator's hosts and groups, and the detailed OpenCVE subscriptions

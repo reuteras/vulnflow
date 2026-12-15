@@ -1432,6 +1432,20 @@ def _clients_section(a: argparse.Namespace, dt: DependencyTrack, machines: Machi
     return rp.clients_section(statuses, apple, hidden)
 
 
+def _pqc_section(inv: Inventory, dt: DependencyTrack) -> Any:
+    """The weekly report's post-quantum readiness of the crypto libraries (#226)."""
+    from . import report as rp
+    from .pqc import readiness
+
+    try:
+        seen, errors = readiness(inv, dt)
+    except Exception as e:  # a report must still go out
+        return rp.error_section("Post-quantum readiness", str(e))
+    if errors:  # a partial count would look like progress
+        return rp.error_section("Post-quantum readiness", "; ".join(errors)[:500])
+    return rp.pqc_section(seen)
+
+
 def _context_sections(inv: Inventory, a: argparse.Namespace, dt: DependencyTrack, current: dict) -> list:
     """The weekly report's accepted risks and projects without context. Lists the projects
     only (apply=False), so the glue's read-only key is enough."""
@@ -1464,10 +1478,13 @@ def _report(a: argparse.Namespace, inv: Inventory) -> int:
     if a.mime and not a.to:
         print("report --mime needs --to", file=sys.stderr)
         return 2
+    if a.kind == "pqc":
+        return _pqc_report(a, inv)
     weekly = a.kind == "weekly"
     state_file = Path(a.data_dir) / "report-state.json"
     state = rp.load_state(state_file)
     mine: dict = dict(state.get(a.kind) or {})
+    changed: dict[str, Any] = {}  # other entries this run sets (saved with `mine`)
     sections: list[rp.Section] = []
 
     try:
@@ -1565,7 +1582,7 @@ def _report(a: argparse.Namespace, inv: Inventory) -> int:
             mine["findings"] = {k: f.to_json() for k, f in shown.items()}
             # patch speed (#209): first-seen dates in both kinds' runs, the table weekly
             if fx is not None:
-                cadence = state["cadence"] = rp.update_cadence(
+                cadence = changed["cadence"] = rp.update_cadence(
                     state.get("cadence"), fx, shown, kev, date.today()
                 )
                 if weekly:
@@ -1600,10 +1617,19 @@ def _report(a: argparse.Namespace, inv: Inventory) -> int:
             sections.append(rp.error_section("Hosts", f"Dependency-Track: {e}"))
     if weekly and clients and dt is not None:
         sections.append(_clients_section(a, dt, machines, len(hidden)))
+    if weekly and dt is not None:
+        sections.append(_pqc_section(inv, dt))
 
     if not a.no_save:
-        state[a.kind] = mine
-        rp.save_state(state_file, state)
+        rp.update_state(state_file, {**changed, a.kind: mine})
+    return _emit_report(a, sections)
+
+
+def _emit_report(a: argparse.Namespace, sections: list) -> int:
+    """Print the report: a whole mail with --mime, Markdown otherwise; nothing with
+    --quiet when no section needs action. Exit 1 when a section is an error."""
+    from . import report as rp
+
     if a.quiet and not any(s.notable for s in sections):
         return 0
     if a.mime:
@@ -1614,6 +1640,34 @@ def _report(a: argparse.Namespace, inv: Inventory) -> int:
     else:
         print(rp.render_markdown(a.kind, sections), end="")
     return 1 if any(s.error for s in sections) else 0
+
+
+def _pqc_report(a: argparse.Namespace, inv: Inventory) -> int:
+    """`report pqc`: the post-quantum readiness section in full, for whoever owns the PQC
+    migration (#226; ./vulnflow.sh mails it to VULNFLOW_PQC_REPORT_TO). Compared with the
+    last PQC report in data/report-state.json; a failed run records nothing."""
+    from datetime import date
+
+    from . import report as rp
+    from .pqc import readiness
+
+    title = "Post-quantum readiness"
+    if not env("DT_API_KEY"):
+        return _emit_report(a, [rp.error_section(title, "DT_API_KEY not set")])
+    dt = DependencyTrack(env("DT_URL", "http://localhost:8180"), env("DT_API_KEY"))
+    state_file = Path(a.data_dir) / "report-state.json"
+    state = rp.load_state(state_file)
+    previous = state.get("pqc") if isinstance(state.get("pqc"), dict) else None
+    try:
+        seen, errors = readiness(inv, dt)
+    except Exception as e:  # a report must still go out
+        seen, errors = [], [str(e)]
+    if errors:  # a partial count would look like progress
+        return _emit_report(a, [rp.error_section(title, "; ".join(errors)[:500])])
+    sections = [rp.pqc_section(seen, full=True, previous=previous)]
+    if not a.no_save:
+        rp.update_state(state_file, {"pqc": rp.pqc_state(seen, date.today())})
+    return _emit_report(a, sections)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1820,6 +1874,17 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="also ask osv.dev (sends package URLs of findings DT has no fix for to api.osv.dev)",
     )
+
+    pq = sub.add_parser(
+        "pqc",
+        help="post-quantum readiness: projects whose OpenSSL, OpenSSH or Go (stdlib) offers a "
+        "PQ hybrid key exchange by default, from the SBOMs in Dependency-Track (#226)",
+    )
+    pq.add_argument("--team", default=None, help="only this team (default: all)")
+    pq.add_argument(
+        "--all", action="store_true", help="list every project, not only those not yet ready"
+    )
+    pq.add_argument("--json", action="store_true")
 
     db = sub.add_parser(
         "debian",
@@ -2135,9 +2200,10 @@ def build_parser() -> argparse.ArgumentParser:
     rpt = sub.add_parser(
         "report",
         help="daily/weekly digest: updates, new P1/P2 alerts, new and resolved findings, "
-        "stale hosts (./vulnflow.sh report mails it)",
+        "stale hosts; pqc: post-quantum readiness for the migration's owner (#226) "
+        "(./vulnflow.sh report mails it)",
     )
-    rpt.add_argument("kind", choices=("daily", "weekly"))
+    rpt.add_argument("kind", choices=("daily", "weekly", "pqc"))
     rpt.add_argument(
         "--alerts", type=Path, default=None, metavar="FILE", help="the receiver's alerts.jsonl"
     )
@@ -2639,6 +2705,25 @@ def main(argv: list[str] | None = None) -> int:
                     f"{loc.version}  {', '.join(loc.paths) or '(no path recorded)'}"
                 )
         print(f"  {len(located)} component(s) found", file=sys.stderr)
+        for msg in errors:
+            print(f"  error {msg}", file=sys.stderr)
+        return 1 if errors else 0
+
+    if a.cmd == "pqc":
+        from .pqc import readiness, text_lines
+
+        if a.team and a.team not in inv.teams:
+            print(f"  error unknown team {a.team!r}; choose from {sorted(inv.teams)}", file=sys.stderr)
+            return 2
+        dt = _dtrack(required=True)
+        if dt is None:  # unreachable: required=True exits first
+            return 2
+        pq_rows, errors = readiness(inv, dt, a.team)
+        if a.json:
+            print(json.dumps([r.to_json() for r in pq_rows], indent=2))
+        else:
+            for line in text_lines(pq_rows, everything=a.all):
+                print(line)
         for msg in errors:
             print(f"  error {msg}", file=sys.stderr)
         return 1 if errors else 0

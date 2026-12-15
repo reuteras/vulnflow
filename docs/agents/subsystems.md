@@ -198,3 +198,13 @@ listed there apply; this file explains them.
   purpose (reason and `review_by` required, at most a year ahead); KEV is skipped unless
   `allow_kev`. The comment carries `rule triage.<name>` (the report's "Closed by triage
   rules" reads it from the ledger) and "review by", which `prune` uses to reopen.
+- Post-quantum readiness (#226 step 1, `vulnflow/pqc.py`, `vulnflow pqc` and the weekly
+  report's section; glue key, read-only): per active project, the oldest copy of OpenSSL,
+  OpenSSH and Go's `stdlib` in its SBOM against `LIBRARIES` (the first release with a PQ
+  hybrid key exchange by default, each with the release notes it was checked against).
+  `report pqc` (`_pqc_report`, `vulnflow-report-pqc.timer`, monthly) mails it in full to
+  `VULNFLOW_PQC_REPORT_TO`, the migration's owner, with the change since the last one
+  (`report-state.json` key `pqc`). Versions come only from the SBOMs; never add a per-product or per-host lookup. A
+  component counts by its package name or purl `upstream=`, and only for OS package or
+  `generic` purls (`pkg:cargo/openssl` is a binding, not the library). Host crypto facts
+  (`sshd -T`, certificates) and CBOM uploads are later steps of #226, not decided yet.

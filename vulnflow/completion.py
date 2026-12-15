@@ -27,7 +27,7 @@ from pathlib import Path
 # vulnflow.sh commands with fixed arguments (keep in step with its case block and usage)
 SCRIPT_ARGS: dict[str, tuple[str, ...]] = {
     "env-sync": ("--dry-run",),
-    "report": ("daily", "weekly", "--always"),
+    "report": ("daily", "weekly", "pqc", "--always"),
     "newsletter": ("weekly", "daily", "alert"),
     "schedule": ("install", "remove", "status"),
     "upgrade": ("dojo", "opencve", "dtrack", "auto", "--now", "--dry-run"),

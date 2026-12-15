@@ -1,6 +1,6 @@
-# vulnflow daily/weekly report (instance = daily or weekly), mailed with the host's sendmail.
+# vulnflow report (instance = daily, weekly or pqc), mailed with the host's sendmail.
 # Installed by `./vulnflow.sh schedule install`, which fills in @ROOT@ and @USER@; started by
-# vulnflow-report-daily.timer and vulnflow-report-weekly.timer.
+# vulnflow-report-daily.timer, vulnflow-report-weekly.timer and vulnflow-report-pqc.timer.
 [Unit]
 Description=vulnflow %i report
 Wants=network-online.target

@@ -1,0 +1,13 @@
+# Post-quantum readiness report (#226), monthly, to VULNFLOW_PQC_REPORT_TO: whoever owns the
+# PQC migration. `./vulnflow.sh schedule install` enables it only when that is set.
+[Unit]
+Description=vulnflow post-quantum readiness report
+
+[Timer]
+OnCalendar=Mon *-*-01..07 07:05:00
+RandomizedDelaySec=10min
+Persistent=true
+Unit=vulnflow-report@pqc.service
+
+[Install]
+WantedBy=timers.target
