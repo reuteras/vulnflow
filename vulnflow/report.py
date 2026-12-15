@@ -71,6 +71,7 @@ from .holdback import summary
 from .intel import kev_id
 from .machines import host_scans, project_name
 from .patches import open_findings
+from .pqc import CodeCrypto as PqcCode
 from .pqc import HostCrypto as PqcHost
 from .pqc import Seen as PqcSeen
 from .ranking import VectorCache, rank_finding
@@ -1203,6 +1204,32 @@ def pqc_hosts_section(hosts: list[PqcHost]) -> Section:
         label = code(project_label(h.project, h.project_version))
         rows.append([h.team, label, ssh_state(h), ", ".join(h.host_keys) or "-", certs_cell])
     _table(s, ["Team", "Host", "SSH key exchange", "Host keys", "Certificates"], rows, PQC_LIST_MAX)
+    return s
+
+
+def pqc_code_section(projects: list[PqcCode]) -> Section:
+    """`report pqc`'s crypto in code (#226 step 3): per project the algorithms cdxgen found
+    (CBOM=true in the Forgejo workflow), quantum-vulnerable first. A hint; never notable."""
+    s = Section("Crypto in code")
+    s.blocks.append(
+        Para(
+            "From cdxgen in the repositories' SBOM workflow (`CBOM=true`): the algorithms the "
+            "code calls. A hint, not an inventory: cdxgen 13.9.0 reads JS/TS sources only."
+        )
+    )
+    if not projects:
+        s.blocks.append(Para("No project reports crypto in its code yet."))
+        return s
+    vulnerable = sum(1 for c in projects if c.of("vulnerable"))
+    s.blocks.append(
+        Para(f"**{vulnerable}** of {len(projects)} projects use quantum-vulnerable algorithms.")
+    )
+    rows = [
+        [c.team, code(project_label(c.project, c.project_version)),
+         ", ".join(c.of("vulnerable")) or "-", ", ".join(c.of("pq")) or "-", str(len(c.of("other")))]
+        for c in projects
+    ]  # fmt: skip
+    _table(s, ["Team", "Project", "Quantum-vulnerable", "Post-quantum", "Other"], rows, PQC_LIST_MAX)
     return s
 
 

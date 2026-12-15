@@ -7,6 +7,8 @@
 #   secret    DT_API_KEY  content of data/ci/<name>/key (`python3 -m vulnflow ci-key <name>`)
 #   variable  DT_URL      https://<vulnflow-host>.<tailnet>.ts.net:8180 (printed by ci-key)
 #   variable  DT_TEAM     owning team: sysadm, users or dev (default dev)
+#   variable  CBOM        true: also inventory the code's crypto with cdxgen (#226; JS/TS
+#                         only in 13.9.0), added to the same SBOM. A hint, not a full list.
 #
 # The project is <repository name> in Dependency-Track, version `git describe --tags
 # --always`, tags team-<team>, kind-app and ci-forgejo. The daily run keeps the newest
@@ -69,6 +71,47 @@ jobs:
           install -m 0755 syft "${HOME}/.local/bin/syft"
           echo "${HOME}/.local/bin" >> "${GITHUB_PATH}"
 
+      - name: Install cdxgen (only with CBOM=true)
+        if: vars.CBOM == 'true'
+        env:
+          # bump by hand, the version and both sha256 together (the release's
+          # cdxgen-linux-<arch>-slim.sha256 files), after the 7-day cooldown
+          CDXGEN_VERSION: v13.9.0
+        run: |
+          set -eu
+          case "$(uname -m)" in
+            x86_64) arch=amd64 sum=a4e24b689e7ab66b99297e14ca373c85751d581807005db5ba5bc0e92b4d968f ;;
+            aarch64 | arm64) arch=arm64 sum=17e0953aeeb7e23ca20cc9106a19febc25d37f7c5b5ec484b19776f06d895333 ;;
+            *) echo "::error::no cdxgen build for $(uname -m)"; exit 1 ;;
+          esac
+          tmp="$(mktemp -d)"
+          cd "${tmp}"
+          curl -fsSL -o cdxgen \
+            "https://github.com/cdxgen/cdxgen/releases/download/${CDXGEN_VERSION}/cdxgen-linux-${arch}-slim"
+          echo "${sum}  cdxgen" | sha256sum --strict -c -
+          mkdir -p "${HOME}/.local/bin"
+          install -m 0755 cdxgen "${HOME}/.local/bin/cdxgen"
+
+      - name: Find crypto in the code (only with CBOM=true)
+        if: vars.CBOM == 'true'
+        # a hint: if cdxgen fails, the SBOM is still uploaded, without it
+        continue-on-error: true
+        env:
+          FETCH_LICENSE: "false" # no lookups per package
+        # No DT key in this step. Installs are off; secure mode as well where the job
+        # isn't root (cdxgen's secure mode refuses to run as root).
+        run: |
+          set -eu
+          rm -f "${HOME}/cbom.cdx.json"
+          if [ "$(id -u)" != 0 ]; then
+            export CDXGEN_SECURE_MODE=true
+          else
+            echo "::notice::the job runs as root: cdxgen without secure mode (installs stay off)"
+          fi
+          # outside the checkout, so syft doesn't read it as one of the repository's SBOMs
+          cdxgen --include-crypto --no-install-deps --spec-version 1.6 \
+            -o "${HOME}/cbom.cdx.json" "${PWD}"
+
       - name: Build the SBOM and upload it
         env:
           DT_URL: ${{ vars.DT_URL }}
@@ -93,6 +136,41 @@ jobs:
           esac
           syft scan dir:. -q --source-name "${PROJECT}" --source-version "${version}" \
             -o cyclonedx-json=sbom.cdx.json
+          if [ -s "${HOME}/cbom.cdx.json" ]; then
+            # cdxgen's cryptographic-asset components join syft's SBOM: an upload
+            # replaces the project's components, so both must be in one BOM.
+            node - sbom.cdx.json "${HOME}/cbom.cdx.json" <<'MERGE'
+          const fs = require("node:fs");
+          const [sbomFile, cbomFile] = process.argv.slice(2);
+          const sbom = JSON.parse(fs.readFileSync(sbomFile, "utf8"));
+          const cbom = JSON.parse(fs.readFileSync(cbomFile, "utf8"));
+          const byKey = new Map();
+          for (const c of cbom.components || []) {
+            if (c.type !== "cryptographic-asset" || !c.name) continue;
+            // Dependency-Track 5.2.2 merges components with the same name and version:
+            // cdxgen leaves the version empty, so use the OID and parameter set from its
+            // bom-ref (crypto/algorithm/rsa@2.5.8.1.1-2048).
+            const ref = String(c["bom-ref"] || "");
+            const at = ref.lastIndexOf("@");
+            const oid = (c.cryptoProperties || {}).oid || "";
+            const version = String(c.version || (at > 0 ? ref.slice(at + 1) : oid) || "unknown");
+            const key = `${c.name}@${version}`;
+            const props = (c.properties || []).filter((p) => !String(p.name).startsWith("internal:"));
+            const kept = byKey.get(key);
+            if (kept) {
+              kept.properties.push(...props.filter((p) => p.name === "cdx:crypto:sourceLocation"));
+              continue;
+            }
+            byKey.set(key, { ...c, version, "bom-ref": `cbom:${key}`, properties: props });
+          }
+          const spec = (v) => String(v || "1.5").split(".").map(Number);
+          const [maj, min] = spec(sbom.specVersion);
+          if (maj < 1 || (maj === 1 && min < 6)) sbom.specVersion = "1.6";
+          sbom.components = [...(sbom.components || []), ...byKey.values()];
+          fs.writeFileSync(sbomFile, JSON.stringify(sbom));
+          console.log(`added ${byKey.size} cryptographic asset(s) from cdxgen`);
+          MERGE
+          fi
           {
             printf '{"projectName":"%s","projectVersion":"%s","autoCreate":true,' \
               "${PROJECT}" "${version}"
