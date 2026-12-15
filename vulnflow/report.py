@@ -47,6 +47,7 @@ Exit code: 0, or 1 when a section could not be built (the error is in the report
 
 from __future__ import annotations
 
+import fcntl
 import html
 import json
 import os
@@ -1184,6 +1185,20 @@ def save_state(path: Path, state: dict[str, Any]) -> None:
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(state, f, separators=(",", ":"))
     tmp.replace(path)
+
+
+def update_state(path: Path, changes: dict[str, Any]) -> None:
+    """Set the entries a report changed. The daily, weekly and pqc reports share the file and
+    can run at the same time (persistent timers all fire at boot): under a lock, read the
+    file again and change only `changes`, so no report writes back another's entries as it
+    found them."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path.with_suffix(".lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+    with os.fdopen(fd, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)  # released when the file closes
+        state = load_state(path)
+        state.update(changes)
+        save_state(path, state)
 
 
 def error_section(title: str, message: str) -> Section:

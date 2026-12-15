@@ -1484,6 +1484,7 @@ def _report(a: argparse.Namespace, inv: Inventory) -> int:
     state_file = Path(a.data_dir) / "report-state.json"
     state = rp.load_state(state_file)
     mine: dict = dict(state.get(a.kind) or {})
+    changed: dict[str, Any] = {}  # other entries this run sets (saved with `mine`)
     sections: list[rp.Section] = []
 
     try:
@@ -1581,7 +1582,7 @@ def _report(a: argparse.Namespace, inv: Inventory) -> int:
             mine["findings"] = {k: f.to_json() for k, f in shown.items()}
             # patch speed (#209): first-seen dates in both kinds' runs, the table weekly
             if fx is not None:
-                cadence = state["cadence"] = rp.update_cadence(
+                cadence = changed["cadence"] = rp.update_cadence(
                     state.get("cadence"), fx, shown, kev, date.today()
                 )
                 if weekly:
@@ -1620,8 +1621,7 @@ def _report(a: argparse.Namespace, inv: Inventory) -> int:
         sections.append(_pqc_section(inv, dt))
 
     if not a.no_save:
-        state[a.kind] = mine
-        rp.save_state(state_file, state)
+        rp.update_state(state_file, {**changed, a.kind: mine})
     return _emit_report(a, sections)
 
 
@@ -1666,8 +1666,7 @@ def _pqc_report(a: argparse.Namespace, inv: Inventory) -> int:
         return _emit_report(a, [rp.error_section(title, "; ".join(errors)[:500])])
     sections = [rp.pqc_section(seen, full=True, previous=previous)]
     if not a.no_save:
-        state["pqc"] = rp.pqc_state(seen, date.today())
-        rp.save_state(state_file, state)
+        rp.update_state(state_file, {"pqc": rp.pqc_state(seen, date.today())})
     return _emit_report(a, sections)
 
 

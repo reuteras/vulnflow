@@ -13963,6 +13963,31 @@ def test_pqc_report_in_full_compares_with_the_last_one(tmp_path, monkeypatch, ca
     assert json.loads((tmp_path / "data" / "report-state.json").read_text())["pqc"]["ready"] == 1  # kept
 
 
+def test_report_state_keeps_what_a_concurrent_report_saved(tmp_path, monkeypatch, capsys):
+    """Persistent timers start the daily, weekly and pqc reports together after a boot: a
+    report saves only its own entries, read again under the lock, not the file it began with."""
+    import vulnflow.__main__ as vf
+    import vulnflow.pqc as pqc
+    from vulnflow import report as rp
+
+    state_file = tmp_path / "data" / "report-state.json"
+    rp.save_state(state_file, {"weekly": {"run": 1}, "cadence": {"old": True}})
+
+    def weekly_saves_meanwhile(inv, dt, team=None):
+        rp.update_state(state_file, {"weekly": {"run": 2}, "cadence": {"new": True}})
+        return [], []
+
+    monkeypatch.setattr(pqc, "readiness", weekly_saves_meanwhile)
+    env_file = tmp_path / ".env"
+    env_file.write_text(f"DT_API_KEY={secrets.token_hex(8)}\nDT_URL=http://dt\n")
+    args = ["--env-file", str(env_file), "--inventory", str(INV)]
+    assert vf.main([*args, "--data-dir", str(tmp_path / "data"), "report", "pqc"]) == 0
+    capsys.readouterr()
+    state = json.loads(state_file.read_text())
+    assert state["weekly"] == {"run": 2} and state["cadence"] == {"new": True}
+    assert state["pqc"]["total"] == 0
+
+
 def test_vulnflow_sh_mails_the_pqc_report_to_its_owner(tmp_path: Path) -> None:
     import shutil
 
