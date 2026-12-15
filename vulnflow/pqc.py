@@ -432,3 +432,125 @@ def host_lines(hosts: list[HostCrypto]) -> list[str]:
             expires = f", expires {c.not_after[:10]}" if c.not_after else ""
             out.append(f"    cert       {c.algorithm} {c.size} ({pq}{expires})  {c.location}")
     return out
+
+
+# ---- crypto in code (#226 step 3) -------------------------------------------------------
+# cdxgen's `--include-crypto` in the Forgejo workflow (deploy/forgejo/sbom.yml, CBOM=true)
+# adds the algorithms the code uses as cryptographic-asset components to the project's SBOM,
+# named as cdxgen names them (rsa, aes256-GCM, sha-256, hmacWithSHA256), version = OID and
+# parameter set. A hint, not an inventory: cdxgen 13.9.0 finds them in JS/TS sources only.
+# Only names are read (no property call per component). The classification is by name:
+PQ_ALGORITHMS = ("ml-kem", "mlkem", "kyber", "ml-dsa", "mldsa", "dilithium", "slh-dsa",
+                 "slhdsa", "sphincs", "fn-dsa", "falcon", "sntrup", "frodo", "hqc")  # fmt: skip
+# public-key algorithms that Shor's algorithm breaks (factoring, discrete logarithms)
+QUANTUM_VULNERABLE = ("rsa", "dsa", "ecdsa", "ecdh", "eddsa", "ed25519", "ed448", "x25519",
+                      "x448", "secp", "prime256", "elgamal", "diffie-hellman", "ffdh")  # fmt: skip
+_TOKENS = re.compile(r"[a-z0-9]+")
+_VULNERABLE_TOKENS = {"dh", "dhe", "ec", "ecc"}
+_VULNERABLE_COMPACT = ("p256", "p384", "p521", "ecpublickey")
+
+
+def algorithm_class(name: str) -> str:
+    """ "pq" (a post-quantum or hybrid scheme), "vulnerable" (public-key crypto Shor's
+    algorithm breaks) or "other" (symmetric ciphers, hashes, MACs, KDFs: not broken by it).
+    PQ first: ml-dsa contains dsa, x25519mlkem768 contains x25519."""
+    low = name.lower()
+    if any(p in low for p in PQ_ALGORITHMS):
+        return "pq"
+    compact = "".join(_TOKENS.findall(low))  # P-256 -> p256, id-ecPublicKey -> idecpublickey
+    if (
+        any(v in low for v in QUANTUM_VULNERABLE)
+        or set(_TOKENS.findall(low)) & _VULNERABLE_TOKENS
+        or any(v in compact for v in _VULNERABLE_COMPACT)
+    ):
+        return "vulnerable"
+    return "other"
+
+
+@dataclass
+class CodeCrypto:
+    """The algorithms one project's SBOM lists as cryptographic assets (cdxgen)."""
+
+    team: str
+    project: str
+    project_version: str
+    algorithms: list[tuple[str, str, str]] = field(default_factory=list)  # name, version, class
+
+    def of(self, cls: str) -> list[str]:
+        out = []
+        for name, version, c in self.algorithms:
+            param = version.split("-", 1)[1] if "-" in version else ""
+            if c == cls:
+                out.append(f"{name}-{param}" if param and not name.endswith(param) else name)
+        return sorted(set(out))
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "team": self.team,
+            "project": self.project,
+            "project_version": self.project_version,
+            "algorithms": [{"name": n, "version": v, "class": c} for n, v, c in self.algorithms],
+        }
+
+
+def code_crypto(
+    inv: Inventory,
+    dt: DependencyTrack,
+    team: str | None = None,
+    cache: dict[str, list[dict[str, Any]]] | None = None,
+) -> tuple[list[CodeCrypto], list[str]]:
+    """The cryptographic assets of the teams' active projects other than agent host
+    projects (those are host_crypto's), from the component lists readiness already read."""
+    out: list[CodeCrypto] = []
+    errors: list[str] = []
+    cache = {} if cache is None else cache
+    for key, t in sorted(inv.teams.items()):
+        if team and key != team:
+            continue
+        try:
+            projects = [p for p in dt.projects_by_tag(t.dtrack_tag) if p.active]
+        except Exception as e:
+            errors.append(f"list DT projects for '{t.dtrack_tag}': {e}")
+            continue
+        for p in projects:
+            if p.name.startswith("host:"):
+                continue
+            try:
+                if p.uuid not in cache:
+                    cache[p.uuid] = dt.components(p.uuid)
+            except Exception as e:
+                errors.append(f"components of {p.name}: {e}")
+                continue
+            algs = sorted(
+                {
+                    (
+                        str(c.get("name")),
+                        str(c.get("version") or ""),
+                        algorithm_class(str(c.get("name"))),
+                    )
+                    for c in cache[p.uuid]
+                    if str(c.get("classifier") or "").upper() == CRYPTO_CLASSIFIER and c.get("name")
+                }
+            )
+            if algs:
+                out.append(CodeCrypto(key, p.name, p.version, algs))
+    out.sort(key=lambda c: (c.team, not c.of("vulnerable"), c.project, c.project_version))
+    return out, errors
+
+
+def code_lines(code: list[CodeCrypto]) -> list[str]:
+    """`vulnflow pqc`'s code part: per project the algorithms by class."""
+    if not code:
+        return ["Crypto in code: none reported (CBOM=true in the Forgejo workflow turns it on)."]
+    out = ["Crypto in code (cdxgen in CI; a hint: JS/TS sources only):"]
+    for c in code:
+        out.append(f"  {c.team:<14} {project_label(c.project, c.project_version)}")
+        for cls, label in (
+            ("vulnerable", "quantum-vulnerable"),
+            ("pq", "post-quantum"),
+            ("other", "other"),
+        ):
+            names = c.of(cls)
+            if names:
+                out.append(f"    {label:<19} {', '.join(names)}")
+    return out

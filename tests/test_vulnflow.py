@@ -13886,6 +13886,7 @@ def test_pqc_command_reads_components_of_active_projects(tmp_path, monkeypatch, 
     out = json.loads(capsys.readouterr().out)
     rows = out["libraries"]
     assert out["hosts"] == []  # no machines.toml: no agent project to trust
+    assert out["code"] == []
     assert [(r["library"], r["ready"]) for r in rows] == [("go", False), ("openssh", True)]
     assert {r["project"] for r in rows} == {"host:second"}
     assert ("GET", "api/v1/component/project/h1") in fake.calls
@@ -13940,6 +13941,7 @@ def test_pqc_report_in_full_compares_with_the_last_one(tmp_path, monkeypatch, ca
     assert "`3.0.17-1~deb12u2`" in out  # not yet ready
     assert "Version not readable from the SBOM" in out  # stdlib without a version
     assert "## Host crypto facts" in out and "No host reports crypto facts yet." in out
+    assert "## Crypto in code" in out and "No project reports crypto in its code yet." in out
     state = json.loads((tmp_path / "data" / "report-state.json").read_text())
     assert state["pqc"]["ready"] == 1 and state["pqc"]["total"] == 3
 
@@ -13982,6 +13984,7 @@ def test_report_state_keeps_what_a_concurrent_report_saved(tmp_path, monkeypatch
 
     monkeypatch.setattr(pqc, "readiness", weekly_saves_meanwhile)
     monkeypatch.setattr(pqc, "host_crypto", lambda *a, **kw: ([], []))
+    monkeypatch.setattr(pqc, "code_crypto", lambda *a, **kw: ([], []))
     env_file = tmp_path / ".env"
     env_file.write_text(f"DT_API_KEY={secrets.token_hex(8)}\nDT_URL=http://dt\n")
     args = ["--env-file", str(env_file), "--inventory", str(INV)]
@@ -14337,3 +14340,144 @@ def test_pqc_host_crypto_reads_agent_host_projects_only(tmp_path):
     assert "next expiry 2027-03-01" in text
     assert hosts[0].to_json()["certs"][0]["pq"] is False
     assert host_crypto(inv, dt, lambda n, v: False)[0] == []  # without machines.toml
+
+
+# ---- crypto in code (#226 step 3) ------------------------------------------------------------
+
+
+def _workflow_merge_script() -> str:
+    import textwrap
+
+    text = (ROOT / "deploy" / "forgejo" / "sbom.yml").read_text()
+    body = text.split("<<'MERGE'\n", 1)[1].split("\n          MERGE\n", 1)[0]
+    return textwrap.dedent(body)
+
+
+def test_forgejo_workflow_pins_cdxgen_and_keeps_the_key_out_of_its_step():
+    text = (ROOT / "deploy" / "forgejo" / "sbom.yml").read_text()
+    assert "CDXGEN_VERSION: v13.9.0" in text
+    assert "cdxgen-linux-${arch}-slim" in text and "sha256sum --strict -c -" in text
+    for digest in (
+        "a4e24b689e7ab66b99297e14ca373c85751d581807005db5ba5bc0e92b4d968f",  # amd64-slim
+        "17e0953aeeb7e23ca20cc9106a19febc25d37f7c5b5ec484b19776f06d895333",  # arm64-slim
+    ):
+        assert digest in text
+    scan = text.split("- name: Find crypto in the code", 1)[1].split("- name:", 1)[0]
+    assert "DT_API_KEY" not in scan and "--no-install-deps" in scan
+    assert "if: vars.CBOM == 'true'" in scan and "continue-on-error: true" in scan
+    assert '-o "${HOME}/cbom.cdx.json"' in scan  # outside the checkout syft scans
+
+
+def test_forgejo_workflow_merges_cdxgen_crypto_into_the_sbom(tmp_path):
+    import shutil
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("no node")
+    sbom = tmp_path / "sbom.json"
+    cbom = tmp_path / "cbom.json"
+    lib = {"type": "library", "name": "lib", "version": "1"}
+    sbom.write_text(json.dumps({"bomFormat": "CycloneDX", "specVersion": "1.5", "components": [lib]}))
+
+    def asset(name, ref, loc, **extra):
+        return {"type": "cryptographic-asset", "name": name, "bom-ref": ref, **extra,
+                "cryptoProperties": {"assetType": "algorithm", "oid": "2.5.8.1.1"},
+                "properties": [{"name": "cdx:crypto:sourceLocation", "value": loc},
+                               {"name": "internal:SrcFile", "value": "index.js"}]}  # fmt: skip
+
+    cbom.write_text(json.dumps({"components": [
+        asset("rsa", "crypto/algorithm/rsa@2.5.8.1.1-2048", "a.js:1:1"),
+        asset("rsa", "crypto/algorithm/rsa@2.5.8.1.1-2048", "b.js:2:2"),
+        asset("rsa", "crypto/algorithm/rsa@2.5.8.1.1-4096", "c.js:3:3"),
+        asset("sha-256", "no-at-sign", "d.js:4:4"),
+        {"type": "library", "name": "jsonwebtoken", "version": "9.0.2"},
+    ]}))  # fmt: skip
+    r = subprocess.run(  # noqa: S603 - node on our own script and files
+        [node, "-", str(sbom), str(cbom)], input=_workflow_merge_script(),
+        capture_output=True, text=True, timeout=60, check=True,
+    )  # fmt: skip
+    assert r.stdout.strip() == "added 3 cryptographic asset(s) from cdxgen"
+    out = json.loads(sbom.read_text())
+    assert out["specVersion"] == "1.6"
+    got = {(c["name"], c.get("version")): c for c in out["components"]}
+    # one per name and version (DT merges by those), the library from cdxgen not added
+    assert sorted(got) == [("lib", "1"), ("rsa", "2.5.8.1.1-2048"), ("rsa", "2.5.8.1.1-4096"),
+                           ("sha-256", "2.5.8.1.1")]  # fmt: skip
+    rsa = got[("rsa", "2.5.8.1.1-2048")]
+    assert rsa["bom-ref"] == "cbom:rsa@2.5.8.1.1-2048"
+    assert [p["value"] for p in rsa["properties"]] == ["a.js:1:1", "b.js:2:2"]  # no internal:
+
+
+def test_pqc_classifies_algorithm_names():
+    from vulnflow.pqc import algorithm_class
+
+    for name in ("rsa", "rsaEncryption", "ecdsa-with-SHA256", "ed25519", "ECDH", "dh",
+                 "secp256r1", "P-256", "id-ecPublicKey", "x25519"):  # fmt: skip
+        assert algorithm_class(name) == "vulnerable", name
+    for name in ("ML-DSA-65", "ml-kem-768", "x25519mlkem768", "SLH-DSA-SHA2-128s",
+                 "sntrup761x25519-sha512"):  # fmt: skip
+        assert algorithm_class(name) == "pq", name
+    for name in ("aes256-GCM", "sha-256", "sha256", "hmacWithSHA256", "chacha20-poly1305", "hkdf"):
+        assert algorithm_class(name) == "other", name
+
+
+def test_pqc_code_crypto_lists_algorithms_of_projects(tmp_path):
+    from vulnflow.pqc import code_crypto, code_lines
+    from vulnflow.report import pqc_code_section
+
+    inv, _ = load_estate(tmp_path)
+    dev = [{"name": "team-dev"}, {"name": "kind-app"}]
+    fake = FakePortfolio(
+        [
+            {"uuid": "a1", "name": "webapp", "version": "v1.2", "active": True, "tags": dev},
+            {"uuid": "a2", "name": "pqapp", "version": "v2", "active": True, "tags": dev},
+            {"uuid": "a3", "name": "plain", "version": "v1", "active": True, "tags": dev},
+            {"uuid": "h1", "name": "host:web1", "version": "1", "active": True, "tags": dev},
+        ],
+        {},
+    )
+
+    def asset(name, version):
+        return {
+            "uuid": f"u-{name}",
+            "name": name,
+            "version": version,
+            "classifier": "CRYPTOGRAPHIC_ASSET",
+        }
+
+    fake.components["a1"] = [
+        asset("rsa", "2.5.8.1.1-2048"),
+        asset("aes256-GCM", "2.16.840.1.101.3.4.1.46"),
+        asset("sha-256", "2.16.840.1.101.3.4.2.1"),
+        {"uuid": "l1", "name": "jsonwebtoken", "version": "9.0.2", "classifier": "LIBRARY"},
+    ]
+    fake.components["a2"] = [asset("ML-KEM-768", "2.16.840.1.101.3.4.4.2")]
+    fake.components["a3"] = [{"uuid": "l2", "name": "x", "version": "1", "classifier": "LIBRARY"}]
+    fake.components["h1"] = [asset("ssh-server", "10.0p1")]  # host facts, not code
+    dt = DependencyTrack("http://dt", secrets.token_hex(8), transport=fake)
+    cache: dict = {}
+    code, errors = code_crypto(inv, dt, cache=cache)
+    assert errors == []
+    assert [(c.project, c.of("vulnerable"), c.of("pq")) for c in code] == [
+        ("webapp", ["rsa-2048"], []),
+        ("pqapp", [], ["ML-KEM-768"]),
+    ]
+    assert not any("/property" in path for _, path in fake.calls)  # names only
+    calls = len(fake.calls)
+    code_crypto(inv, dt, cache=cache)
+    assert not any(p.startswith("api/v1/component/project/") for _, p in fake.calls[calls:])  # cached
+    out = code_lines(code)
+    assert (
+        "    quantum-vulnerable  rsa-2048" in out
+        and "    other               aes256-GCM, sha-256" in out
+    )
+    assert code_lines([])[0].startswith("Crypto in code: none reported")
+    s = pqc_code_section(code)
+    assert not s.notable
+    text = s.text()
+    assert "**1** of 2 projects use quantum-vulnerable algorithms." in text and "`webapp@v1.2`" in text
+    assert code[0].to_json()["algorithms"][0] == {
+        "name": "aes256-GCM",
+        "version": "2.16.840.1.101.3.4.1.46",
+        "class": "other",
+    }

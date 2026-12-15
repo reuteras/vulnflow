@@ -221,5 +221,14 @@ listed there apply; this file explains them.
   reads the properties only on `machines.agent_project` host projects and classifies:
   `pqc.ssh_offers_pq` (mlkem/sntrup in the list, or the OpenSSH default by version for
   "default" and the `+`/`-`/`^` forms), ML-DSA/SLH-DSA certificate keys as PQ, the rest
-  classical. Inventory, never findings or alarms. cdxgen/CBOMkit for code and the device
-  column are later steps of #226.
+  classical. Inventory, never findings or alarms.
+- Crypto in code (#226 step 3; `deploy/forgejo/sbom.yml` with `CBOM=true`, `pqc.code_crypto`,
+  `vulnflow pqc`, `report pqc`'s "Crypto in code"): cdxgen 13.9.0 (`-slim` binary, version
+  and both sha256 pinned in the workflow, bumped by hand after the cooldown) with
+  `--include-crypto --no-install-deps`, in a step without the DT key, secure mode unless
+  root; a node script merges its `cryptographic-asset` components into syft's SBOM (version
+  = OID and parameter set from the bom-ref, one per name and version, `internal:*`
+  properties dropped). The server reads only component names from the lists `readiness`
+  already fetched (no property call) and classifies them by name (`pqc.algorithm_class`:
+  PQ first, then public-key algorithms Shor breaks, the rest "other"). A hint, JS/TS only
+  in 13.9.0. The device column is a later step of #226.
