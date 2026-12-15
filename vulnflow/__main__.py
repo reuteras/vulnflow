@@ -1478,6 +1478,8 @@ def _report(a: argparse.Namespace, inv: Inventory) -> int:
     if a.mime and not a.to:
         print("report --mime needs --to", file=sys.stderr)
         return 2
+    if a.kind == "pqc":
+        return _pqc_report(a, inv)
     weekly = a.kind == "weekly"
     state_file = Path(a.data_dir) / "report-state.json"
     state = rp.load_state(state_file)
@@ -1620,6 +1622,14 @@ def _report(a: argparse.Namespace, inv: Inventory) -> int:
     if not a.no_save:
         state[a.kind] = mine
         rp.save_state(state_file, state)
+    return _emit_report(a, sections)
+
+
+def _emit_report(a: argparse.Namespace, sections: list) -> int:
+    """Print the report: a whole mail with --mime, Markdown otherwise; nothing with
+    --quiet when no section needs action. Exit 1 when a section is an error."""
+    from . import report as rp
+
     if a.quiet and not any(s.notable for s in sections):
         return 0
     if a.mime:
@@ -1630,6 +1640,35 @@ def _report(a: argparse.Namespace, inv: Inventory) -> int:
     else:
         print(rp.render_markdown(a.kind, sections), end="")
     return 1 if any(s.error for s in sections) else 0
+
+
+def _pqc_report(a: argparse.Namespace, inv: Inventory) -> int:
+    """`report pqc`: the post-quantum readiness section in full, for whoever owns the PQC
+    migration (#226; ./vulnflow.sh mails it to VULNFLOW_PQC_REPORT_TO). Compared with the
+    last PQC report in data/report-state.json; a failed run records nothing."""
+    from datetime import date
+
+    from . import report as rp
+    from .pqc import readiness
+
+    title = "Post-quantum readiness"
+    if not env("DT_API_KEY"):
+        return _emit_report(a, [rp.error_section(title, "DT_API_KEY not set")])
+    dt = DependencyTrack(env("DT_URL", "http://localhost:8180"), env("DT_API_KEY"))
+    state_file = Path(a.data_dir) / "report-state.json"
+    state = rp.load_state(state_file)
+    previous = state.get("pqc") if isinstance(state.get("pqc"), dict) else None
+    try:
+        seen, errors = readiness(inv, dt)
+    except Exception as e:  # a report must still go out
+        seen, errors = [], [str(e)]
+    if errors:  # a partial count would look like progress
+        return _emit_report(a, [rp.error_section(title, "; ".join(errors)[:500])])
+    sections = [rp.pqc_section(seen, full=True, previous=previous)]
+    if not a.no_save:
+        state["pqc"] = rp.pqc_state(seen, date.today())
+        rp.save_state(state_file, state)
+    return _emit_report(a, sections)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -2162,9 +2201,10 @@ def build_parser() -> argparse.ArgumentParser:
     rpt = sub.add_parser(
         "report",
         help="daily/weekly digest: updates, new P1/P2 alerts, new and resolved findings, "
-        "stale hosts (./vulnflow.sh report mails it)",
+        "stale hosts; pqc: post-quantum readiness for the migration's owner (#226) "
+        "(./vulnflow.sh report mails it)",
     )
-    rpt.add_argument("kind", choices=("daily", "weekly"))
+    rpt.add_argument("kind", choices=("daily", "weekly", "pqc"))
     rpt.add_argument(
         "--alerts", type=Path, default=None, metavar="FILE", help="the receiver's alerts.jsonl"
     )

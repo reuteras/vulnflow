@@ -10084,7 +10084,7 @@ def test_completion_covers_script_and_cli_and_completes_in_bash(tmp_path, monkey
     def choices(sub: str, dest: str) -> set[str]:
         return {str(c) for a in subs[sub]._actions if a.dest == dest for c in a.choices or ()}
 
-    assert choices("report", "kind") == {"daily", "weekly"} <= set(SCRIPT_ARGS["report"])
+    assert choices("report", "kind") == {"daily", "weekly", "pqc"} <= set(SCRIPT_ARGS["report"])
     assert choices("newsletter", "mode") == set(SCRIPT_ARGS["newsletter"])
     script = tmp_path / "completion.sh"
     script.write_text(bash_script(ap, ROOT / "vulnflow.sh"))
@@ -13889,3 +13889,97 @@ def test_pqc_command_reads_components_of_active_projects(tmp_path, monkeypatch, 
     assert ("GET", "api/v1/component/project/h1") in fake.calls
     assert not any(c[1].endswith("/h0") for c in fake.calls)  # inactive: not read
     assert main([*args, "pqc", "--team", "nosuch"]) == 2
+
+
+def test_pqc_report_in_full_compares_with_the_last_one(tmp_path, monkeypatch, capsys):
+    import vulnflow.__main__ as vf
+
+    tags = [{"name": "team-sysadm"}, {"name": "kind-host"}]
+    fake = FakePortfolio(
+        [{"uuid": "h1", "name": "host:second", "version": "debian-12", "active": True, "tags": tags}],
+        {},
+    )
+    old_ssl = {
+        "name": "libssl3",
+        "version": "3.0.17-1~deb12u2",
+        "purl": "pkg:deb/debian/libssl3@3.0.17-1~deb12u2",
+    }
+    fake.components["h1"] = [
+        old_ssl,
+        {
+            "name": "openssh-server",
+            "version": "1:9.2p1-2",
+            "purl": "pkg:deb/debian/openssh-server@1:9.2p1-2",
+        },
+        {"name": "stdlib", "version": "", "purl": "pkg:golang/stdlib@"},
+    ]
+    monkeypatch.setattr(
+        vf, "DependencyTrack", lambda url, key: DependencyTrack(url, key, transport=fake)
+    )
+    env_file = tmp_path / ".env"
+    env_file.write_text(f"DT_API_KEY={secrets.token_hex(8)}\nDT_URL=http://dt\n")
+    args = [
+        "--env-file",
+        str(env_file),
+        "--inventory",
+        str(INV),
+        "--data-dir",
+        str(tmp_path / "data"),
+        "report",
+        "pqc",
+    ]
+
+    assert vf.main(args) == 0
+    out = capsys.readouterr().out
+    assert out.startswith("# vulnflow pqc report, ")
+    assert "## Post-quantum readiness of crypto libraries" in out and "## Upstream" not in out
+    assert "https://go.dev/doc/go1.24" in out  # the rules with their sources
+    assert "**1** of 3 library copies (one per project) are ready." in out and "Last report" not in out
+    assert "`3.0.17-1~deb12u2`" in out  # not yet ready
+    assert "Version not readable from the SBOM" in out  # stdlib without a version
+    state = json.loads((tmp_path / "data" / "report-state.json").read_text())
+    assert state["pqc"]["ready"] == 1 and state["pqc"]["total"] == 3
+
+    old_ssl.update(version="3.5.1-1", purl="pkg:deb/debian/libssl3@3.5.1-1")
+    assert vf.main([*args, "--mime", "--to", "pqc@example.org", "--no-save"]) == 0
+    mail = capsys.readouterr().out
+    assert "To: pqc@example.org" in mail and "Subject: vulnflow pqc report (" in mail
+    import email
+    import email.policy
+
+    text = next(
+        str(part.get_content())
+        for part in email.message_from_string(mail, policy=email.policy.default).walk()
+        if part.get_content_type() == "text/plain"
+    )
+    assert f"Last report ({state['pqc']['date']}): 1 of 3 (+1 ready)." in text
+    assert (
+        json.loads((tmp_path / "data" / "report-state.json").read_text())["pqc"]["ready"] == 1
+    )  # --no-save
+
+    monkeypatch.setattr(fake, "components", None)  # every component list fails
+    assert vf.main(args) == 1
+    assert "## Post-quantum readiness (ERROR)" in capsys.readouterr().out
+    assert json.loads((tmp_path / "data" / "report-state.json").read_text())["pqc"]["ready"] == 1  # kept
+
+
+def test_vulnflow_sh_mails_the_pqc_report_to_its_owner(tmp_path: Path) -> None:
+    import shutil
+
+    root, env = _fake_upgrade_root(tmp_path, PG18)
+    (root / ".env").write_text(
+        "VULNFLOW_REPORT_TO=soc@example.org\nVULNFLOW_PQC_REPORT_TO=pqc@example.org\n"
+    )
+    (root / "inventory").symlink_to(ROOT / "inventory")
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("no bash")
+    r = subprocess.run(  # noqa: S603 - our script in a scratch root
+        [bash, str(root / "vulnflow.sh"), "report", "pqc"],
+        capture_output=True, text=True, env=env, timeout=60, check=False,
+    )  # fmt: skip
+    assert r.returncode == 1  # no DT_API_KEY: an error section, still mailed
+    mail = (tmp_path / "mail.txt").read_text()
+    assert "To: pqc@example.org" in mail and "soc@example.org" not in mail
+    assert "Post-quantum readiness (ERROR)" in mail and "DT_API_KEY not set" in mail
+    assert "pqc report mailed to pqc@example.org" in r.stdout + r.stderr

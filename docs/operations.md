@@ -634,7 +634,7 @@ analysis, `affected` included, and keeps no ledger.
 
 ## Email reports
 
-Two digests, mailed by the server's own mail setup (`sendmail`: postfix, msmtp-mta,
+Two digests and a post-quantum report, mailed by the server's own mail setup (`sendmail`: postfix, msmtp-mta,
 nullmailer, whatever already delivers its cron mail). vulnflow holds no SMTP credentials.
 
 Each mail has a Markdown text part and an HTML part with the same tables; mail clients
@@ -644,6 +644,7 @@ show the one they can.
 | --- | --- | --- | --- |
 | daily | 06:30 | only when something needs action | the [fixes](#what-to-fix-first) that close the most findings, upstream updates to deploy, new P1/P2 alerts from OpenCVE, new CISA KEV entries that hit a finding or a followed vendor, new critical/high/KEV findings in Dependency-Track, hosts that stopped pushing |
 | weekly | Monday 06:45 | always | the same, plus all of the week's new and resolved findings, open findings per team and severity, accepted risks (`eol`/`certified` projects and their review dates), vendor systems (open findings and how long the oldest has waited), projects without asset context, [clients' patch compliance](#laptops-and-desktops-patch-compliance), post-quantum readiness of the crypto libraries (`vulnflow pqc`), every upstream version |
+| pqc | first Monday of the month, 07:05, only with `VULNFLOW_PQC_REPORT_TO` | always, to `VULNFLOW_PQC_REPORT_TO` (whoever owns the post-quantum migration) | post-quantum readiness in full: the rules and the release notes they come from, ready / not yet per team and library, the change since the last PQC report, every project not yet ready and those whose version the SBOM doesn't give (#226) |
 
 Set the recipient and install the timers once, as the user that runs `./vulnflow.sh`:
 
@@ -652,6 +653,17 @@ python3 -m vulnflow env-set <<<'VULNFLOW_REPORT_TO=you@example.org'
 ./vulnflow.sh schedule install    # systemd timers from deploy/timers/ (sudo); remove | status
 ./vulnflow.sh report weekly       # send one now
 ./vulnflow.sh report daily --always   # a daily even when there is nothing to act on
+```
+
+The post-quantum migration usually has its own owner (a person or a team list). Give it
+its own recipient and rerun `schedule install`, which then enables the monthly
+`vulnflow-report-pqc.timer` (without it, the timer stays off and the weekly's section is
+the only PQC report):
+
+```bash
+python3 -m vulnflow env-set <<<'VULNFLOW_PQC_REPORT_TO=pqc-team@example.org'
+./vulnflow.sh schedule install
+./vulnflow.sh report pqc          # send one now (to VULNFLOW_REPORT_TO when no PQC recipient is set)
 ```
 
 Both reports open with **Needs action** ([What to fix first](#what-to-fix-first)): the

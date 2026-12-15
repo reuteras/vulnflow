@@ -79,7 +79,7 @@ from .upstreams import Status
 
 RULE_RE = re.compile(re.escape(RULE_TAG) + r"([A-Za-z0-9][A-Za-z0-9._-]*)")
 
-KINDS = ("daily", "weekly")
+KINDS = ("daily", "weekly", "pqc")
 IMPORTANT = ("CRITICAL", "HIGH")
 SEVERITY_ORDER = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO", "UNASSIGNED")
 LIST_MAX = 40  # listed rows per table/list; the rest is counted
@@ -132,8 +132,8 @@ def _cut_rows(rows: list[list[str]], limit: int = LIST_MAX) -> tuple[list[list[s
     return rows[:limit], max(0, len(rows) - limit)
 
 
-def _table(section: Section, header: list[str], rows: list[list[str]]) -> None:
-    shown, more = _cut_rows(rows)
+def _table(section: Section, header: list[str], rows: list[list[str]], limit: int = LIST_MAX) -> None:
+    shown, more = _cut_rows(rows, limit)
     section.blocks.append(Table(header, shown))
     if more:
         section.blocks.append(Para(f"... and {more} more."))
@@ -1086,10 +1086,26 @@ def clients_section(
 # ---- post-quantum readiness (#226) -----------------------------------------------------
 
 
-def pqc_section(seen: list[PqcSeen]) -> Section:
+PQC_LIST_MAX = 500  # the PQC report's own list: its readers plan from it
+
+
+def pqc_state(seen: list[PqcSeen], today: date) -> dict[str, Any]:
+    """What the next PQC report compares with."""
+    return {
+        "date": today.isoformat(),
+        "ready": sum(1 for r in seen if r.ready),
+        "total": len(seen),
+    }
+
+
+def pqc_section(
+    seen: list[PqcSeen], *, full: bool = False, previous: dict[str, Any] | None = None
+) -> Section:
     """Per team and crypto library: projects whose oldest copy offers a post-quantum hybrid
     key exchange by default, those not yet, then the projects not yet. Planning, not an
-    alarm: never notable."""
+    alarm: never notable. `full` is the PQC report for whoever runs the migration: the rules
+    with their sources, the change since the last PQC report (`previous`, from
+    `pqc_state`) and every project not yet ready, up to PQC_LIST_MAX."""
     from .pqc import BY_KEY, LIBRARIES, needs
     from .pqc import summary as pqc_summary
 
@@ -1102,12 +1118,22 @@ def pqc_section(seen: list[PqcSeen]) -> Section:
             "it is configured to use. `python3 -m vulnflow pqc` lists every project."
         )
     )
+    if full:
+        _table(
+            s,
+            ["Library", "PQ by default from", "What it brings", "Source"],
+            [[lib.label, needs(lib), lib.brings, lib.source] for lib in LIBRARIES],
+        )
     if not seen:
         s.blocks.append(Para("No crypto library found in the teams' active projects."))
         return s
     counts = pqc_summary(seen)
     ready = sum(c[2] for c in counts)
-    s.blocks.append(Para(f"**{ready}** of {len(seen)} library copies (one per project) are ready."))
+    line = f"**{ready}** of {len(seen)} library copies (one per project) are ready."
+    if previous and previous.get("date"):
+        before, total = int(previous.get("ready") or 0), int(previous.get("total") or 0)
+        line += f" Last report ({previous['date']}): {before} of {total} ({ready - before:+d} ready)."
+    s.blocks.append(Para(line))
     _table(
         s,
         ["Team", "Library", "Ready", "Not yet", "Unknown version"],
@@ -1121,7 +1147,22 @@ def pqc_section(seen: list[PqcSeen]) -> Section:
     ]  # fmt: skip
     if rows:
         s.blocks.append(Para("Not yet (the oldest copy in the project):"))
-        _table(s, ["Team", "Project", "Library", "Oldest", "Needs"], rows)
+        _table(
+            s,
+            ["Team", "Project", "Library", "Oldest", "Needs"],
+            rows,
+            PQC_LIST_MAX if full else LIST_MAX,
+        )
+    if full:
+        unknown = [
+            [r.team, code(project_label(r.project, r.project_version)),
+             BY_KEY[r.library].label, code(r.version or "(none)")]
+            for r in seen
+            if r.ready is None
+        ]  # fmt: skip
+        if unknown:
+            s.blocks.append(Para("Version not readable from the SBOM (check by hand):"))
+            _table(s, ["Team", "Project", "Library", "Version"], unknown, PQC_LIST_MAX)
     return s
 
 

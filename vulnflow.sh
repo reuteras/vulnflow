@@ -31,7 +31,8 @@
 #   upgrade auto [--dry-run]  every stack whose pinned images/refs the server does not run
 #                     yet: dump, deploy, health check, result mailed (the update script)
 #   tui               terminal UI: findings (filter, details, mark), alerts, hosts, updates
-#   report K [--always]  K = daily|weekly digest, mailed to VULNFLOW_REPORT_TO with sendmail
+#   report K [--always]  K = daily|weekly digest, mailed to VULNFLOW_REPORT_TO with sendmail;
+#                     pqc = post-quantum readiness, to VULNFLOW_PQC_REPORT_TO
 #   newsletter M      M = weekly|daily|alert <id>: per-team OSINT newsletter ([news.*] in
 #                     machines.toml), mailed with sendmail
 #   schedule A        A = install|remove|status: systemd timers for the reports, newsletters
@@ -1213,37 +1214,44 @@ find_sendmail() { PATH="$PATH:/usr/sbin:/sbin" command -v sendmail || true; }
 
 # Digest from `vulnflow report` (vulnflow/report.py), mailed with the host's own sendmail
 # (postfix, msmtp-mta, nullmailer...). daily: only when something needs action (--always:
-# anyway, e.g. to test the mail); weekly: always. VULNFLOW_REPORT_TO empty: printed instead
-# (the journal, under the timer).
+# anyway, e.g. to test the mail); weekly: always. pqc (#226): the post-quantum readiness in
+# full, always, to VULNFLOW_PQC_REPORT_TO (whoever owns the migration), else
+# VULNFLOW_REPORT_TO. No recipient: printed instead (the journal, under the timer).
 cmd_report() {
-  local kind="${1:-}" alerts kevlog out rc=0 quiet="" sendmail mail=()
-  [[ "$kind" == daily || "$kind" == weekly ]] || die "usage: ./vulnflow.sh report daily|weekly [--always]"
+  local kind="${1:-}" alerts="" kevlog="" out rc=0 quiet="" sendmail to mail=() inputs=()
+  [[ "$kind" == daily || "$kind" == weekly || "$kind" == pqc ]] ||
+    die "usage: ./vulnflow.sh report daily|weekly|pqc [--always]"
   load_env
   [[ "$kind" == daily && "${2:-}" != --always ]] && quiet=1
+  to="${VULNFLOW_REPORT_TO:-}"
+  [[ "$kind" == pqc && -n "${VULNFLOW_PQC_REPORT_TO:-}" ]] && to="$VULNFLOW_PQC_REPORT_TO"
   sendmail="$(find_sendmail)"
-  if [[ -n "${VULNFLOW_REPORT_TO:-}" && -z "$sendmail" ]]; then
-    die "no sendmail: install a mail transfer agent (postfix, msmtp-mta, nullmailer) or empty VULNFLOW_REPORT_TO"
+  if [[ -n "$to" && -z "$sendmail" ]]; then
+    die "no sendmail: install a mail transfer agent (postfix, msmtp-mta, nullmailer) or empty the recipient in .env"
   fi
   # A whole message (Markdown text part + HTML part) when mailing, Markdown when printing.
-  [[ -n "${VULNFLOW_REPORT_TO:-}" ]] && mail=(--mime --to "$VULNFLOW_REPORT_TO")
-  alerts="$(fetch_alerts)"
-  kevlog="$(fetch_data_file kev-new.jsonl)"
-  out="$(vulnflow report "$kind" --alerts "$alerts" --kev-log "$kevlog" ${quiet:+--quiet} ${mail[@]+"${mail[@]}"})" || rc=$?
-  rm -f "$alerts" "$kevlog"
+  [[ -n "$to" ]] && mail=(--mime --to "$to")
+  if [[ "$kind" != pqc ]]; then # the PQC report reads Dependency-Track only
+    alerts="$(fetch_alerts)"
+    kevlog="$(fetch_data_file kev-new.jsonl)"
+    inputs=(--alerts "$alerts" --kev-log "$kevlog")
+  fi
+  out="$(vulnflow report "$kind" ${inputs[@]+"${inputs[@]}"} ${quiet:+--quiet} ${mail[@]+"${mail[@]}"})" || rc=$?
+  [[ -n "$alerts" ]] && rm -f "$alerts" "$kevlog"
   [[ -n "$out" ]] || return "$rc"
-  if [[ -z "${VULNFLOW_REPORT_TO:-}" ]]; then
+  if [[ -z "$to" ]]; then
     printf '%s\n' "$out"
     return "$rc"
   fi
   printf '%s\n' "$out" | "$sendmail" -t -oi
-  log "$kind report mailed to $VULNFLOW_REPORT_TO"
+  log "$kind report mailed to $to"
   return "$rc"
 }
 
 # systemd timers for the reports (deploy/timers/; @ROOT@ and @USER@ filled in on install).
 # The service runs as the user calling this, who needs docker access like for ./vulnflow.sh.
 REPORT_UNITS=(vulnflow-report@.service vulnflow-report-daily.timer vulnflow-report-weekly.timer
-  vulnflow-newsletter@.service vulnflow-newsletter-daily.timer vulnflow-newsletter-weekly.timer
+  vulnflow-report-pqc.timer vulnflow-newsletter@.service vulnflow-newsletter-daily.timer vulnflow-newsletter-weekly.timer
   vulnflow-dt-acl.service vulnflow-dt-acl.timer)
 REPORT_TIMERS=(vulnflow-report-daily.timer vulnflow-report-weekly.timer
   vulnflow-newsletter-daily.timer vulnflow-newsletter-weekly.timer vulnflow-dt-acl.timer)
@@ -1263,10 +1271,16 @@ cmd_schedule() {
       done
       sudo systemctl daemon-reload
       sudo systemctl enable --now "${REPORT_TIMERS[@]}"
+      # the monthly PQC report only for a migration owner (#226); otherwise the weekly has it
+      if [[ -n "${VULNFLOW_PQC_REPORT_TO:-}" ]]; then
+        sudo systemctl enable --now vulnflow-report-pqc.timer
+      else
+        sudo systemctl disable --now vulnflow-report-pqc.timer 2>/dev/null || true
+      fi
       log "Timers installed; first run records a baseline. Try one now: ./vulnflow.sh report weekly"
       ;;
     remove)
-      sudo systemctl disable --now "${REPORT_TIMERS[@]}" 2>/dev/null || true
+      sudo systemctl disable --now "${REPORT_TIMERS[@]}" vulnflow-report-pqc.timer 2>/dev/null || true
       for u in "${REPORT_UNITS[@]}"; do sudo rm -f "/etc/systemd/system/$u"; done
       sudo systemctl daemon-reload
       log "Report timers removed"
