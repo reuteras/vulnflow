@@ -123,6 +123,18 @@ def machines_schema(inv: Inventory) -> dict[str, Any]:
             "Go vulnerabilities its binaries, and those in its containers' images, can reach "
             "(docs/reachability.md). Off when unset.",
         },
+        "crypto": {
+            "type": "boolean",
+            "description": "Collect host crypto facts for the post-quantum inventory: the "
+            "sshd's key exchange, cipher and MAC settings and host keys, and the certificates "
+            "under cert_dirs, into the host project (#226). Servers only; off by default.",
+        },
+        "cert_dirs": {
+            "type": "array",
+            "items": {"type": "string", "pattern": "^/"},
+            "description": "With crypto: directories (absolute) whose .pem/.crt/.cer "
+            "certificates the agent's user reads; a file with a private key in it is skipped.",
+        },
     }
     name = {"type": "object", "propertyNames": {"pattern": _NAME_RE.pattern}}
     sources = {

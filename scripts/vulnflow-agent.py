@@ -84,6 +84,13 @@ packages that ship a shared library, using syft's file lists from the same scan
 (`-o syft-json`), and adds a `vulnflow-loaded` data component to the image's SBOM with the
 packages never seen loaded. The server decides what that means (holdback.py).
 
+Host crypto facts (#226, off unless the config has "crypto", from `crypto = true` in
+machines.toml): the sshd's key exchange, host key, cipher and MAC settings (`sshd -T` when it
+works as this user, else sshd_config), its host keys (the .pub files) and the certificates
+under `cert_dirs`, as CycloneDX 1.6 `cryptographic-asset` components with `vulnflow:crypto:*`
+properties in the host SBOM (add_crypto). A file with a private key in it is skipped whole;
+nothing connects anywhere. `vulnflow pqc` on the server reads them.
+
 Upstream behaviour relied on: `syft scan ... -o cyclonedx-json -q` writes the SBOM to stdout,
 SYFT_FILE_METADATA_SELECTION=none stops the `file` components (syft 1.57.2), and the
 `podman:` source talks to the podman API socket;
@@ -97,6 +104,8 @@ from __future__ import annotations
 
 import argparse
 import base64
+import glob
+import hashlib
 import io
 import json
 import os
@@ -1534,6 +1543,407 @@ def git_version(path: str) -> str:
     return clean_version(out) if code == 0 else "unknown"
 
 
+# ------------------------------------------------------------------- crypto facts (#226)
+# Host crypto facts for the post-quantum inventory (off unless the config has "crypto"):
+# what the host's sshd offers and holds, and the certificates in the configured
+# directories. They go into the host SBOM as CycloneDX 1.6 `cryptographic-asset`
+# components. Dependency-Track 5.2.2 keeps the classifier but drops `cryptoProperties`,
+# so whatever vulnflow reads is also in `vulnflow:crypto:*` properties, and each asset's
+# name and version are unique (DT merges components by name, version, purl, CPE...).
+# Read as the agent's user: nothing private is sent (a file with a private key in it is
+# skipped whole), nothing connects anywhere.
+CRYPTO_PREFIX = "vulnflow:crypto:"
+CRYPTO_SPEC = (1, 6)  # cryptographic-asset and cryptoProperties are CycloneDX 1.6
+CRYPTO_VALUE_MAX = 1000  # DT 5.2.2 keeps 1024 characters per property value
+SSH_DIR = Path("/etc/ssh")
+SSHD_PATHS = ("/usr/sbin/sshd", "/usr/local/sbin/sshd")  # never from PATH
+SSHD_KEYS = ("kexalgorithms", "hostkeyalgorithms", "ciphers", "macs")
+SSHD_INCLUDE_DEPTH = 8
+OPENSSH_RE = re.compile(r"OpenSSH_([0-9][0-9A-Za-z.]*)")
+SSH_KEY_TYPES = {  # host key type -> (algorithm, size in bits)
+    "ssh-ed25519": ("Ed25519", 256),
+    "ssh-ed448": ("Ed448", 456),
+    "ecdsa-sha2-nistp256": ("ECDSA-P256", 256),
+    "ecdsa-sha2-nistp384": ("ECDSA-P384", 384),
+    "ecdsa-sha2-nistp521": ("ECDSA-P521", 521),
+    "ssh-dss": ("DSA", 1024),
+}
+CERT_SUFFIXES = (".pem", ".crt", ".cer")
+CERT_MAX = 200  # certificates per host
+CERT_FILE_MAX = 256 * 1024  # bytes; a certificate (or a chain) is a few KB
+CERT_DEPTH = 4  # directory levels below each configured directory
+PEM_CERT_RE = re.compile(rb"-----BEGIN CERTIFICATE-----([A-Za-z0-9+/=\s]+?)-----END CERTIFICATE-----")
+X509_KEY_ALGORITHMS = {  # openssl's "Public Key Algorithm" -> ours
+    "rsaencryption": "RSA",
+    "rsassapss": "RSA-PSS",
+    "id-ecpublickey": "EC",
+    "ed25519": "Ed25519",
+    "ed448": "Ed448",
+    "dsaencryption": "DSA",
+}
+
+
+def _crypto_props(values: list[tuple[str, Any]]) -> list[Doc]:
+    out = []
+    for k, v in values:
+        if v in (None, ""):
+            continue
+        out.append({"name": CRYPTO_PREFIX + k, "value": str(v)[:CRYPTO_VALUE_MAX]})
+    return out
+
+
+def _ssh_string(blob: bytes, at: int) -> tuple[bytes, int]:
+    if at + 4 > len(blob):
+        raise ValueError("truncated key")
+    end = at + 4 + int.from_bytes(blob[at : at + 4], "big")
+    if end > len(blob):
+        raise ValueError("truncated key")
+    return blob[at + 4 : end], end
+
+
+def ssh_public_key(line: str) -> Doc | None:
+    """type, algorithm, size and the SHA256 fingerprint (as ssh-keygen -l prints it) of an
+    OpenSSH public key line; None when it isn't one."""
+    parts = line.split()
+    if len(parts) < 2:
+        return None
+    try:
+        blob = base64.b64decode(parts[1], validate=True)
+        kind_b, at = _ssh_string(blob, 0)
+        kind = kind_b.decode("ascii")
+        if kind != parts[0]:
+            return None
+        if kind == "ssh-rsa":
+            _e, at = _ssh_string(blob, at)
+            n, _ = _ssh_string(blob, at)
+            algorithm, size = "RSA", int.from_bytes(n, "big").bit_length()
+        else:
+            algorithm, size = SSH_KEY_TYPES.get(kind, (kind, 0))
+    except (ValueError, UnicodeDecodeError):  # binascii.Error is a ValueError
+        return None
+    fp = base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+    return {"type": kind, "algorithm": algorithm, "size": size, "fingerprint": f"SHA256:{fp}"}
+
+
+_SSHD_LINE = re.compile(r"^(\S+?)(?:\s*=\s*|\s+)(.*)$")
+
+
+def sshd_config(
+    path: Path, found: Doc, notes: list[str], ssh_dir: Path = SSH_DIR, depth: int = 0
+) -> bool:
+    """The SSHD_KEYS set in sshd_config and its Includes, outside Match blocks, the first
+    value winning as in sshd; False when the file can't be read."""
+    if depth > SSHD_INCLUDE_DEPTH:
+        notes.append(f"{path}: Include nested too deep")
+        return True
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as e:
+        notes.append(f"{path}: {e.strerror or e}")
+        return False
+    for raw in text.splitlines():
+        line = raw.strip()
+        m = _SSHD_LINE.match(line)
+        if not m or line.startswith("#"):
+            continue
+        key, value = m.group(1).lower(), m.group(2).strip().strip('"')
+        if key == "match":
+            break  # the rest of this file is conditional
+        if key == "include":
+            for pattern in value.split():
+                base = pattern if pattern.startswith("/") else str(ssh_dir / pattern)
+                for inc in sorted(glob.glob(base)):
+                    sshd_config(Path(inc), found, notes, ssh_dir, depth + 1)
+        elif key in SSHD_KEYS and key not in found:
+            found[key] = value
+    return True
+
+
+def openssh_version(sshd: str | None) -> str:
+    """OpenSSH's version from `sshd -V` (9.x+) or else `ssh -V`; "" when neither says."""
+    tries = [[sshd, "-V"]] if sshd else []
+    ssh = which("ssh")
+    if ssh:
+        tries.append([ssh, "-V"])
+    for argv in tries:
+        try:
+            _, out, err = run(argv, timeout=30)
+        except ScanError:
+            continue
+        m = OPENSSH_RE.search(err + out)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def ssh_facts(ssh_dir: Path = SSH_DIR) -> tuple[list[Doc], list[str]]:
+    """The sshd's key exchange, host key, cipher and MAC settings (`sshd -T` when it works
+    as this user, else sshd_config; "default" when unset) and its host keys (the .pub
+    files, which anyone may read)."""
+    if not ssh_dir.is_dir():
+        return [], []
+    comps: list[Doc] = []
+    notes: list[str] = []
+    for pub in sorted(ssh_dir.glob("ssh_host_*_key.pub")):
+        try:
+            key = ssh_public_key(pub.read_text(encoding="utf-8", errors="replace"))
+        except OSError as e:
+            notes.append(f"{pub}: {e.strerror or e}")
+            continue
+        if key is None:
+            notes.append(f"{pub}: not an OpenSSH public key")
+            continue
+        comps.append(
+            {
+                "type": "cryptographic-asset",
+                "bom-ref": f"crypto:ssh-host-key:{key['fingerprint']}",
+                "name": f"ssh-host-key:{key['type']}",
+                "version": key["fingerprint"],
+                "cryptoProperties": {
+                    "assetType": "related-crypto-material",
+                    "relatedCryptoMaterialProperties": {
+                        "type": "public-key",
+                        "id": key["fingerprint"],
+                        "size": key["size"],
+                        "format": key["type"],
+                    },
+                },
+                "properties": _crypto_props(
+                    [
+                        ("kind", "ssh-host-key"),
+                        ("algorithm", key["algorithm"]),
+                        ("size", key["size"]),
+                        ("location", str(pub)),
+                    ]
+                ),
+            }
+        )
+    sshd = next((p for p in SSHD_PATHS if os.path.isfile(p) and os.access(p, os.X_OK)), None)
+    found: Doc = {}
+    source = ""
+    if sshd:
+        try:
+            code, out, _ = run([sshd, "-T"], timeout=60, env={**os.environ, "LC_ALL": "C"})
+        except ScanError:
+            code, out = 1, ""
+        if code == 0:
+            source = "sshd -T"
+            for line in out.splitlines():
+                k, _, v = line.partition(" ")
+                if k in SSHD_KEYS:
+                    found[k] = v.strip()
+    config = ssh_dir / "sshd_config"
+    if not source and config.exists():
+        if sshd_config(config, found, notes, ssh_dir):
+            source = "sshd_config"
+    if not (sshd or config.exists()):
+        return comps, notes  # a client only: no server settings to report
+    version = openssh_version(sshd)
+    values = [(k, found.get(k) or ("default" if source else "")) for k in SSHD_KEYS]
+    comps.append(
+        {
+            "type": "cryptographic-asset",
+            "bom-ref": "crypto:ssh-server",
+            "name": "ssh-server",
+            "version": version or "unknown",
+            "cryptoProperties": {
+                "assetType": "protocol",
+                "protocolProperties": {"type": "ssh", "version": "2"},
+            },
+            "properties": _crypto_props(
+                [
+                    ("kind", "ssh-server"),
+                    ("source", source or "unreadable"),
+                    ("openssh", version),
+                    *values,
+                ]
+            ),
+        }
+    )
+    return comps, notes
+
+
+def cert_files(dirs: list[str]) -> tuple[list[Path], list[str]]:
+    """Candidate certificate files under the configured directories: .pem/.crt/.cer, never
+    a name with "key" in it, at most CERT_DEPTH levels down, in a stable order."""
+    files: list[Path] = []
+    notes: list[str] = []
+    for d in dirs:
+        root = Path(d)
+        if not root.is_dir():
+            user = pwd.getpwuid(os.geteuid()).pw_name
+            notes.append(f"{d}: not a directory (or not readable by {user})")
+            continue
+
+        def failed(e: OSError) -> None:
+            notes.append(f"{e.filename}: {e.strerror or e}")
+
+        for here, subdirs, names in os.walk(root, onerror=failed):
+            if len(Path(here).relative_to(root).parts) >= CERT_DEPTH:
+                subdirs[:] = []
+            subdirs.sort()
+            for name in sorted(names):
+                low = name.lower()
+                if low.endswith(CERT_SUFFIXES) and "key" not in low:
+                    files.append(Path(here) / name)
+    return files, notes
+
+
+def cert_der(data: bytes) -> bytes | None:
+    """The first certificate in a PEM file (or the file itself when it is DER); None for a
+    file with a private key in it (never read further) or without a certificate."""
+    if b"PRIVATE KEY" in data:
+        return None
+    m = PEM_CERT_RE.search(data)
+    if m:
+        try:
+            return base64.b64decode(re.sub(rb"\s+", b"", m.group(1)), validate=True)
+        except ValueError:
+            return None
+    return data if data[:1] == b"\x30" else None
+
+
+def _x509_time(s: str) -> str:
+    try:
+        parsed = time.strptime(" ".join(s.split()), "%b %d %H:%M:%S %Y GMT")
+    except ValueError:
+        return ""
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", parsed)
+
+
+def _first(pattern: str, text: str) -> str:
+    m = re.search(pattern, text, re.MULTILINE)
+    return m.group(1).strip() if m else ""
+
+
+def parse_x509_text(text: str) -> Doc:
+    """The fields we keep from `openssl x509 -noout -text` (OpenSSL 1.1/3.x and LibreSSL)."""
+    subject = _first(r"^\s*Subject:[ \t]*(.*)$", text)
+    raw_alg = _first(r"^\s*Public Key Algorithm:\s*(\S+)", text)
+    bits = _first(r"Public-Key:\s*\((\d+) bit\)", text)
+    return {
+        "subject": subject,
+        "cn": _first(r"CN\s*=\s*([^,/]+)", subject),
+        "issuer": _first(r"^\s*Issuer:[ \t]*(.*)$", text),
+        "not_before": _x509_time(_first(r"^\s*Not Before\s*:\s*(.*)$", text)),
+        "not_after": _x509_time(_first(r"^\s*Not After\s*:\s*(.*)$", text)),
+        "signature": _first(r"^\s*Signature Algorithm:\s*(\S+)", text),
+        "algorithm": X509_KEY_ALGORITHMS.get(raw_alg.lower(), raw_alg),
+        "size": int(bits) if bits else 0,
+        "curve": _first(r"^\s*NIST CURVE:\s*(\S+)", text) or _first(r"^\s*ASN1 OID:\s*(\S+)", text),
+    }
+
+
+def cert_component(fp: str, info: Doc, paths: list[str]) -> Doc:
+    name = info["cn"] or info["subject"] or fp[:16]
+    cert = {
+        k: v
+        for k, v in (
+            ("subjectName", info["subject"]),
+            ("issuerName", info["issuer"]),
+            ("notValidBefore", info["not_before"]),
+            ("notValidAfter", info["not_after"]),
+            ("certificateFormat", "X.509"),
+        )
+        if v
+    }
+    return {
+        "type": "cryptographic-asset",
+        "bom-ref": f"crypto:cert:{fp}",
+        "name": f"x509:{name}",
+        "version": f"sha256:{fp[:16]}",
+        "cryptoProperties": {"assetType": "certificate", "certificateProperties": cert},
+        "properties": _crypto_props(
+            [
+                ("kind", "certificate"),
+                ("algorithm", info["algorithm"]),
+                ("size", info["size"] or ""),
+                ("curve", info["curve"]),
+                ("signature", info["signature"]),
+                ("not-after", info["not_after"]),
+                ("issuer", info["issuer"]),
+                ("fingerprint", f"sha256:{fp}"),
+                ("location", ", ".join(paths)),
+            ]
+        ),
+    }
+
+
+def cert_facts(dirs: list[str]) -> tuple[list[Doc], list[str]]:
+    """One component per distinct certificate (the first one in each file) under dirs."""
+    if not dirs:
+        return [], []
+    openssl = which("openssl")
+    if not openssl:
+        return [], ["certificates: openssl not found"]
+    files, notes = cert_files(dirs)
+    seen: dict[str, list[str]] = {}
+    infos: dict[str, Doc] = {}
+    skipped_keys = 0
+    env = {**os.environ, "PATH": search_path(), "LC_ALL": "C"}
+    for f in files:
+        try:
+            if f.stat().st_size > CERT_FILE_MAX:
+                continue
+            data = f.read_bytes()
+        except OSError as e:
+            notes.append(f"{f}: {e.strerror or e}")
+            continue
+        if b"PRIVATE KEY" in data:
+            skipped_keys += 1
+            continue
+        der = cert_der(data)
+        if der is None:
+            continue
+        fp = hashlib.sha256(der).hexdigest()
+        if fp in seen:
+            seen[fp].append(str(f))
+            continue
+        if len(infos) >= CERT_MAX:
+            notes.append(f"certificates: stopped at {CERT_MAX}")
+            break
+        pem = b"-----BEGIN CERTIFICATE-----\n" + base64.encodebytes(der) + b"-----END CERTIFICATE-----\n"
+        code, out, err = run([openssl, "x509", "-noout", "-text"], timeout=30, env=env, input=pem)
+        if code != 0:
+            notes.append(f"{f}: openssl x509 failed: {err.strip()[:200]}")
+            continue
+        seen[fp] = [str(f)]
+        infos[fp] = parse_x509_text(out)
+    if skipped_keys:
+        notes.append(f"certificates: {skipped_keys} file(s) with a private key skipped")
+    return [cert_component(fp, infos[fp], seen[fp]) for fp in infos], notes
+
+
+CRYPTO_NOTES_MAX = 5
+
+
+def add_crypto(sbom: Doc, spec: Doc) -> list[str]:
+    """Add the host's crypto facts to its SBOM; problems are notes, never a failed upload."""
+    comps: list[Doc] = []
+    notes: list[str] = []
+    for collect in (lambda: ssh_facts(), lambda: cert_facts(list(spec.get("cert_dirs") or []))):
+        try:
+            c, n = collect()
+        except (ScanError, OSError) as e:
+            c, n = [], [str(e)]
+        comps += c
+        notes += n
+    if comps:
+        sbom["components"].extend(comps)
+        if _spec_key(sbom) < CRYPTO_SPEC:
+            sbom["specVersion"] = ".".join(str(x) for x in CRYPTO_SPEC)
+    certs = sum(1 for c in comps if c["name"].startswith("x509:"))
+    keys = sum(1 for c in comps if c["name"].startswith("ssh-host-key:"))
+    sshd = next((c for c in comps if c["name"] == "ssh-server"), None)
+    props = (sshd or {}).get("properties", [])
+    src = next((p["value"] for p in props if p["name"] == CRYPTO_PREFIX + "source"), "") or "nowhere"
+    summary = f"crypto: {keys} SSH host key(s), sshd settings from {src}, {certs} certificate(s)"
+    extra = [f"crypto: {n}" for n in notes[:CRYPTO_NOTES_MAX]]
+    if len(notes) > CRYPTO_NOTES_MAX:
+        extra.append(f"crypto: {len(notes) - CRYPTO_NOTES_MAX} more problem(s)")
+    return [summary, *extra]
+
+
 # ------------------------------------------------------------------------------ upload
 class Result:
     def __init__(self, project: str, version: str, sbom: Doc, tags: list[str], scans: list[str]):
@@ -1593,6 +2003,8 @@ def collect_host(cfg: Doc) -> Result | None:
         notes.append(f"carriers: {add_carriers(sbom)} bundled component(s) traced to a package")
     except ScanError as e:  # never a failed upload
         notes.append(f"carriers: {e}")
+    if isinstance(cfg.get("crypto"), dict):
+        notes += add_crypto(sbom, cfg["crypto"])
     r = Result(hp["name"], hp.get("version") or os_version(), sbom, hp["tags"], done)
     r.notes = notes
     return r
@@ -2184,6 +2596,11 @@ def load_config(path: Path) -> Doc:
         raise SystemExit(f"{path}: role must be user or root")
     if cfg.get("govulncheck") and not str(cfg["govulncheck"]).startswith("/"):
         raise SystemExit(f"{path}: govulncheck must be an absolute path")
+    crypto = cfg.get("crypto")
+    if crypto is not None:
+        dirs = crypto.get("cert_dirs") if isinstance(crypto, dict) else None
+        if not isinstance(dirs, list) or not all(isinstance(d, str) and d.startswith("/") for d in dirs):
+            raise SystemExit(f"{path}: crypto.cert_dirs must be a list of absolute paths")
     return cfg
 
 

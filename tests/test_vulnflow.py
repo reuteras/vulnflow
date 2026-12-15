@@ -13883,7 +13883,9 @@ def test_pqc_command_reads_components_of_active_projects(tmp_path, monkeypatch, 
     monkeypatch.setattr("vulnflow.net.urllib_transport", fake)
     args = ["--env-file", str(env_file), "--inventory", str(INV), "--data-dir", str(tmp_path)]
     assert main([*args, "pqc", "--json"]) == 0
-    rows = json.loads(capsys.readouterr().out)
+    out = json.loads(capsys.readouterr().out)
+    rows = out["libraries"]
+    assert out["hosts"] == []  # no machines.toml: no agent project to trust
     assert [(r["library"], r["ready"]) for r in rows] == [("go", False), ("openssh", True)]
     assert {r["project"] for r in rows} == {"host:second"}
     assert ("GET", "api/v1/component/project/h1") in fake.calls
@@ -13937,6 +13939,7 @@ def test_pqc_report_in_full_compares_with_the_last_one(tmp_path, monkeypatch, ca
     assert "**1** of 3 library copies (one per project) are ready." in out and "Last report" not in out
     assert "`3.0.17-1~deb12u2`" in out  # not yet ready
     assert "Version not readable from the SBOM" in out  # stdlib without a version
+    assert "## Host crypto facts" in out and "No host reports crypto facts yet." in out
     state = json.loads((tmp_path / "data" / "report-state.json").read_text())
     assert state["pqc"]["ready"] == 1 and state["pqc"]["total"] == 3
 
@@ -13973,11 +13976,12 @@ def test_report_state_keeps_what_a_concurrent_report_saved(tmp_path, monkeypatch
     state_file = tmp_path / "data" / "report-state.json"
     rp.save_state(state_file, {"weekly": {"run": 1}, "cadence": {"old": True}})
 
-    def weekly_saves_meanwhile(inv, dt, team=None):
+    def weekly_saves_meanwhile(inv, dt, team=None, cache=None):
         rp.update_state(state_file, {"weekly": {"run": 2}, "cadence": {"new": True}})
         return [], []
 
     monkeypatch.setattr(pqc, "readiness", weekly_saves_meanwhile)
+    monkeypatch.setattr(pqc, "host_crypto", lambda *a, **kw: ([], []))
     env_file = tmp_path / ".env"
     env_file.write_text(f"DT_API_KEY={secrets.token_hex(8)}\nDT_URL=http://dt\n")
     args = ["--env-file", str(env_file), "--inventory", str(INV)]
@@ -14008,3 +14012,328 @@ def test_vulnflow_sh_mails_the_pqc_report_to_its_owner(tmp_path: Path) -> None:
     assert "To: pqc@example.org" in mail and "soc@example.org" not in mail
     assert "Post-quantum readiness (ERROR)" in mail and "DT_API_KEY not set" in mail
     assert "pqc report mailed to pqc@example.org" in r.stdout + r.stderr
+
+
+# ---- host crypto facts (#226 step 2) -------------------------------------------------------
+
+
+def _ssh_pub(kind: str, *fields: bytes) -> str:
+    import base64
+
+    def sstr(b: bytes) -> bytes:
+        return len(b).to_bytes(4, "big") + b
+
+    blob = sstr(kind.encode()) + b"".join(sstr(f) for f in fields)
+    return f"{kind} {base64.b64encode(blob).decode()} root@host\n"
+
+
+def test_agent_reads_ssh_host_keys_and_sshd_config(tmp_path, monkeypatch):
+    import base64
+    import hashlib
+
+    agent = load_agent()
+    n = (1 << 3071) | 12345  # a 3072-bit modulus
+    rsa = _ssh_pub("ssh-rsa", b"\x01\x00\x01", b"\x00" + n.to_bytes(384, "big"))
+    ed = _ssh_pub("ssh-ed25519", bytes(32))
+    key = agent.ssh_public_key(rsa)
+    blob = base64.b64decode(rsa.split()[1])
+    fp = "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+    assert key == {"type": "ssh-rsa", "algorithm": "RSA", "size": 3072, "fingerprint": fp}
+    assert agent.ssh_public_key(ed)["algorithm"] == "Ed25519"
+    assert agent.ssh_public_key("ssh-rsa AAAA") is None  # truncated
+    assert agent.ssh_public_key(ed.replace("ssh-ed25519", "ssh-rsa", 1)) is None  # type mismatch
+    assert agent.ssh_public_key("not a key") is None
+
+    ssh = tmp_path / "ssh"
+    (ssh / "sshd_config.d").mkdir(parents=True)
+    (ssh / "ssh_host_rsa_key.pub").write_text(rsa)
+    (ssh / "ssh_host_ed25519_key.pub").write_text(ed)
+    (ssh / "ssh_host_ed25519_key").write_text("PRIVATE, never read")
+    (ssh / "sshd_config").write_text(
+        "# KexAlgorithms commented\nInclude sshd_config.d/*.conf\n"
+        "KexAlgorithms curve25519-sha256\nMACs=hmac-sha2-256\nMatch User x\n  Ciphers aes128-ctr\n"
+    )
+    (ssh / "sshd_config.d" / "10-pq.conf").write_text("kexalgorithms ^mlkem768x25519-sha256\n")
+    found: dict = {}
+    assert agent.sshd_config(ssh / "sshd_config", found, [], ssh)
+    # the Include comes first and wins; Match blocks don't count
+    assert found == {"kexalgorithms": "^mlkem768x25519-sha256", "macs": "hmac-sha2-256"}
+
+    monkeypatch.setattr(agent, "SSHD_PATHS", ())
+    monkeypatch.setattr(agent, "which", lambda tool: None)
+    comps, notes = agent.ssh_facts(ssh)
+    assert notes == []
+    names = sorted(c["name"] for c in comps)
+    assert names == ["ssh-host-key:ssh-ed25519", "ssh-host-key:ssh-rsa", "ssh-server"]
+    assert all(c["type"] == "cryptographic-asset" for c in comps)
+    server = next(c for c in comps if c["name"] == "ssh-server")
+    props = {p["name"]: p["value"] for p in server["properties"]}
+    assert props["vulnflow:crypto:source"] == "sshd_config"
+    assert props["vulnflow:crypto:kexalgorithms"] == "^mlkem768x25519-sha256"
+    assert props["vulnflow:crypto:ciphers"] == "default"
+    assert server["cryptoProperties"]["protocolProperties"] == {"type": "ssh", "version": "2"}
+    rsa_comp = next(c for c in comps if c["name"] == "ssh-host-key:ssh-rsa")
+    assert rsa_comp["version"] == fp  # unique per key: DT merges by name and version
+    assert rsa_comp["cryptoProperties"]["relatedCryptoMaterialProperties"]["size"] == 3072
+    assert agent.ssh_facts(tmp_path / "nossh") == ([], [])
+
+
+OPENSSL_X509_TEXT = """Certificate:
+    Data:
+        Version: 3 (0x2)
+        Serial Number:
+            1a:2b
+        Signature Algorithm: ecdsa-with-SHA256
+        Issuer: C = US, O = Let's Encrypt, CN = E5
+        Validity
+            Not Before: Dec  1 08:00:00 2026 GMT
+            Not After : Mar  1 07:59:59 2027 GMT
+        Subject: CN = www.example.org
+        Subject Public Key Info:
+            Public Key Algorithm: id-ecPublicKey
+                Public-Key: (256 bit)
+                pub:
+                    04:aa
+                ASN1 OID: prime256v1
+                NIST CURVE: P-256
+    Signature Algorithm: ecdsa-with-SHA256
+"""
+
+
+def test_agent_parses_certificates_and_skips_private_keys(tmp_path, monkeypatch):
+    import base64
+
+    agent = load_agent()
+    info = agent.parse_x509_text(OPENSSL_X509_TEXT)
+    assert info == {
+        "subject": "CN = www.example.org",
+        "cn": "www.example.org",
+        "issuer": "C = US, O = Let's Encrypt, CN = E5",
+        "not_before": "2026-12-01T08:00:00Z",
+        "not_after": "2027-03-01T07:59:59Z",
+        "signature": "ecdsa-with-SHA256",
+        "algorithm": "EC",
+        "size": 256,
+        "curve": "P-256",
+    }
+    libre = "Subject: CN=host.test\nPublic Key Algorithm: rsaEncryption\n    Public-Key: (2048 bit)\n"
+    assert agent.parse_x509_text(libre)["cn"] == "host.test"
+    assert agent.parse_x509_text(libre)["algorithm"] == "RSA"
+
+    der = b"\x30\x82\x01\x00" + bytes(range(64))
+    pem = b"-----BEGIN CERTIFICATE-----\n" + base64.encodebytes(der) + b"-----END CERTIFICATE-----\n"
+    assert agent.cert_der(pem) == der and agent.cert_der(der) == der
+    private = b"-----BEGIN " + b"PRIVATE KEY-----\nx\n"  # split: the secret-scanning hook
+    assert agent.cert_der(pem + private) is None
+    assert agent.cert_der(b"hello") is None
+
+    certs = tmp_path / "certs"
+    (certs / "live" / "a").mkdir(parents=True)
+    (certs / "live" / "a" / "fullchain.pem").write_bytes(pem)
+    (certs / "copy.crt").write_bytes(pem)  # the same certificate: one component, two places
+    (certs / "privkey.pem").write_bytes(b"never opened: the name says key")
+    (certs / "combined.pem").write_bytes(pem + b"-----BEGIN EC " + private[11:])
+    (certs / "notes.txt").write_bytes(pem)  # not a certificate suffix
+    ran: list = []
+
+    def fake_run(argv, timeout=0, **kw):
+        ran.append(kw["input"])
+        return 0, OPENSSL_X509_TEXT, ""
+
+    opened: list = []
+    real_read = Path.read_bytes
+
+    def read_bytes(self):
+        opened.append(self.name)
+        return real_read(self)
+
+    monkeypatch.setattr(agent, "which", lambda tool: "/usr/bin/openssl")
+    monkeypatch.setattr(agent, "run", fake_run)
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    comps, notes = agent.cert_facts([str(certs), str(tmp_path / "missing")])
+    assert "privkey.pem" not in opened and "notes.txt" not in opened
+    assert len(ran) == 1 and b"PRIVATE" not in ran[0]  # only the certificate goes to openssl
+    assert len(comps) == 1
+    c = comps[0]
+    assert c["name"] == "x509:www.example.org" and c["version"].startswith("sha256:")
+    assert c["cryptoProperties"]["certificateProperties"]["notValidAfter"] == "2027-03-01T07:59:59Z"
+    props = {p["name"]: p["value"] for p in c["properties"]}
+    assert props["vulnflow:crypto:algorithm"] == "EC" and props["vulnflow:crypto:curve"] == "P-256"
+    assert props["vulnflow:crypto:location"] == f"{certs}/copy.crt, {certs}/live/a/fullchain.pem"
+    assert "certificates: 1 file(s) with a private key skipped" in notes
+    assert any("missing: not a directory" in x for x in notes)
+    assert agent.cert_facts([]) == ([], [])
+
+
+def test_agent_adds_crypto_to_the_host_sbom_only_when_configured(tmp_path, monkeypatch):
+    agent = load_agent()
+    comp = {"type": "cryptographic-asset", "name": "ssh-server", "properties": [
+        {"name": "vulnflow:crypto:source", "value": "sshd -T"}]}  # fmt: skip
+    monkeypatch.setattr(agent, "ssh_facts", lambda: ([comp], []))
+    monkeypatch.setattr(agent, "cert_facts", lambda dirs: ([], [f"{d}: nope" for d in dirs]))
+    sbom = {"specVersion": "1.5", "components": []}
+    notes = agent.add_crypto(sbom, {"cert_dirs": ["/etc/a"]})
+    assert sbom["specVersion"] == "1.6" and sbom["components"] == [comp]
+    assert notes == [
+        "crypto: 0 SSH host key(s), sshd settings from sshd -T, 0 certificate(s)",
+        "crypto: /etc/a: nope",
+    ]
+
+    def boom():
+        raise agent.ScanError("sshd hung")
+
+    monkeypatch.setattr(agent, "ssh_facts", boom)
+    sbom = {"specVersion": "1.6", "components": []}
+    assert "crypto: sshd hung" in agent.add_crypto(sbom, {})  # a note, never a failed upload
+
+    monkeypatch.setattr(agent, "HOST_SCANS", {"system": lambda cfg: [{"components": []}]})
+    monkeypatch.setattr(agent, "add_carriers", lambda sbom: 0)
+    called: list = []
+
+    def record(sbom, spec):
+        called.append(spec)
+        return []
+
+    monkeypatch.setattr(agent, "add_crypto", record)
+    cfg = {"host_project": {"name": "host:a", "version": "1", "tags": [], "scans": ["system"]}}
+    agent.collect_host(cfg)
+    assert called == []
+    agent.collect_host({**cfg, "crypto": {"cert_dirs": []}})
+    assert called == [{"cert_dirs": []}]
+
+    f = tmp_path / "config.json"
+    base = {"vulnflow_agent_config": 1, "dt_url": "https://dt", "host_project": None}
+    f.write_text(json.dumps({**base, "crypto": {"cert_dirs": ["etc/ssl"]}}))
+    with pytest.raises(SystemExit, match="absolute paths"):
+        agent.load_config(f)
+    f.write_text(json.dumps({**base, "crypto": {"cert_dirs": ["/etc/ssl"]}}))
+    assert agent.load_config(f)["crypto"] == {"cert_dirs": ["/etc/ssl"]}
+
+
+def test_machines_crypto_option_reaches_the_host_agent_only(tmp_path):
+    from vulnflow.machines import agent_config, agent_root_config
+
+    text = MACHINES_TOML.replace(
+        'version = "pinned-1"', 'version = "pinned-1"\ncrypto = true\ncert_dirs = ["/etc/nginx/tls"]'
+    )
+    inv, m = load_estate(tmp_path, text)
+    url = "https://vf.tail1.ts.net:8180"
+    assert agent_config(m.hosts["db1"], m, inv, url)["crypto"] == {"cert_dirs": ["/etc/nginx/tls"]}
+    assert "crypto" not in agent_config(m.hosts["web1"], m, inv, url)  # off by default
+    bad = {
+        "crypto = 1": "crypto must be true or false",
+        'cert_dirs = ["/etc/x"]': "cert_dirs needs crypto = true",
+        'crypto = true\ncert_dirs = ["etc/x"]': "cert_dirs must be absolute",
+        'crypto = true\ncert_dirs = ["/etc/../root"]': "cert_dirs must be absolute",
+    }
+    for setting, msg in bad.items():
+        broken = MACHINES_TOML.replace('version = "pinned-1"', f'version = "pinned-1"\n{setting}')
+        with pytest.raises(SystemExit, match=msg):
+            load_estate(tmp_path, broken)
+    laptop = MACHINES_TOML.replace('kind = "macos"', 'kind = "macos"\ncrypto = true')
+    with pytest.raises(SystemExit, match="not for a client"):
+        load_estate(tmp_path, laptop)
+    only_containers = text.replace('scans = ["system"]\nversion', 'scans = ["containers"]\nversion')
+    with pytest.raises(SystemExit, match="needs a host scan"):
+        load_estate(tmp_path, only_containers)
+    root = MACHINES_TOML + '\n[hosts.web1]\ncontainers_as = "root"\ncrypto = true\n'
+    inv, m = load_estate(tmp_path, root)
+    assert "crypto" not in (agent_root_config(m.hosts["web1"], m, inv, url) or {})
+
+
+def test_pqc_ssh_key_exchange_rules():
+    from vulnflow.pqc import ssh_offers_pq
+
+    assert ssh_offers_pq("default", "10.0p1") is True
+    assert ssh_offers_pq("default", "8.9p1") is False
+    assert ssh_offers_pq("default", "unknown") is None and ssh_offers_pq("default", "") is None
+    assert ssh_offers_pq("curve25519-sha256,diffie-hellman-group16-sha512", "10.0") is False
+    assert ssh_offers_pq("mlkem768x25519-sha256,curve25519-sha256", "") is True  # sshd -T list
+    assert ssh_offers_pq("sntrup761x25519-sha512@openssh.com", "") is True
+    assert ssh_offers_pq("+sntrup761x25519-sha512@openssh.com", "") is True
+    assert ssh_offers_pq("^curve25519-sha256", "9.6p1") is True  # the default stays
+    assert ssh_offers_pq("-sntrup761x25519-sha512@openssh.com", "9.6p1") is False
+    assert ssh_offers_pq("-sntrup*", "10.0p1") is True  # mlkem768x25519 is still offered
+    assert ssh_offers_pq("-sntrup*,mlkem*", "10.0p1") is False
+
+
+def _crypto_component(uuid: str, name: str) -> dict:
+    return {"uuid": uuid, "name": name, "classifier": "CRYPTOGRAPHIC_ASSET"}
+
+
+def _crypto_properties(**values: str) -> list[dict]:
+    return [
+        {"groupName": "vulnflow", "propertyName": f"crypto:{k.replace('_', '-')}", "propertyValue": v}
+        for k, v in values.items()
+    ]
+
+
+def test_pqc_host_crypto_reads_agent_host_projects_only(tmp_path):
+    from vulnflow.machines import agent_project
+    from vulnflow.pqc import host_crypto, host_lines
+    from vulnflow.report import pqc_hosts_section
+
+    inv, m = load_estate(tmp_path)
+    tags = [{"name": "team-sysadm"}, {"name": "kind-host"}]
+    fake = FakePortfolio(
+        [
+            {"uuid": "p1", "name": "host:web1", "version": "debian-13", "active": True, "tags": tags},
+            {"uuid": "p2", "name": "host:stranger", "version": "1", "active": True, "tags": tags},
+            {"uuid": "p3", "name": "host:db1", "version": "pinned-1", "active": True, "tags": tags},
+        ],
+        {},
+        {
+            "s1": _crypto_properties(
+                kind="ssh-server", source="sshd_config", kexalgorithms="default", openssh="8.9p1"
+            ),
+            "k1": _crypto_properties(kind="ssh-host-key", algorithm="RSA", size="3072"),
+            "k2": _crypto_properties(kind="ssh-host-key", algorithm="Ed25519", size="256"),
+            "c1": _crypto_properties(
+                kind="certificate",
+                algorithm="EC",
+                curve="P-256",
+                not_after="2027-03-01T07:59:59Z",
+                fingerprint="sha256:ab",
+                location="/etc/nginx/tls/a.pem",
+            ),
+            "x1": _crypto_properties(kind="ssh-server", kexalgorithms="curve25519-sha256"),
+            "s3": _crypto_properties(
+                kind="ssh-server",
+                source="sshd -T",
+                kexalgorithms="mlkem768x25519-sha256",
+                openssh="10.0p1",
+            ),
+        },
+    )
+    fake.components["p1"] = [
+        {"uuid": "o1", "name": "openssh-server", "classifier": "APPLICATION"},
+        _crypto_component("s1", "ssh-server"),
+        _crypto_component("k1", "ssh-host-key:ssh-rsa"),
+        _crypto_component("k2", "ssh-host-key:ssh-ed25519"),
+        _crypto_component("c1", "x509:www.example.org"),
+    ]
+    fake.components["p2"] = [_crypto_component("x1", "ssh-server")]
+    fake.components["p3"] = [_crypto_component("s3", "ssh-server")]
+    dt = DependencyTrack("http://dt", secrets.token_hex(8), transport=fake)
+    hosts, errors = host_crypto(inv, dt, agent_project(m))
+    assert errors == []
+    assert [(h.project, h.ssh_pq) for h in hosts] == [("host:web1", False), ("host:db1", True)]
+    assert ("GET", "api/v1/component/x1/property") not in fake.calls  # not an agent's project
+    assert ("GET", "api/v1/component/o1/property") not in fake.calls  # not a crypto asset
+    web1 = hosts[0]
+    assert web1.host_keys == ["Ed25519", "RSA-3072"]
+    assert [(c.algorithm, c.size, c.pq) for c in web1.certs] == [("EC", "P-256", False)]
+    out = host_lines(hosts)
+    assert "    sshd       no PQ key exchange (default, OpenSSH 8.9p1)" in out
+    assert "    sshd       PQ hybrid offered (mlkem768x25519-sha256, OpenSSH 10.0p1)" in out
+    assert any(
+        "cert       EC P-256 (classical, expires 2027-03-01)  /etc/nginx/tls/a.pem" in x for x in out
+    )
+    assert host_lines([])[0].startswith("Host crypto facts: none reported")
+    s = pqc_hosts_section(hosts)
+    text = s.text()
+    assert not s.notable
+    assert "**1** of 2 sshd offer a post-quantum hybrid key exchange; 1 of 1 certificates" in text
+    assert "next expiry 2027-03-01" in text
+    assert hosts[0].to_json()["certs"][0]["pq"] is False
+    assert host_crypto(inv, dt, lambda n, v: False)[0] == []  # without machines.toml

@@ -31,6 +31,13 @@
 #   govulncheck      absolute path of a pinned govulncheck on the host: the agent checks
 #                    which Go vulnerabilities its binaries can reach and `go-reach` closes
 #                    the rest (docs/reachability.md); off when unset
+#   crypto           true: the agent adds the host's crypto facts to host:<name> for the
+#                    post-quantum inventory (`vulnflow pqc`): the sshd's key exchange,
+#                    cipher and MAC settings, its host keys, and with cert_dirs the
+#                    certificates there; servers only (not client = true); off when unset
+#   cert_dirs        with crypto: absolute directories whose .pem/.crt/.cer certificates the
+#                    agent's user can read (none by default); private keys never leave the host:
+#                    a file with one in it is skipped. /etc/letsencrypt/live is root's only
 [groups.servers]
 team  = "sysadm"
 kind  = "linux"

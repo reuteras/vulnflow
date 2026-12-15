@@ -206,5 +206,20 @@ listed there apply; this file explains them.
   `VULNFLOW_PQC_REPORT_TO`, the migration's owner, with the change since the last one
   (`report-state.json` key `pqc`). Versions come only from the SBOMs; never add a per-product or per-host lookup. A
   component counts by its package name or purl `upstream=`, and only for OS package or
-  `generic` purls (`pkg:cargo/openssl` is a binding, not the library). Host crypto facts
-  (`sshd -T`, certificates) and CBOM uploads are later steps of #226, not decided yet.
+  `generic` purls (`pkg:cargo/openssl` is a binding, not the library).
+- Host crypto facts (#226 step 2; agent `add_crypto`, `pqc.host_crypto`, `vulnflow pqc` and
+  `report pqc`'s "Host crypto facts"): with `crypto = true` (servers only, not `client`) the
+  agent adds the sshd's KexAlgorithms/HostKeyAlgorithms/Ciphers/MACs (`sshd -T` when it works
+  as the agent's user, else sshd_config with its Includes outside Match blocks; "default"
+  when unset, with the OpenSSH version), its host keys (the `.pub` files) and the first
+  certificate of each .pem/.crt/.cer file under `cert_dirs` (`openssl x509 -text` on the
+  certificate alone, from stdin) to the host SBOM as CycloneDX 1.6 `cryptographic-asset`
+  components in the host project (not a separate `crypto:<host>` project: same ACL, same
+  team). DT 5.2.2 drops `cryptoProperties`, so the facts are also `vulnflow:crypto:*`
+  properties, and each asset's name and version are unique (fingerprint as version). Files
+  named `*key*` aren't opened, a file with a private key in it is skipped whole. The server
+  reads the properties only on `machines.agent_project` host projects and classifies:
+  `pqc.ssh_offers_pq` (mlkem/sntrup in the list, or the OpenSSH default by version for
+  "default" and the `+`/`-`/`^` forms), ML-DSA/SLH-DSA certificate keys as PQ, the rest
+  classical. Inventory, never findings or alarms. cdxgen/CBOMkit for code and the device
+  column are later steps of #226.

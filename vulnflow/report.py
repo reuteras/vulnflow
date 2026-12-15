@@ -71,6 +71,7 @@ from .holdback import summary
 from .intel import kev_id
 from .machines import host_scans, project_name
 from .patches import open_findings
+from .pqc import HostCrypto as PqcHost
 from .pqc import Seen as PqcSeen
 from .ranking import VectorCache, rank_finding
 from .receiver import NOTIFY_LABELS
@@ -1164,6 +1165,44 @@ def pqc_section(
         if unknown:
             s.blocks.append(Para("Version not readable from the SBOM (check by hand):"))
             _table(s, ["Team", "Project", "Library", "Version"], unknown, PQC_LIST_MAX)
+    return s
+
+
+def pqc_hosts_section(hosts: list[PqcHost]) -> Section:
+    """`report pqc`'s host crypto facts (#226 step 2): per agent host with crypto = true, the
+    sshd's key exchange, its host keys and its certificates. Hosts without a PQ key
+    exchange first. Never notable."""
+    from .pqc import ssh_state
+
+    s = Section("Host crypto facts")
+    s.blocks.append(
+        Para(
+            "From the agents of hosts with `crypto = true` in machines.toml: what the sshd "
+            "offers and holds, and the certificates in the host's `cert_dirs`. RSA, EC and "
+            "Ed25519 keys are quantum-vulnerable; key exchange matters first (harvest now, "
+            "decrypt later)."
+        )
+    )
+    if not hosts:
+        s.blocks.append(Para("No host reports crypto facts yet."))
+        return s
+    offered = sum(1 for h in hosts if h.ssh_pq)
+    sshd = sum(1 for h in hosts if h.sshd)
+    certs = [c for h in hosts for c in h.certs]
+    classical = sum(1 for c in certs if not c.pq)
+    s.blocks.append(
+        Para(
+            f"**{offered}** of {sshd} sshd offer a post-quantum hybrid key exchange; "
+            f"{classical} of {len(certs)} certificates have a classical public key."
+        )
+    )
+    rows = []
+    for h in hosts:
+        expiries = sorted(c.not_after for c in h.certs if c.not_after)
+        certs_cell = str(len(h.certs)) + (f" (next expiry {expiries[0][:10]})" if expiries else "")
+        label = code(project_label(h.project, h.project_version))
+        rows.append([h.team, label, ssh_state(h), ", ".join(h.host_keys) or "-", certs_cell])
+    _table(s, ["Team", "Host", "SSH key exchange", "Host keys", "Certificates"], rows, PQC_LIST_MAX)
     return s
 
 
