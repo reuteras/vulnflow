@@ -15,7 +15,10 @@ finding-watch and the reports apply as for any project. The context columns of t
 (exposure, criticality, eol, ...) are the asset context of `net:<name>` (context.py), and a
 `[projects."net:<name>"]` in machines.toml still overrides them.
 
-- Uploaded when the device's CPE or team changed, and again about once a day otherwise:
+- The optional `crypto` column (the device's key exchange, certificate key ..., entered by
+  hand; #226) adds `cryptographic-asset` components with `vulnflow:crypto:*` properties;
+  `vulnflow pqc` reads the column from the list itself.
+- Uploaded when the device's CPE, team or crypto changed, and again about once a day otherwise:
   `prune` deactivates a `kind-*` project after 7 days without an upload. A device dropped
   from the list is therefore retired by prune a week later; a new version is a new project
   version, and prune retires the old one.
@@ -43,8 +46,31 @@ REFRESH_SECONDS = 20 * 3600  # upload unchanged devices again about once a day (
 TAGS = ("kind-net", "source-devices")
 
 
+CRYPTO_PREFIX = "vulnflow:crypto:"
+
+
+def crypto_component(use: str, alg: str) -> dict[str, Any]:
+    """One hand-entered algorithm of the `crypto` column as a CycloneDX 1.6
+    `cryptographic-asset`. DT 5.2.2 drops `cryptoProperties` but keeps properties, and
+    merges components by name and version: name = the algorithm, version = the use."""
+    use = use or "device"
+    return {
+        "type": "cryptographic-asset",
+        "bom-ref": f"crypto:{use}:{alg}",
+        "name": alg,
+        "version": use,
+        "cryptoProperties": {"assetType": "algorithm"},
+        "properties": [
+            {"name": f"{CRYPTO_PREFIX}kind", "value": "device"},
+            {"name": f"{CRYPTO_PREFIX}use", "value": use},
+            {"name": f"{CRYPTO_PREFIX}source", "value": "devices"},
+        ],
+    }
+
+
 def device_bom(d: Device) -> bytes:
-    """A CycloneDX 1.5 SBOM with the device as its one component."""
+    """A CycloneDX SBOM with the device as its one component (1.5), plus its `crypto`
+    column's algorithms as cryptographic assets (then 1.6)."""
     component = {
         "type": DEVICE_PARTS[d.part],
         "bom-ref": d.project,
@@ -56,10 +82,10 @@ def device_bom(d: Device) -> bytes:
     }
     bom = {
         "bomFormat": "CycloneDX",
-        "specVersion": "1.5",
+        "specVersion": "1.6" if d.crypto else "1.5",
         "version": 1,
         "metadata": {"component": {"type": "device", "name": d.project}},
-        "components": [component],
+        "components": [component, *(crypto_component(u, a) for u, a in d.crypto)],
     }
     return json.dumps(bom, sort_keys=True).encode()
 
@@ -95,7 +121,7 @@ def import_devices(
     state = _load_state(state_path)
     for name, d in sorted(machines.devices.items()):
         label = f"{d.project}@{d.version} ({d.cpe})"
-        sig = f"{d.cpe}|{d.team}"
+        sig = f"{d.cpe}|{d.team}" + "".join(f"|{u}={a}" for u, a in d.crypto)
         last = state.get(name) or {}
         due = (
             force

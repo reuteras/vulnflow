@@ -44,7 +44,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote
 
 from .clients import DependencyTrack, project_label
-from .config import Inventory
+from .config import Device, Inventory
 
 OS_PURLS = ("pkg:deb/", "pkg:apk/", "pkg:rpm/", "pkg:alpm/", "pkg:generic/")
 
@@ -469,7 +469,8 @@ PQ_ALGORITHMS = ("ml-kem", "mlkem", "kyber", "ml-dsa", "mldsa", "dilithium", "sl
                  "slhdsa", "sphincs", "fn-dsa", "falcon", "sntrup", "frodo", "hqc")  # fmt: skip
 # public-key algorithms that Shor's algorithm breaks (factoring, discrete logarithms)
 QUANTUM_VULNERABLE = ("rsa", "dsa", "ecdsa", "ecdh", "eddsa", "ed25519", "ed448", "x25519",
-                      "x448", "secp", "prime256", "elgamal", "diffie-hellman", "ffdh")  # fmt: skip
+                      "x448", "curve25519", "curve448", "nistp", "secp", "prime256", "elgamal",
+                      "diffie-hellman", "ffdh")  # fmt: skip
 _TOKENS = re.compile(r"[a-z0-9]+")
 _VULNERABLE_TOKENS = {"dh", "dhe", "ec", "ecc"}
 _VULNERABLE_COMPACT = ("p256", "p384", "p521", "ecpublickey")
@@ -525,7 +526,8 @@ def code_crypto(
     cache: dict[str, list[dict[str, Any]]] | None = None,
 ) -> tuple[list[CodeCrypto], list[str]]:
     """The cryptographic assets of the teams' active projects other than agent host
-    projects (those are host_crypto's), from the component lists readiness already read."""
+    projects (host_crypto's) and devices (device_crypto's), from the component lists
+    readiness already read."""
     out: list[CodeCrypto] = []
     errors: list[str] = []
     cache = {} if cache is None else cache
@@ -538,7 +540,7 @@ def code_crypto(
             errors.append(f"list DT projects for '{t.dtrack_tag}': {e}")
             continue
         for p in projects:
-            if p.name.startswith("host:"):
+            if p.name.startswith(("host:", "net:")):  # host_crypto's, device_crypto's
                 continue
             try:
                 if p.uuid not in cache:
@@ -576,6 +578,60 @@ def code_lines(code: list[CodeCrypto]) -> list[str]:
             ("other", "other"),
         ):
             names = c.of(cls)
+            if names:
+                out.append(f"    {label:<19} {', '.join(names)}")
+    return out
+
+
+# ---- network devices (#226 step 5) ------------------------------------------------------
+# No scan: the device list's optional `crypto` column says what the device uses (its SSH or
+# TLS key exchange, certificate key, IPsec group), entered by hand. Read from the list
+# itself, not from DT: the list is the source, and nothing else writes it.
+
+
+@dataclass
+class DeviceCrypto:
+    team: str
+    project: str
+    project_version: str
+    algorithms: list[tuple[str, str, str]] = field(default_factory=list)  # use, name, class
+
+    def of(self, cls: str) -> list[str]:
+        return [f"{u}={a}" if u else a for u, a, c in self.algorithms if c == cls]
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "team": self.team,
+            "project": self.project,
+            "project_version": self.project_version,
+            "algorithms": [{"use": u, "name": a, "class": c} for u, a, c in self.algorithms],
+        }
+
+
+def device_crypto(devices: dict[str, Device], team: str | None = None) -> list[DeviceCrypto]:
+    """The devices with a `crypto` column, quantum-vulnerable ones first."""
+    out = [
+        DeviceCrypto(d.team, d.project, d.version, [(u, a, algorithm_class(a)) for u, a in d.crypto])
+        for d in devices.values()
+        if d.crypto and (not team or d.team == team)
+    ]
+    out.sort(key=lambda c: (c.team, not c.of("vulnerable"), c.project))
+    return out
+
+
+def device_lines(devices: list[DeviceCrypto]) -> list[str]:
+    """`vulnflow pqc`'s device part."""
+    if not devices:
+        return ["Device crypto: none listed (the `crypto` column of devices.csv, by hand)."]
+    out = ["Device crypto (the device list's `crypto` column, by hand):"]
+    for d in devices:
+        out.append(f"  {d.team:<14} {project_label(d.project, d.project_version)}")
+        for cls, label in (
+            ("vulnerable", "quantum-vulnerable"),
+            ("pq", "post-quantum"),
+            ("other", "other"),
+        ):
+            names = d.of(cls)
             if names:
                 out.append(f"    {label:<19} {', '.join(names)}")
     return out

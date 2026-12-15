@@ -1650,7 +1650,7 @@ def _pqc_report(a: argparse.Namespace, inv: Inventory) -> int:
 
     from . import report as rp
     from .machines import agent_project
-    from .pqc import code_crypto, host_crypto, readiness
+    from .pqc import code_crypto, device_crypto, host_crypto, readiness
 
     title = "Post-quantum readiness"
     if not env("DT_API_KEY"):
@@ -1661,11 +1661,12 @@ def _pqc_report(a: argparse.Namespace, inv: Inventory) -> int:
     previous = state.get("pqc") if isinstance(state.get("pqc"), dict) else None
     hosts: list[Any] = []
     code: list[Any] = []
+    machines = load_machines(a.machines, inv.teams)
     try:
         cache: dict[str, list[dict[str, Any]]] = {}
         seen, errors = readiness(inv, dt, cache=cache)
         if not errors:
-            trusted = agent_project(load_machines(a.machines, inv.teams))
+            trusted = agent_project(machines)
             hosts, errors = host_crypto(inv, dt, trusted, cache=cache)
         if not errors:
             code, errors = code_crypto(inv, dt, cache=cache)
@@ -1677,6 +1678,7 @@ def _pqc_report(a: argparse.Namespace, inv: Inventory) -> int:
         rp.pqc_section(seen, full=True, previous=previous),
         rp.pqc_hosts_section(hosts),
         rp.pqc_code_section(code),
+        rp.pqc_devices_section(device_crypto(machines.devices)),
     ]
     if not a.no_save:
         rp.update_state(state_file, {"pqc": rp.pqc_state(seen, date.today())})
@@ -2724,7 +2726,16 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.cmd == "pqc":
         from .machines import agent_project
-        from .pqc import code_crypto, code_lines, host_crypto, host_lines, readiness, text_lines
+        from .pqc import (
+            code_crypto,
+            code_lines,
+            device_crypto,
+            device_lines,
+            host_crypto,
+            host_lines,
+            readiness,
+            text_lines,
+        )
 
         if a.team and a.team not in inv.teams:
             print(f"  error unknown team {a.team!r}; choose from {sorted(inv.teams)}", file=sys.stderr)
@@ -2734,15 +2745,17 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         cache: dict[str, list[dict[str, Any]]] = {}
         pq_rows, errors = readiness(inv, dt, a.team, cache)
-        trusted = agent_project(load_machines(a.machines, inv.teams))
-        hosts, host_errors = host_crypto(inv, dt, trusted, a.team, cache)
+        machines = load_machines(a.machines, inv.teams)
+        hosts, host_errors = host_crypto(inv, dt, agent_project(machines), a.team, cache)
         code, code_errors = code_crypto(inv, dt, a.team, cache)
+        devices = device_crypto(machines.devices, a.team)
         errors += host_errors + code_errors
         if a.json:
             out = {
                 "libraries": [r.to_json() for r in pq_rows],
                 "hosts": [h.to_json() for h in hosts],
                 "code": [c.to_json() for c in code],
+                "devices": [d.to_json() for d in devices],
             }
             print(json.dumps(out, indent=2))
         else:
@@ -2752,6 +2765,8 @@ def main(argv: list[str] | None = None) -> int:
                 *host_lines(hosts),
                 "",
                 *code_lines(code),
+                "",
+                *device_lines(devices),
             ]
             for line in lines:
                 print(line)

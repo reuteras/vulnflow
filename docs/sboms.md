@@ -216,9 +216,9 @@ CMDB) to `devices.csv` in the repository root, starting from `devices.example.cs
 with the same keys).
 
 ```csv
-name,team,vendor,product,version,part,cpe,exposure,input,criticality,eol,certified,review
-fw-edge-01,network,fortinet,fortios,7.4.3,,,internet,public,critical,,,
-sw-core-01,network,,,,,cpe:2.3:o:cisco:ios_xe:17.9.4:*:*:*:*:*:*:*,internal,staff,high,,,
+name,team,vendor,product,version,part,cpe,exposure,input,criticality,eol,certified,review,crypto
+fw-edge-01,network,fortinet,fortios,7.4.3,,,internet,public,critical,,,,tls=x25519;cert=rsa-2048
+sw-core-01,network,,,,,cpe:2.3:o:cisco:ios_xe:17.9.4:*:*:*:*:*:*:*,internal,staff,high,,,,
 ```
 
 - `vendor`, `product` and `version` are NVD names and the running version; they make the
@@ -230,12 +230,21 @@ sw-core-01,network,,,,,cpe:2.3:o:cisco:ios_xe:17.9.4:*:*:*:*:*:*:*,internal,staf
   Every device is also flagged `vendor` (tag `flag-vendor`): the weekly report lists it under
   vendor systems with the age of its oldest open finding. The `vendor` column is the NVD
   vendor name, not that flag.
+- `crypto` (optional) is for the post-quantum inventory (#226): what the device uses,
+  entered by hand, because nothing scans a network device. `;`-separated
+  `<use>=<algorithm>` (or a bare algorithm), with the names the device's configuration
+  shows: `ssh=curve25519-sha256;tls=x25519;cert=rsa-2048;ipsec=ecp384`; in a `.json` list
+  also a list of such strings. At most 20. The algorithms go into the device's SBOM as
+  CycloneDX 1.6 `cryptographic-asset` components, and `vulnflow pqc` and `report pqc`
+  ("Device crypto") list each device's algorithms as quantum-vulnerable, post-quantum or
+  other. Nothing is looked up.
 - Lines starting with `#` are comments. A wrong value (unknown team, a name that isn't an
   NVD name, a version with `:`) stops the run with the row number.
 
 Each `dt2dojo` round uploads every device as project `net:<name>`, version = the device's
 version, tags `team-<team>`, `kind-net` and `source-devices`, with one component: the
-device and its CPE. A device is uploaded again when its version or team changes and about
+device and its CPE (and its `crypto` algorithms). A device is uploaded again when its
+version, team or `crypto` changes and about
 once a day otherwise, because `prune` retires a project after 7 days without an upload.
 So a device dropped from the list is retired a week later, and after a firmware upgrade
 the old version is retired as a superseded one. Dependency-Track sets tags only when it
