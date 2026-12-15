@@ -126,8 +126,9 @@ def machines_schema(inv: Inventory) -> dict[str, Any]:
         "crypto": {
             "type": "boolean",
             "description": "Collect host crypto facts for the post-quantum inventory: the "
-            "sshd's key exchange, cipher and MAC settings and host keys, and the certificates "
-            "under cert_dirs, into the host project (#226). Servers only; off by default.",
+            "sshd's key exchange, cipher and MAC settings and host keys, the SSH client's "
+            "settings (ssh -G) and the certificates under cert_dirs, into the host project "
+            "(#226). Servers and clients; off by default.",
         },
         "cert_dirs": {
             "type": "array",

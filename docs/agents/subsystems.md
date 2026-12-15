@@ -208,8 +208,9 @@ listed there apply; this file explains them.
   component counts by its package name or purl `upstream=`, and only for OS package or
   `generic` purls (`pkg:cargo/openssl` is a binding, not the library).
 - Host crypto facts (#226 step 2; agent `add_crypto`, `pqc.host_crypto`, `vulnflow pqc` and
-  `report pqc`'s "Host crypto facts"): with `crypto = true` (servers only, not `client`) the
-  agent adds the sshd's KexAlgorithms/HostKeyAlgorithms/Ciphers/MACs (`sshd -T` when it works
+  `report pqc`'s "Host crypto facts"): with `crypto = true` (servers and clients) the
+  agent adds the SSH client's settings for its user (`ssh -G` on a made-up host: nothing
+  connects), the sshd's KexAlgorithms/HostKeyAlgorithms/Ciphers/MACs (`sshd -T` when it works
   as the agent's user, else sshd_config with its Includes outside Match blocks; "default"
   when unset, with the OpenSSH version), its host keys (the `.pub` files) and the first
   certificate of each .pem/.crt/.cer file under `cert_dirs` (`openssl x509 -text` on the
