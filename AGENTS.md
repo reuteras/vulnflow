@@ -82,6 +82,9 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   - Debian tracker (`vulnflow/debauto.py`): never accepts a risk nobody accepted.
   - Post-quantum readiness (`vulnflow/pqc.py`): versions from the SBOMs only, no lookup per
     product or host; a new rule in `LIBRARIES` names the release notes it was checked against.
+    Host crypto facts (agent `add_crypto`, `crypto = true`): read as the agent's user, nothing
+    connects anywhere, never a private key (a file with one in it is skipped whole), never in
+    the root instance; the server reads them only from an agent's own host project.
   - Triage rules (`vulnflow/rules.py`): dt2dojo writes the host's bind-mounted
     `data/ignored.jsonl`; don't give the container its own ledger again.
 - The operator's hosts and groups, and the detailed OpenCVE subscriptions

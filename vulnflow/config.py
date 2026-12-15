@@ -88,6 +88,8 @@ _MACHINE_KEYS = {
     "containers_as",
     "govulncheck",
     "client",
+    "crypto",
+    "cert_dirs",
 }
 # who runs the containers scan: the agent's own user (docker through the docker group, the
 # user's own podman) or a second, root instance that scans only containers (root's podman
@@ -193,6 +195,10 @@ class Machine:
     # a client (laptop, desktop): patch compliance instead of CVE triage (#213); default
     # for kind macos, `client = true/false` in machines.toml says otherwise
     client: bool = False
+    # host crypto facts for the post-quantum inventory (#226 step 2): the sshd's settings
+    # and host keys, and the certificates under cert_dirs (absolute, read as the agent's user)
+    crypto: bool = False
+    cert_dirs: list[str] = field(default_factory=list)
     context: AssetContext = AssetContext()  # of the host project (host:<name>)
     # per image name (or glob) running on it: the container projects' context
     images: dict[str, AssetContext] = field(default_factory=dict)
@@ -593,6 +599,21 @@ def _machine(
     client = settings.get("client", kind == "macos")
     if not isinstance(client, bool):
         raise SystemExit(f"{where}: client must be true or false, got {client!r}")
+    crypto = settings.get("crypto", False)
+    if not isinstance(crypto, bool):
+        raise SystemExit(f"{where}: crypto must be true or false, got {crypto!r}")
+    cert_dirs = settings.get("cert_dirs") or []
+    if not isinstance(cert_dirs, list):
+        raise SystemExit(f"{where}: cert_dirs must be a list of absolute paths")
+    for d in cert_dirs:
+        if not isinstance(d, str) or not d.startswith("/") or ".." in Path(d).parts:
+            raise SystemExit(f"{where}: cert_dirs must be absolute paths, got {d!r}")
+    if cert_dirs and not crypto:
+        raise SystemExit(f"{where}: cert_dirs needs crypto = true")
+    if crypto and client:
+        raise SystemExit(f"{where}: crypto is for servers, not for a client (client = true)")
+    if crypto and not [x for x in scans if x != "containers"]:
+        raise SystemExit(f"{where}: crypto needs a host scan (the facts go into host:{name})")
     images: dict[str, AssetContext] = {}
     for image, ctx in (settings.get("images") or {}).items():
         if not isinstance(ctx, dict) or set(ctx) - CONTEXT_KEYS:
@@ -615,6 +636,8 @@ def _machine(
         containers_as=containers_as,
         govulncheck=govulncheck,
         client=client,
+        crypto=crypto,
+        cert_dirs=[str(d) for d in cert_dirs],
         context=_context(settings, where),
         images=images,
         packages=packages,

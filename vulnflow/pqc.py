@@ -17,14 +17,28 @@ name (`pkg:cargo/openssl`, `pkg:pypi/pyopenssl`) are not the library and are ski
 counts each binary's `stdlib` (`pkg:golang/stdlib`): the TLS stack is compiled into the
 binary, so the Go that built it is what matters, not a toolchain package on the host.
 
+Host crypto facts (#226 step 2, `host_crypto`): a host with `crypto = true` in
+machines.toml has its agent add the sshd's settings, its host keys and the certificates under
+`cert_dirs` to its SBOM as `cryptographic-asset` components (scripts/vulnflow-agent.py,
+`add_crypto`). DT 5.2.2 drops `cryptoProperties`, so they are read from the
+`vulnflow:crypto:*` properties, and only on an agent's own host project
+(machines.agent_project): anyone else's are the uploader's claim. Whether the sshd offers a
+PQ hybrid key exchange follows from its KexAlgorithms setting, or for "default" (and the
++/-/^ forms, relative to the default) from the OpenSSH version, by the same release notes as
+the OpenSSH rule below. Every certificate and host key with a classical public key (RSA, EC,
+Ed25519) is quantum-vulnerable; that is the inventory, not an alarm.
+
 DT endpoints: GET /api/v1/project/tag/{tag}, GET /api/v1/component/project/{uuid} (both
-VIEW_PORTFOLIO, seen live on 5.2.2), so the glue's read-only key is enough.
+VIEW_PORTFOLIO, seen live on 5.2.2), so the glue's read-only key is enough; the facts also
+read GET /api/v1/component/{uuid}/property (VIEW_PORTFOLIO; the list leaves properties out).
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import asdict, dataclass
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from fnmatch import fnmatch
 from typing import Any
 from urllib.parse import parse_qs, unquote
 
@@ -176,13 +190,17 @@ def project_libraries(team: str, project: str, version: str, comps: list[dict[st
 
 
 def readiness(
-    inv: Inventory, dt: DependencyTrack, team: str | None = None
+    inv: Inventory,
+    dt: DependencyTrack,
+    team: str | None = None,
+    cache: dict[str, list[dict[str, Any]]] | None = None,
 ) -> tuple[list[Seen], list[str]]:
     """Seen rows for the teams' active projects. A project in two teams counts for both
-    (its components are fetched once); failures go to the errors and the walk carries on."""
+    (its components are fetched once, kept in `cache` for host_crypto); failures go to the
+    errors and the walk carries on."""
     rows: list[Seen] = []
     errors: list[str] = []
-    cache: dict[str, list[dict[str, Any]]] = {}
+    cache = {} if cache is None else cache
     for key, t in sorted(inv.teams.items()):
         if team and key != team:
             continue
@@ -235,4 +253,182 @@ def text_lines(rows: list[Seen], everything: bool = False) -> list[str]:
             name = project_label(r.project, r.project_version)
             copies = f" ({r.copies} copies)" if r.copies > 1 else ""
             out.append(f"  {r.team:<14} {name}  {r.library} {r.version}{copies}  {state}")
+    return out
+
+
+# ---- host crypto facts (#226 step 2) ----------------------------------------------------
+CRYPTO_PREFIX = "vulnflow:crypto:"
+CRYPTO_CLASSIFIER = "CRYPTOGRAPHIC_ASSET"
+# OpenSSH's PQ hybrid key exchanges by their names in KexAlgorithms; any other name with
+# mlkem or sntrup in it counts too (a newer release's)
+PQ_KEX_MARKERS = ("mlkem", "sntrup")
+PQ_SIGNATURES = ("ML-DSA", "SLH-DSA")  # certificate keys not broken by Shor's algorithm
+
+
+def pq_kex(name: str) -> bool:
+    return any(m in name.lower() for m in PQ_KEX_MARKERS)
+
+
+def default_pq_kex(openssh: tuple[int, ...]) -> set[str]:
+    """The PQ hybrids in OpenSSH's default KexAlgorithms by release (release notes, checked
+    2026-12-15): sntrup761x25519-sha512@openssh.com from 9.0, the name without @openssh.com
+    and mlkem768x25519-sha256 from 9.9 (mlkem first from 10.0)."""
+    out: set[str] = set()
+    if at_least(openssh, (9, 0)):
+        out.add("sntrup761x25519-sha512@openssh.com")
+    if at_least(openssh, (9, 9)):
+        out |= {"sntrup761x25519-sha512", "mlkem768x25519-sha256"}
+    return out
+
+
+def ssh_offers_pq(kex: str, openssh: str) -> bool | None:
+    """Whether an sshd with this KexAlgorithms value offers a PQ hybrid key exchange; None
+    when it depends on a default and the OpenSSH version isn't known. `+list` appends to
+    the default, `^list` puts it first, `-list` removes (patterns allowed)."""
+    kex = kex.strip()
+    if kex and kex != "default" and kex[0] not in "+-^":
+        return any(pq_kex(k) for k in kex.split(","))
+    names = [k for k in kex[1:].split(",") if k] if kex[:1] in ("+", "-", "^") else []
+    if kex[:1] in ("+", "^") and any(pq_kex(k) for k in names):
+        return True
+    version = parse_version(openssh) if openssh and openssh != "unknown" else None
+    if version is None:
+        return None
+    default = default_pq_kex(version)
+    if kex[:1] == "-":
+        default = {d for d in default if not any(fnmatch(d, pat) for pat in names)}
+    return bool(default)
+
+
+@dataclass
+class Cert:
+    fingerprint: str
+    algorithm: str  # RSA, EC, Ed25519, ML-DSA-65 ...
+    size: str  # key size in bits, or the curve
+    not_after: str  # ISO date-time, "" if unknown
+    location: str
+
+    @property
+    def pq(self) -> bool:
+        return self.algorithm.upper().startswith(PQ_SIGNATURES)
+
+
+@dataclass
+class HostCrypto:
+    """One agent host project's crypto facts."""
+
+    team: str
+    project: str
+    project_version: str
+    sshd: bool = False  # the agent reported sshd settings
+    kex: str = ""  # KexAlgorithms as reported ("default" when unset)
+    source: str = ""  # sshd -T, sshd_config or unreadable
+    openssh: str = ""
+    ssh_pq: bool | None = None  # offers a PQ hybrid key exchange
+    host_keys: list[str] = field(default_factory=list)  # "Ed25519", "RSA-3072"
+    certs: list[Cert] = field(default_factory=list)
+
+    def to_json(self) -> dict[str, Any]:
+        return {**asdict(self), "certs": [{**asdict(c), "pq": c.pq} for c in self.certs]}
+
+
+def crypto_props(props: list[dict[str, Any]]) -> dict[str, str]:
+    """The vulnflow:crypto:* properties (DT's groupName/propertyName split) by short key."""
+    out: dict[str, str] = {}
+    for p in props:
+        group, name = str(p.get("groupName") or ""), str(p.get("propertyName") or "")
+        full = f"{group}:{name}" if group else name
+        if full.startswith(CRYPTO_PREFIX):
+            out[full[len(CRYPTO_PREFIX) :]] = str(p.get("propertyValue") or "")
+    return out
+
+
+def host_facts(team: str, project: str, version: str, assets: list[dict[str, str]]) -> HostCrypto:
+    """HostCrypto from the properties of the project's crypto assets."""
+    h = HostCrypto(team, project, version)
+    for a in assets:
+        kind = a.get("kind", "")
+        if kind == "ssh-server":
+            h.sshd = True
+            h.kex, h.source = a.get("kexalgorithms", ""), a.get("source", "")
+            h.openssh = a.get("openssh", "")
+            h.ssh_pq = ssh_offers_pq(h.kex, h.openssh) if h.kex else None
+        elif kind == "ssh-host-key":
+            alg, size = a.get("algorithm", "?"), a.get("size", "")
+            h.host_keys.append(f"{alg}-{size}" if alg == "RSA" and size else alg)
+        elif kind == "certificate":
+            size = a.get("curve") or a.get("size", "")
+            fp, alg = a.get("fingerprint", ""), a.get("algorithm", "?")
+            h.certs.append(Cert(fp, alg, size, a.get("not-after", ""), a.get("location", "")))
+    h.host_keys.sort()
+    h.certs.sort(key=lambda c: (c.not_after or "9999", c.location))
+    return h
+
+
+def host_crypto(
+    inv: Inventory,
+    dt: DependencyTrack,
+    trusted: Callable[[str, str], bool],
+    team: str | None = None,
+    cache: dict[str, list[dict[str, Any]]] | None = None,
+) -> tuple[list[HostCrypto], list[str]]:
+    """The crypto facts of the teams' active agent host projects (host:<name>, and only the
+    ones `trusted`, machines.agent_project, says are an agent's own) that have any."""
+    out: list[HostCrypto] = []
+    errors: list[str] = []
+    cache = {} if cache is None else cache
+    for key, t in sorted(inv.teams.items()):
+        if team and key != team:
+            continue
+        try:
+            projects = [p for p in dt.projects_by_tag(t.dtrack_tag) if p.active]
+        except Exception as e:
+            errors.append(f"list DT projects for '{t.dtrack_tag}': {e}")
+            continue
+        for p in projects:
+            if not p.name.startswith("host:") or not trusted(p.name, p.version):
+                continue
+            try:
+                if p.uuid not in cache:
+                    cache[p.uuid] = dt.components(p.uuid)
+                assets = [
+                    crypto_props(dt.component_properties(str(c.get("uuid"))))
+                    for c in cache[p.uuid]
+                    if str(c.get("classifier") or "").upper() == CRYPTO_CLASSIFIER
+                ]
+            except Exception as e:
+                errors.append(f"crypto facts of {p.name}: {e}")
+                continue
+            assets = [a for a in assets if a.get("kind")]
+            if assets:
+                out.append(host_facts(key, p.name, p.version, assets))
+    out.sort(key=lambda h: (h.team, h.ssh_pq is not False, h.project, h.project_version))
+    return out, errors
+
+
+def ssh_state(h: HostCrypto) -> str:
+    if not h.sshd:
+        return "no sshd reported"
+    if h.source == "unreadable":
+        return "sshd settings unreadable"
+    where = f"{h.kex}, OpenSSH {h.openssh or '?'}"
+    state = {True: "PQ hybrid offered", False: "no PQ key exchange", None: "unknown"}[h.ssh_pq]
+    return f"{state} ({where})"
+
+
+def host_lines(hosts: list[HostCrypto]) -> list[str]:
+    """`vulnflow pqc`'s host part: per host the sshd's key exchange, its host keys and the
+    certificates' public keys (quantum-vulnerable unless ML-DSA/SLH-DSA)."""
+    if not hosts:
+        return ["Host crypto facts: none reported (crypto = true in machines.toml turns them on)."]
+    out = ["Host crypto facts (agents with crypto = true):"]
+    for h in hosts:
+        out.append(f"  {h.team:<14} {project_label(h.project, h.project_version)}")
+        out.append(f"    sshd       {ssh_state(h)}")
+        if h.host_keys:
+            out.append(f"    host keys  {', '.join(h.host_keys)}")
+        for c in h.certs:
+            pq = "PQ" if c.pq else "classical"
+            expires = f", expires {c.not_after[:10]}" if c.not_after else ""
+            out.append(f"    cert       {c.algorithm} {c.size} ({pq}{expires})  {c.location}")
     return out

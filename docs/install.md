@@ -204,7 +204,7 @@ python3 -m vulnflow ignore --from review.json  # dry run; --apply writes NOT_AFF
 python3 -m vulnflow ignore --component X --vuln ID --reason "..."  # or select findings directly (--project, --version, --team)
 python3 -m vulnflow unignore                    # undo `ignore` from the ledger (data/ignored.jsonl); dry run, --apply writes; --from review.json for older ones; --forget-changed drops findings somebody changed since
 python3 -m vulnflow prune                       # what dt2dojo does every round: carry decisions to new versions, deactivate stale ones (dry run; --apply)
-python3 -m vulnflow pqc                     # post-quantum readiness: projects whose OpenSSL/OpenSSH/Go is older than the first release with a PQ key exchange by default (--team, --all, --json)
+python3 -m vulnflow pqc                     # post-quantum readiness: projects whose OpenSSL/OpenSSH/Go is older than the first release with a PQ key exchange by default (--team, --all, --json); with crypto = true on a host also its sshd key exchange, host keys and certificates
 python3 -m vulnflow where stdlib --version go1.23.3  # which files (binaries, dist-info) carry a component, per project (--project, --team, --json)
 ```
 
