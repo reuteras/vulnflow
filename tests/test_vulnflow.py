@@ -2959,6 +2959,7 @@ class FakePortfolio:
         self.findings = findings  # project uuid -> findings (analysis in "analysis")
         self.properties = properties or {}  # component uuid -> DT property list
         self.named: dict[tuple[str, str], list[dict]] = {}  # (project, name) -> components
+        self.components: dict[str, list[dict]] = {}  # project uuid -> all its components
         self.analyses: dict[tuple[str, str, str], dict] = {}
         self.calls: list[tuple[str, str]] = []
 
@@ -2990,6 +2991,8 @@ class FakePortfolio:
             return ok(got)
         if path == "api/v1/component/identity":
             return ok(self.named.get((q["project"], q["name"]), []))
+        if path.startswith("api/v1/component/project/"):
+            return ok(self.components.get(path.rsplit("/", 1)[1], []))
         if path.startswith("api/v1/finding/project/"):
             fs = self.findings[path.rsplit("/", 1)[1]]
             if q.get("suppressed") != "true":
@@ -8370,6 +8373,8 @@ def test_report_command_saves_state_and_daily_is_quiet_without_news(tmp_path, mo
     found = titles.index("## Dependency-Track findings")
     assert titles[found - 2 : found] == ["## Needs action", "## Fixes"]
     assert "## Patch speed" in titles[found:]
+    assert "## Post-quantum readiness of crypto libraries" in titles  # weekly only (#226)
+    assert "Post-quantum" not in "".join(t for t in titles if "ERROR" in t)
 
 
 # ---- local chat (Mattermost) ---------------------------------------------------------------
@@ -13767,3 +13772,120 @@ def test_receiver_limits_connection_admission(monkeypatch):
         server.process_request(second, address)
         assert admitted == [first, second]
         server.process_request_thread(second, address)
+
+
+# ---- post-quantum readiness (#226) ---------------------------------------------------------
+
+
+def test_pqc_parses_versions_and_matches_only_the_libraries():
+    from vulnflow.pqc import at_least, library_of, parse_version
+
+    assert parse_version("1:10.0p1-7") == (10, 0)
+    assert parse_version("3.0.17-1~deb12u2") == (3, 0, 17)
+    assert parse_version("go1.24.4") == (1, 24, 4)
+    assert parse_version("1.1.1w") == (1, 1, 1)
+    assert parse_version("9.9_p2-r0") == (9, 9)
+    assert parse_version("") is None and parse_version("unknown") is None
+    assert at_least((3, 5), (3, 5)) and at_least((3, 5, 0), (3, 5)) and at_least((3, 5), (3, 5, 0))
+    assert not at_least((3, 4, 9), (3, 5)) and at_least((10, 0), (9, 0))
+
+    def lib(name, purl):
+        found = library_of({"name": name, "purl": purl})
+        return found.key if found else None
+
+    deb = "pkg:deb/debian/{}@3.5.1-1?arch=amd64&distro=debian-13"
+    assert lib("libssl3t64", deb.format("libssl3t64") + "&upstream=openssl") == "openssl"
+    # a package of OpenSSL's source package that isn't in the name list
+    assert lib("openssl-provider-legacy", deb.format("x") + "&upstream=openssl%403.5.1-1") == "openssl"
+    assert lib("libcrypto3", "pkg:apk/alpine/libcrypto3@3.5.1-r0?upstream=openssl") == "openssl"
+    assert lib("openssl@3", "pkg:generic/openssl%403@3.5.1") == "openssl"  # Homebrew (agent)
+    assert lib("openssh-server", "pkg:deb/debian/openssh-server@1:10.0p1-7") == "openssh"
+    assert lib("stdlib", "pkg:golang/stdlib@1.24.4") == "go"
+    # bindings and look-alikes are not the library
+    assert lib("openssl", "pkg:cargo/openssl@0.10.73") is None
+    assert lib("pyopenssl", "pkg:pypi/pyopenssl@25.1.0") is None
+    assert lib("stdlib", "pkg:pypi/stdlib@1.0") is None
+    assert lib("libssl-dev", "pkg:deb/debian/libssl-dev@3.5.1-1") is None  # no upstream= given
+    assert lib("curl", "pkg:deb/debian/curl@8.14.1-2") is None
+
+
+def test_pqc_oldest_copy_decides_per_project():
+    from vulnflow.pqc import project_libraries, summary, text_lines
+
+    comps = [
+        {"name": "stdlib", "version": "go1.24.4", "purl": "pkg:golang/stdlib@1.24.4"},
+        {"name": "stdlib", "version": "go1.23.3", "purl": "pkg:golang/stdlib@1.23.3"},
+        {"name": "stdlib", "version": "(devel)", "purl": "pkg:golang/stdlib@(devel)"},
+        {"name": "openssl", "version": "3.5.1-1", "purl": "pkg:deb/debian/openssl@3.5.1-1"},
+        {"name": "openssh-client", "version": "", "purl": "pkg:deb/debian/openssh-client@"},
+    ]
+    rows = project_libraries("dev", "container:app", "1+h1", comps)
+    by = {r.library: r for r in rows}
+    assert by["go"].version == "go1.23.3" and by["go"].ready is False and by["go"].copies == 3
+    assert by["openssl"].ready is True and by["openssl"].copies == 1
+    assert by["openssh"].ready is None  # no readable version
+    assert summary(rows) == [
+        ("dev", "go", 0, 1, 0),
+        ("dev", "openssh", 0, 0, 1),
+        ("dev", "openssl", 1, 0, 0),
+    ]
+    out = text_lines(rows)
+    assert "  dev            container:app@1+h1  go go1.23.3 (3 copies)  needs 1.24" in out
+    assert "  dev            container:app@1+h1  openssh   unknown" in out
+    assert not any("openssl 3.5.1-1" in x for x in out)  # ready: only with everything
+    assert any("openssl 3.5.1-1  ready" in x for x in text_lines(rows, everything=True))
+    assert text_lines([])[-1] == "No crypto library found in the teams' active projects."
+
+
+def test_pqc_report_section_lists_projects_not_yet_ready():
+    from vulnflow.pqc import Seen
+    from vulnflow.report import pqc_section
+
+    seen = [
+        Seen("sysadm", "host:web01", "debian-12", "openssh", "1:9.2p1-2+deb12u6", True, 2),
+        Seen("sysadm", "host:web01", "debian-12", "openssl", "3.0.17-1~deb12u2", False, 3),
+        Seen("dev", "container:app", "", "go", "go1.23.3", False, 1),
+    ]
+    s = pqc_section(seen)
+    text = s.text()
+    assert not s.notable and not s.error
+    assert "**1** of 3 library copies (one per project) are ready." in text
+    assert "OpenSSL 3.5; OpenSSH 9.0; Go (stdlib in binaries) 1.24" in text
+    assert "`host:web01@debian-12`" in text and "`3.0.17-1~deb12u2`" in text
+    assert "`container:app`" in text and "`go1.23.3`" in text
+    assert "9.2p1" not in text  # ready ones are only counted
+    assert "No crypto library" in pqc_section([]).text()
+
+
+def test_pqc_command_reads_components_of_active_projects(tmp_path, monkeypatch, capsys):
+    from vulnflow.__main__ import main
+
+    monkeypatch.setenv("DT_URL", "http://dt.test")
+    monkeypatch.setenv("DT_API_KEY", secrets.token_hex(8))
+    env_file = tmp_path / ".env"
+    env_file.write_text("")
+    tags = [{"name": "team-sysadm"}, {"name": "kind-host"}]
+    fake = FakePortfolio(
+        [
+            {"uuid": "h1", "name": "host:second", "version": "debian-13", "active": True, "tags": tags},
+            {"uuid": "h0", "name": "host:gone", "version": "debian-12", "active": False, "tags": tags},
+        ],
+        {},
+    )
+    fake.components["h1"] = [
+        {
+            "name": "openssh-server",
+            "version": "1:10.0p1-7",
+            "purl": "pkg:deb/debian/openssh-server@1:10.0p1-7",
+        },
+        {"name": "stdlib", "version": "go1.22.1", "purl": "pkg:golang/stdlib@1.22.1"},
+    ]
+    monkeypatch.setattr("vulnflow.net.urllib_transport", fake)
+    args = ["--env-file", str(env_file), "--inventory", str(INV), "--data-dir", str(tmp_path)]
+    assert main([*args, "pqc", "--json"]) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert [(r["library"], r["ready"]) for r in rows] == [("go", False), ("openssh", True)]
+    assert {r["project"] for r in rows} == {"host:second"}
+    assert ("GET", "api/v1/component/project/h1") in fake.calls
+    assert not any(c[1].endswith("/h0") for c in fake.calls)  # inactive: not read
+    assert main([*args, "pqc", "--team", "nosuch"]) == 2

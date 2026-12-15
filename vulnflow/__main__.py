@@ -1432,6 +1432,20 @@ def _clients_section(a: argparse.Namespace, dt: DependencyTrack, machines: Machi
     return rp.clients_section(statuses, apple, hidden)
 
 
+def _pqc_section(inv: Inventory, dt: DependencyTrack) -> Any:
+    """The weekly report's post-quantum readiness of the crypto libraries (#226)."""
+    from . import report as rp
+    from .pqc import readiness
+
+    try:
+        seen, errors = readiness(inv, dt)
+    except Exception as e:  # a report must still go out
+        return rp.error_section("Post-quantum readiness", str(e))
+    if errors:  # a partial count would look like progress
+        return rp.error_section("Post-quantum readiness", "; ".join(errors)[:500])
+    return rp.pqc_section(seen)
+
+
 def _context_sections(inv: Inventory, a: argparse.Namespace, dt: DependencyTrack, current: dict) -> list:
     """The weekly report's accepted risks and projects without context. Lists the projects
     only (apply=False), so the glue's read-only key is enough."""
@@ -1600,6 +1614,8 @@ def _report(a: argparse.Namespace, inv: Inventory) -> int:
             sections.append(rp.error_section("Hosts", f"Dependency-Track: {e}"))
     if weekly and clients and dt is not None:
         sections.append(_clients_section(a, dt, machines, len(hidden)))
+    if weekly and dt is not None:
+        sections.append(_pqc_section(inv, dt))
 
     if not a.no_save:
         state[a.kind] = mine
@@ -1820,6 +1836,17 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="also ask osv.dev (sends package URLs of findings DT has no fix for to api.osv.dev)",
     )
+
+    pq = sub.add_parser(
+        "pqc",
+        help="post-quantum readiness: projects whose OpenSSL, OpenSSH or Go (stdlib) offers a "
+        "PQ hybrid key exchange by default, from the SBOMs in Dependency-Track (#226)",
+    )
+    pq.add_argument("--team", default=None, help="only this team (default: all)")
+    pq.add_argument(
+        "--all", action="store_true", help="list every project, not only those not yet ready"
+    )
+    pq.add_argument("--json", action="store_true")
 
     db = sub.add_parser(
         "debian",
@@ -2639,6 +2666,25 @@ def main(argv: list[str] | None = None) -> int:
                     f"{loc.version}  {', '.join(loc.paths) or '(no path recorded)'}"
                 )
         print(f"  {len(located)} component(s) found", file=sys.stderr)
+        for msg in errors:
+            print(f"  error {msg}", file=sys.stderr)
+        return 1 if errors else 0
+
+    if a.cmd == "pqc":
+        from .pqc import readiness, text_lines
+
+        if a.team and a.team not in inv.teams:
+            print(f"  error unknown team {a.team!r}; choose from {sorted(inv.teams)}", file=sys.stderr)
+            return 2
+        dt = _dtrack(required=True)
+        if dt is None:  # unreachable: required=True exits first
+            return 2
+        seen, errors = readiness(inv, dt, a.team)
+        if a.json:
+            print(json.dumps([r.to_json() for r in seen], indent=2))
+        else:
+            for line in text_lines(seen, everything=a.all):
+                print(line)
         for msg in errors:
             print(f"  error {msg}", file=sys.stderr)
         return 1 if errors else 0

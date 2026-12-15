@@ -70,6 +70,7 @@ from .holdback import summary
 from .intel import kev_id
 from .machines import host_scans, project_name
 from .patches import open_findings
+from .pqc import Seen as PqcSeen
 from .ranking import VectorCache, rank_finding
 from .receiver import NOTIFY_LABELS
 from .rules import RULE_TAG
@@ -1079,6 +1080,48 @@ def clients_section(
                 "and Dependency-Track still list them."
             )
         )
+    return s
+
+
+# ---- post-quantum readiness (#226) -----------------------------------------------------
+
+
+def pqc_section(seen: list[PqcSeen]) -> Section:
+    """Per team and crypto library: projects whose oldest copy offers a post-quantum hybrid
+    key exchange by default, those not yet, then the projects not yet. Planning, not an
+    alarm: never notable."""
+    from .pqc import BY_KEY, LIBRARIES, needs
+    from .pqc import summary as pqc_summary
+
+    s = Section("Post-quantum readiness of crypto libraries")
+    rules = "; ".join(f"{lib.label} {needs(lib)}" for lib in LIBRARIES)
+    s.blocks.append(
+        Para(
+            "From the SBOMs: whether the oldest copy of a library in a host or image offers a "
+            f"post-quantum hybrid key exchange by default ({rules}). What it can do, not what "
+            "it is configured to use. `python3 -m vulnflow pqc` lists every project."
+        )
+    )
+    if not seen:
+        s.blocks.append(Para("No crypto library found in the teams' active projects."))
+        return s
+    counts = pqc_summary(seen)
+    ready = sum(c[2] for c in counts)
+    s.blocks.append(Para(f"**{ready}** of {len(seen)} library copies (one per project) are ready."))
+    _table(
+        s,
+        ["Team", "Library", "Ready", "Not yet", "Unknown version"],
+        [[t, BY_KEY[lib].label, str(ok), str(no), str(unk)] for t, lib, ok, no, unk in counts],
+    )
+    rows = [
+        [r.team, code(project_label(r.project, r.project_version)),
+         BY_KEY[r.library].label, code(r.version), needs(BY_KEY[r.library])]
+        for r in seen
+        if r.ready is False
+    ]  # fmt: skip
+    if rows:
+        s.blocks.append(Para("Not yet (the oldest copy in the project):"))
+        _table(s, ["Team", "Project", "Library", "Oldest", "Needs"], rows)
     return s
 
 
