@@ -14173,12 +14173,14 @@ def test_agent_adds_crypto_to_the_host_sbom_only_when_configured(tmp_path, monke
     comp = {"type": "cryptographic-asset", "name": "ssh-server", "properties": [
         {"name": "vulnflow:crypto:source", "value": "sshd -T"}]}  # fmt: skip
     monkeypatch.setattr(agent, "ssh_facts", lambda: ([comp], []))
+    monkeypatch.setattr(agent, "ssh_client_facts", lambda: ([], []))
     monkeypatch.setattr(agent, "cert_facts", lambda dirs: ([], [f"{d}: nope" for d in dirs]))
     sbom = {"specVersion": "1.5", "components": []}
     notes = agent.add_crypto(sbom, {"cert_dirs": ["/etc/a"]})
     assert sbom["specVersion"] == "1.6" and sbom["components"] == [comp]
     assert notes == [
-        "crypto: 0 SSH host key(s), sshd settings from sshd -T, 0 certificate(s)",
+        "crypto: 0 SSH host key(s), sshd settings from sshd -T, without SSH client settings, "
+        "0 certificate(s)",
         "crypto: /etc/a: nope",
     ]
 
@@ -14234,8 +14236,9 @@ def test_machines_crypto_option_reaches_the_host_agent_only(tmp_path):
         with pytest.raises(SystemExit, match=msg):
             load_estate(tmp_path, broken)
     laptop = MACHINES_TOML.replace('kind = "macos"', 'kind = "macos"\ncrypto = true')
-    with pytest.raises(SystemExit, match="not for a client"):
-        load_estate(tmp_path, laptop)
+    inv_l, m_l = load_estate(tmp_path, laptop)  # clients report too
+    assert m_l.hosts["mbp"].client and m_l.hosts["mbp"].crypto
+    assert agent_config(m_l.hosts["mbp"], m_l, inv_l, url)["crypto"] == {"cert_dirs": []}
     only_containers = text.replace('scans = ["system"]\nversion', 'scans = ["containers"]\nversion')
     with pytest.raises(SystemExit, match="needs a host scan"):
         load_estate(tmp_path, only_containers)
@@ -14290,6 +14293,9 @@ def test_pqc_host_crypto_reads_agent_host_projects_only(tmp_path):
                 kind="ssh-server", source="sshd_config", kexalgorithms="default", openssh="8.9p1"
             ),
             "k1": _crypto_properties(kind="ssh-host-key", algorithm="RSA", size="3072"),
+            "sc": _crypto_properties(
+                kind="ssh-client", kexalgorithms="curve25519-sha256", openssh="8.9p1"
+            ),
             "k2": _crypto_properties(kind="ssh-host-key", algorithm="Ed25519", size="256"),
             "c1": _crypto_properties(
                 kind="certificate",
@@ -14312,6 +14318,7 @@ def test_pqc_host_crypto_reads_agent_host_projects_only(tmp_path):
         {"uuid": "o1", "name": "openssh-server", "classifier": "APPLICATION"},
         _crypto_component("s1", "ssh-server"),
         _crypto_component("k1", "ssh-host-key:ssh-rsa"),
+        _crypto_component("sc", "ssh-client"),
         _crypto_component("k2", "ssh-host-key:ssh-ed25519"),
         _crypto_component("c1", "x509:www.example.org"),
     ]
@@ -14328,6 +14335,8 @@ def test_pqc_host_crypto_reads_agent_host_projects_only(tmp_path):
     assert [(c.algorithm, c.size, c.pq) for c in web1.certs] == [("EC", "P-256", False)]
     out = host_lines(hosts)
     assert "    sshd       no PQ key exchange (default, OpenSSH 8.9p1)" in out
+    assert "    ssh client no PQ key exchange (curve25519-sha256)" in out
+    assert web1.client and web1.client_pq is False and hosts[1].client is False
     assert "    sshd       PQ hybrid offered (mlkem768x25519-sha256, OpenSSH 10.0p1)" in out
     assert any(
         "cert       EC P-256 (classical, expires 2027-03-01)  /etc/nginx/tls/a.pem" in x for x in out
@@ -14336,7 +14345,9 @@ def test_pqc_host_crypto_reads_agent_host_projects_only(tmp_path):
     s = pqc_hosts_section(hosts)
     text = s.text()
     assert not s.notable
-    assert "**1** of 2 sshd offer a post-quantum hybrid key exchange; 1 of 1 certificates" in text
+    assert "**1** of 2 sshd and **0** of 1 SSH clients offer a post-quantum hybrid" in text
+    assert "1 of 1 certificates have a classical public key" in text
+    assert "no PQ key exchange (curve25519-sha256)" in text  # web1's SSH client
     assert "next expiry 2027-03-01" in text
     assert hosts[0].to_json()["certs"][0]["pq"] is False
     assert host_crypto(inv, dt, lambda n, v: False)[0] == []  # without machines.toml
@@ -14481,3 +14492,41 @@ def test_pqc_code_crypto_lists_algorithms_of_projects(tmp_path):
         "version": "2.16.840.1.101.3.4.1.46",
         "class": "other",
     }
+
+
+SSH_G_OUTPUT = """user alice
+hostname vulnflow-agent.invalid
+port 22
+kexalgorithms mlkem768x25519-sha256,sntrup761x25519-sha512,curve25519-sha256
+hostkeyalgorithms ssh-ed25519-cert-v01@openssh.com,ssh-ed25519
+ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com
+macs hmac-sha2-256-etm@openssh.com
+"""
+
+
+def test_agent_reports_the_ssh_client_settings_without_connecting(monkeypatch):
+    agent = load_agent()
+    ran: list = []
+
+    def fake_run(argv, timeout=0, **kw):
+        ran.append(argv)
+        if argv[1] == "-G":
+            return 0, SSH_G_OUTPUT, ""
+        return 0, "", "OpenSSH_10.0p2, LibreSSL 3.3.6\n"  # ssh -V on macOS
+
+    monkeypatch.setattr(agent, "which", lambda tool: "/usr/bin/ssh" if tool == "ssh" else None)
+    monkeypatch.setattr(agent, "run", fake_run)
+    comps, notes = agent.ssh_client_facts()
+    assert notes == [] and ran[0] == ["/usr/bin/ssh", "-G", "vulnflow-agent.invalid"]
+    assert not any("vulnflow-agent.invalid" in a and "-G" not in a for a in ran)  # never a connect
+    c = comps[0]
+    assert (c["name"], c["version"], c["type"]) == ("ssh-client", "10.0p2", "cryptographic-asset")
+    props = {p["name"].removeprefix("vulnflow:crypto:"): p["value"] for p in c["properties"]}
+    assert props["kind"] == "ssh-client" and props["source"] == "ssh -G"
+    assert props["kexalgorithms"].startswith("mlkem768x25519-sha256,")
+    assert "user" not in props and "hostname" not in props  # only the four settings
+
+    monkeypatch.setattr(agent, "run", lambda argv, timeout=0, **kw: (255, "", "bad config"))
+    assert agent.ssh_client_facts() == ([], ["ssh -G failed (255): bad config"])
+    monkeypatch.setattr(agent, "which", lambda tool: None)
+    assert agent.ssh_client_facts() == ([], [])

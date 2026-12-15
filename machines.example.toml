@@ -33,8 +33,9 @@
 #                    the rest (docs/reachability.md); off when unset
 #   crypto           true: the agent adds the host's crypto facts to host:<name> for the
 #                    post-quantum inventory (`vulnflow pqc`): the sshd's key exchange,
-#                    cipher and MAC settings, its host keys, and with cert_dirs the
-#                    certificates there; servers only (not client = true); off when unset
+#                    cipher and MAC settings, its host keys, the SSH client's settings for
+#                    the agent's user (`ssh -G`, which matters most on a laptop), and with
+#                    cert_dirs the certificates there; servers and clients; off when unset
 #   cert_dirs        with crypto: absolute directories whose .pem/.crt/.cer certificates the
 #                    agent's user can read (none by default); private keys never leave the host:
 #                    a file with one in it is skipped. /etc/letsencrypt/live is root's only

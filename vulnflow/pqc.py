@@ -18,11 +18,12 @@ counts each binary's `stdlib` (`pkg:golang/stdlib`): the TLS stack is compiled i
 binary, so the Go that built it is what matters, not a toolchain package on the host.
 
 Host crypto facts (#226 step 2, `host_crypto`): a host with `crypto = true` in
-machines.toml has its agent add the sshd's settings, its host keys and the certificates under
-`cert_dirs` to its SBOM as `cryptographic-asset` components (scripts/vulnflow-agent.py,
-`add_crypto`). DT 5.2.2 drops `cryptoProperties`, so they are read from the
-`vulnflow:crypto:*` properties, and only on an agent's own host project
-(machines.agent_project): anyone else's are the uploader's claim. Whether the sshd offers a
+machines.toml (a server or a client) has its agent add the sshd's settings, its host keys,
+the SSH client's settings (`ssh -G`) and the certificates under `cert_dirs` to its SBOM as
+`cryptographic-asset` components (scripts/vulnflow-agent.py, `add_crypto`). DT 5.2.2 drops
+`cryptoProperties`, so they are read from the `vulnflow:crypto:*` properties, and only on an
+agent's own host project (machines.agent_project): anyone else's are the uploader's claim.
+Whether the sshd (or the SSH client: ssh -G gives its whole effective list) offers a
 PQ hybrid key exchange follows from its KexAlgorithms setting, or for "default" (and the
 +/-/^ forms, relative to the default) from the OpenSSH version, by the same release notes as
 the OpenSSH rule below. Every certificate and host key with a classical public key (RSA, EC,
@@ -325,6 +326,9 @@ class HostCrypto:
     source: str = ""  # sshd -T, sshd_config or unreadable
     openssh: str = ""
     ssh_pq: bool | None = None  # offers a PQ hybrid key exchange
+    client: bool = False  # the agent reported the SSH client's settings (ssh -G)
+    client_kex: str = ""
+    client_pq: bool | None = None  # the client offers a PQ hybrid key exchange
     host_keys: list[str] = field(default_factory=list)  # "Ed25519", "RSA-3072"
     certs: list[Cert] = field(default_factory=list)
 
@@ -353,6 +357,9 @@ def host_facts(team: str, project: str, version: str, assets: list[dict[str, str
             h.kex, h.source = a.get("kexalgorithms", ""), a.get("source", "")
             h.openssh = a.get("openssh", "")
             h.ssh_pq = ssh_offers_pq(h.kex, h.openssh) if h.kex else None
+        elif kind == "ssh-client":
+            h.client, h.client_kex = True, a.get("kexalgorithms", "")
+            h.client_pq = ssh_offers_pq(h.client_kex, a.get("openssh", "")) if h.client_kex else None
         elif kind == "ssh-host-key":
             alg, size = a.get("algorithm", "?"), a.get("size", "")
             h.host_keys.append(f"{alg}-{size}" if alg == "RSA" and size else alg)
@@ -402,7 +409,15 @@ def host_crypto(
             assets = [a for a in assets if a.get("kind")]
             if assets:
                 out.append(host_facts(key, p.name, p.version, assets))
-    out.sort(key=lambda h: (h.team, h.ssh_pq is not False, h.project, h.project_version))
+    # hosts whose sshd or SSH client offers no PQ key exchange first
+    out.sort(
+        key=lambda h: (
+            h.team,
+            h.ssh_pq is not False and h.client_pq is not False,
+            h.project,
+            h.project_version,
+        )
+    )
     return out, errors
 
 
@@ -416,6 +431,14 @@ def ssh_state(h: HostCrypto) -> str:
     return f"{state} ({where})"
 
 
+def client_state(h: HostCrypto) -> str:
+    """The SSH client's key exchange (ssh -G gives the whole effective list)."""
+    if not h.client:
+        return "not reported"
+    state = {True: "PQ hybrid offered", False: "no PQ key exchange", None: "unknown"}[h.client_pq]
+    return f"{state} ({h.client_kex or '?'})"
+
+
 def host_lines(hosts: list[HostCrypto]) -> list[str]:
     """`vulnflow pqc`'s host part: per host the sshd's key exchange, its host keys and the
     certificates' public keys (quantum-vulnerable unless ML-DSA/SLH-DSA)."""
@@ -425,6 +448,8 @@ def host_lines(hosts: list[HostCrypto]) -> list[str]:
     for h in hosts:
         out.append(f"  {h.team:<14} {project_label(h.project, h.project_version)}")
         out.append(f"    sshd       {ssh_state(h)}")
+        if h.client:
+            out.append(f"    ssh client {client_state(h)}")
         if h.host_keys:
             out.append(f"    host keys  {', '.join(h.host_keys)}")
         for c in h.certs:

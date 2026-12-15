@@ -1171,15 +1171,16 @@ def pqc_section(
 
 def pqc_hosts_section(hosts: list[PqcHost]) -> Section:
     """`report pqc`'s host crypto facts (#226 step 2): per agent host with crypto = true, the
-    sshd's key exchange, its host keys and its certificates. Hosts without a PQ key
-    exchange first. Never notable."""
-    from .pqc import ssh_state
+    sshd's key exchange, the SSH client's, its host keys and its certificates. Hosts
+    without a PQ key exchange first. Never notable."""
+    from .pqc import client_state, ssh_state
 
     s = Section("Host crypto facts")
     s.blocks.append(
         Para(
             "From the agents of hosts with `crypto = true` in machines.toml: what the sshd "
-            "offers and holds, and the certificates in the host's `cert_dirs`. RSA, EC and "
+            "offers and holds, what the SSH client offers (`ssh -G`, the agent's user), and "
+            "the certificates in the host's `cert_dirs`. RSA, EC and "
             "Ed25519 keys are quantum-vulnerable; key exchange matters first (harvest now, "
             "decrypt later)."
         )
@@ -1189,12 +1190,15 @@ def pqc_hosts_section(hosts: list[PqcHost]) -> Section:
         return s
     offered = sum(1 for h in hosts if h.ssh_pq)
     sshd = sum(1 for h in hosts if h.sshd)
+    client_offered = sum(1 for h in hosts if h.client_pq)
+    clients = sum(1 for h in hosts if h.client)
     certs = [c for h in hosts for c in h.certs]
     classical = sum(1 for c in certs if not c.pq)
     s.blocks.append(
         Para(
-            f"**{offered}** of {sshd} sshd offer a post-quantum hybrid key exchange; "
-            f"{classical} of {len(certs)} certificates have a classical public key."
+            f"**{offered}** of {sshd} sshd and **{client_offered}** of {clients} SSH clients "
+            f"offer a post-quantum hybrid key exchange; {classical} of {len(certs)} "
+            "certificates have a classical public key."
         )
     )
     rows = []
@@ -1202,8 +1206,10 @@ def pqc_hosts_section(hosts: list[PqcHost]) -> Section:
         expiries = sorted(c.not_after for c in h.certs if c.not_after)
         certs_cell = str(len(h.certs)) + (f" (next expiry {expiries[0][:10]})" if expiries else "")
         label = code(project_label(h.project, h.project_version))
-        rows.append([h.team, label, ssh_state(h), ", ".join(h.host_keys) or "-", certs_cell])
-    _table(s, ["Team", "Host", "SSH key exchange", "Host keys", "Certificates"], rows, PQC_LIST_MAX)
+        keys = ", ".join(h.host_keys) or "-"
+        rows.append([h.team, label, ssh_state(h), client_state(h), keys, certs_cell])
+    head = ["Team", "Host", "sshd key exchange", "SSH client", "Host keys", "Certificates"]
+    _table(s, head, rows, PQC_LIST_MAX)
     return s
 
 

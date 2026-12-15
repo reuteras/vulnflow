@@ -86,7 +86,8 @@ packages never seen loaded. The server decides what that means (holdback.py).
 
 Host crypto facts (#226, off unless the config has "crypto", from `crypto = true` in
 machines.toml): the sshd's key exchange, host key, cipher and MAC settings (`sshd -T` when it
-works as this user, else sshd_config), its host keys (the .pub files) and the certificates
+works as this user, else sshd_config), its host keys (the .pub files), the SSH client's
+settings for this user (`ssh -G`, nothing connects) and the certificates
 under `cert_dirs`, as CycloneDX 1.6 `cryptographic-asset` components with `vulnflow:crypto:*`
 properties in the host SBOM (add_crypto). A file with a private key in it is skipped whole;
 nothing connects anywhere. `vulnflow pqc` on the server reads them.
@@ -1763,6 +1764,44 @@ def ssh_facts(ssh_dir: Path = SSH_DIR) -> tuple[list[Doc], list[str]]:
     return comps, notes
 
 
+SSH_CLIENT_HOST = "vulnflow-agent.invalid"  # ssh -G only evaluates the config for it
+
+
+def ssh_client_facts() -> tuple[list[Doc], list[str]]:
+    """The SSH client's effective KexAlgorithms, HostKeyAlgorithms, Ciphers and MACs for
+    this user (`ssh -G`: the config is evaluated for a made-up host, nothing connects).
+    That protects what this machine sends out: on a laptop it matters more than an sshd."""
+    ssh = which("ssh")
+    if not ssh:
+        return [], []
+    env = {**os.environ, "PATH": search_path(), "LC_ALL": "C"}
+    code, out, err = run([ssh, "-G", SSH_CLIENT_HOST], timeout=30, env=env)
+    if code != 0:
+        return [], [f"ssh -G failed ({code}): {err.strip()[:200]}"]
+    found: Doc = {}
+    for line in out.splitlines():
+        k, _, v = line.partition(" ")
+        if k in SSHD_KEYS and k not in found:
+            found[k] = v.strip()
+    version = openssh_version(None)
+    return [
+        {
+            "type": "cryptographic-asset",
+            "bom-ref": "crypto:ssh-client",
+            "name": "ssh-client",
+            "version": version or "unknown",
+            "cryptoProperties": {
+                "assetType": "protocol",
+                "protocolProperties": {"type": "ssh", "version": "2"},
+            },
+            "properties": _crypto_props(
+                [("kind", "ssh-client"), ("source", "ssh -G"), ("openssh", version)]
+                + [(k, found.get(k, "")) for k in SSHD_KEYS]
+            ),
+        }
+    ], []
+
+
 def cert_files(dirs: list[str]) -> tuple[list[Path], list[str]]:
     """Candidate certificate files under the configured directories: .pem/.crt/.cer, never
     a name with "key" in it, at most CERT_DEPTH levels down, in a stable order."""
@@ -1921,7 +1960,12 @@ def add_crypto(sbom: Doc, spec: Doc) -> list[str]:
     """Add the host's crypto facts to its SBOM; problems are notes, never a failed upload."""
     comps: list[Doc] = []
     notes: list[str] = []
-    for collect in (lambda: ssh_facts(), lambda: cert_facts(list(spec.get("cert_dirs") or []))):
+    collectors = (
+        lambda: ssh_facts(),
+        lambda: ssh_client_facts(),
+        lambda: cert_facts(list(spec.get("cert_dirs") or [])),
+    )
+    for collect in collectors:
         try:
             c, n = collect()
         except (ScanError, OSError) as e:
@@ -1937,7 +1981,11 @@ def add_crypto(sbom: Doc, spec: Doc) -> list[str]:
     sshd = next((c for c in comps if c["name"] == "ssh-server"), None)
     props = (sshd or {}).get("properties", [])
     src = next((p["value"] for p in props if p["name"] == CRYPTO_PREFIX + "source"), "") or "nowhere"
-    summary = f"crypto: {keys} SSH host key(s), sshd settings from {src}, {certs} certificate(s)"
+    client = "with" if any(c["name"] == "ssh-client" for c in comps) else "without"
+    summary = (
+        f"crypto: {keys} SSH host key(s), sshd settings from {src}, {client} SSH client "
+        f"settings, {certs} certificate(s)"
+    )
     extra = [f"crypto: {n}" for n in notes[:CRYPTO_NOTES_MAX]]
     if len(notes) > CRYPTO_NOTES_MAX:
         extra.append(f"crypto: {len(notes) - CRYPTO_NOTES_MAX} more problem(s)")

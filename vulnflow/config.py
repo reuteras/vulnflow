@@ -195,8 +195,9 @@ class Machine:
     # a client (laptop, desktop): patch compliance instead of CVE triage (#213); default
     # for kind macos, `client = true/false` in machines.toml says otherwise
     client: bool = False
-    # host crypto facts for the post-quantum inventory (#226 step 2): the sshd's settings
-    # and host keys, and the certificates under cert_dirs (absolute, read as the agent's user)
+    # host crypto facts for the post-quantum inventory (#226 step 2), servers and clients:
+    # the sshd's settings and host keys, the SSH client's settings (ssh -G), and the
+    # certificates under cert_dirs (absolute, read as the agent's user)
     crypto: bool = False
     cert_dirs: list[str] = field(default_factory=list)
     context: AssetContext = AssetContext()  # of the host project (host:<name>)
@@ -610,8 +611,6 @@ def _machine(
             raise SystemExit(f"{where}: cert_dirs must be absolute paths, got {d!r}")
     if cert_dirs and not crypto:
         raise SystemExit(f"{where}: cert_dirs needs crypto = true")
-    if crypto and client:
-        raise SystemExit(f"{where}: crypto is for servers, not for a client (client = true)")
     if crypto and not [x for x in scans if x != "containers"]:
         raise SystemExit(f"{where}: crypto needs a host scan (the facts go into host:{name})")
     images: dict[str, AssetContext] = {}
