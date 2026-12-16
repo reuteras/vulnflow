@@ -197,3 +197,53 @@ def test_page_shows_the_links(tmp_path, monkeypatch):
     assert "<details><summary>Our tools</summary>" in page
     assert 'href="https://security-tracker.debian.org/tracker/CVE-2026-9"' not in page  # no "DEBIAN-" id
     assert 'href="https://osv.dev/vulnerability/CVE-2026-9"' in page
+
+
+def slim_doc() -> dict[str, Any]:
+    d = doc()
+    d["slimming"] = {
+        "images": [
+            {
+                "project_uuid": "p-1",
+                "image": "container:app@1+h1",
+                "team": "dev",
+                "judged": 30,
+                "never": 3,
+                "findings": 4,
+                "packages": [
+                    ["libxml2", "pkg:deb/debian/libxml2@2.9.14", 3],
+                    ["libcurl4", "pkg:deb/debian/libcurl4@8", 1],
+                ],
+                "quiet": ["libgdbm6"],
+            },
+            {"project_uuid": "p-2", "image": "container:db@17+h1", "team": "ops", "judged": 12,
+             "never": 1, "findings": 0, "packages": [], "quiet": ["libgdbm6"]},
+        ],
+        "counts": {
+            "dev": {"judged": 1, "unjudged": 1, "sampling": 0},
+            "ops": {"judged": 1, "unjudged": 0, "sampling": 2},
+        },
+    }  # fmt: skip
+    return d
+
+
+def test_view_lists_the_teams_images_to_slim():
+    tools = fixes_view.Tools(dt="https://dt.example.ts.net")
+    v = fixes_view.build(slim_doc(), {"dev"}, now=NOW, tools=tools)
+    assert [i.image for i in v.slim] == ["container:app@1+h1"]
+    app = v.slim[0]
+    assert [(p.name, p.findings) for p in app.packages] == [("libxml2", 3), ("libcurl4", 1)]
+    assert app.quiet == ["libgdbm6"] and app.url == "https://dt.example.ts.net/projects/p-1"
+    assert v.slim_counts == {"judged": 1, "unjudged": 1, "sampling": 0}
+    both = fixes_view.build(slim_doc(), {"dev", "ops"}, now=NOW)
+    assert len(both.slim) == 2 and both.slim_counts["sampling"] == 2 and both.slim[0].url == ""
+    assert fixes_view.build(doc(), {"dev"}, now=NOW).slim == []  # an older file has none
+
+
+def test_page_shows_slimming_only_for_the_viewers_teams(tmp_path, monkeypatch):
+    c = make(tmp_path, monkeypatch, ["vulnflow-dev-viewer"], json.dumps(slim_doc()))
+    page = c.get("/fixes").data.decode()
+    assert "Slim an image (1)" in page and "container:app@1+h1" in page
+    assert "libxml2: 3 finding(s)" in page and "libgdbm6" in page
+    assert "container:db@17+h1" not in page  # ops'
+    assert "Not judged: 1 image(s)" in page

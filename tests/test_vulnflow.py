@@ -13667,6 +13667,91 @@ def test_report_slimming_section():
     assert not s.notable  # a list to work through, not a reason to send a quiet daily
 
 
+def _slim_images():
+    base = {"samples": 9, "first": "2026-11-20", "last": "2026-12-08", "unjudged": ""}
+    curl, gdbm = "pkg:deb/debian/libcurl4@8", "pkg:deb/debian/libgdbm6@1.24"
+    images = {
+        "p1": {**base, "project": "container:app", "version": "1+h1", "team": "dev",
+               "judged": 30, "never": [XML, curl, gdbm]},
+        "p2": {**base, "project": "container:db", "version": "17+h1", "team": "ops",
+               "judged": 12, "never": [gdbm]},
+        "p3": {**base, "project": "container:web", "version": "2+h1", "team": "dev",
+               "judged": 0, "never": [], "unjudged": "healthcheck runs curl"},
+        "p4": {**base, "project": "container:new", "version": "1+h2", "team": "ops",
+               "judged": 5, "never": [XML], "first": "2026-12-07"},
+    }  # fmt: skip
+    entries = (
+        {
+            f"c{i}|CVE-{i}": {"project_uuid": "p1", "reason": "not-loaded", "package": XML}
+            for i in range(3)
+        }
+        | {"c5|CVE-5": {"project_uuid": "p1", "reason": "not-loaded", "package": curl}}
+        | {"c9|CVE-9": {"project_uuid": "p1", "reason": "debian-unimportant"}}
+    )
+    return images, entries
+
+
+def test_slimming_lists_images_by_findings_removed_and_per_team():
+    """#225: the "remove from image" fix of `vulnflow fixes` and /fixes."""
+    from datetime import date
+
+    from vulnflow.holdback import slim_lines, slimming
+
+    images, entries = _slim_images()
+    slim = slimming(images, entries, date(2026, 12, 9))
+    assert [i.label for i in slim.images] == ["container:app@1+h1", "container:db@17+h1"]
+    app = slim.images[0]
+    assert app.packages == [(XML, 3), ("pkg:deb/debian/libcurl4@8", 1)] and app.quiet == ["libgdbm6"]
+    assert (slim.judged, slim.unjudged, slim.sampling, slim.findings, slim.never) == (2, 1, 1, 4, 4)
+    assert app.to_json() == {
+        "project_uuid": "p1", "image": "container:app@1+h1", "team": "dev", "judged": 30,
+        "never": 3, "findings": 4,
+        "packages": [["libxml2", XML, 3], ["libcurl4", "pkg:deb/debian/libcurl4@8", 1]],
+        "quiet": ["libgdbm6"],
+    }  # fmt: skip
+    ops = slim.for_team("ops")
+    assert [i.label for i in ops.images] == ["container:db@17+h1"]
+    assert (ops.judged, ops.unjudged, ops.sampling) == (1, 0, 1)
+    assert slim.for_team("") is slim
+    assert slim_lines(slim.for_team("dev")) == [
+        "Slim an image (1): packages the containers never loaded in 7+ days; removing them "
+        "closes their findings for real",
+        "         4 finding(s)  remove     container:app@1+h1 (team dev)",
+        f"              libxml2: 3 finding(s)  {XML}",
+        "              libcurl4: 1 finding(s)  pkg:deb/debian/libcurl4@8",
+        "              no findings, never loaded: libgdbm6",
+        "              3 of 30 packages with a shared library never loaded",
+        "  not judged: 1 image(s) (a healthcheck that runs another program, or rootless podman); "
+        "still sampling: 0",
+    ]
+    assert slim_lines(slimming({}, {}, date(2026, 12, 9))) == []
+
+
+def test_fixes_file_carries_the_slimming():
+    from datetime import UTC, date, datetime
+
+    from vulnflow import fixfile
+    from vulnflow.fixes import Fixes
+    from vulnflow.holdback import slimming
+
+    images, entries = _slim_images()
+    at = datetime(2026, 12, 9, 10, 0, tzinfo=UTC)
+    doc = fixfile.snapshot(Fixes([], {}, []), lambda r: False, at, None, None,
+                           slimming(images, entries, date(2026, 12, 9)))  # fmt: skip
+    assert [i["image"] for i in doc["slimming"]["images"]] == [
+        "container:app@1+h1",
+        "container:db@17+h1",
+    ]
+    assert doc["slimming"]["counts"] == {
+        "dev": {"judged": 1, "unjudged": 1, "sampling": 0},
+        "ops": {"judged": 1, "unjudged": 0, "sampling": 1},
+    }
+    assert fixfile.snapshot(Fixes([], {}, []), lambda r: False, at, None)["slimming"] == {
+        "images": [],
+        "counts": {},
+    }
+
+
 def test_duplicates_never_copies_an_sbom_property_decision():
     """Security audit 2026-12-08, finding 4: go-reach's closure of GO-x is not copied to the
     CVE alias (go-reach matches aliases itself, and a copy would be outside its ledger)."""

@@ -10,6 +10,11 @@ vulnerability and place the tools of our own: the start page's triage list, the
 Dependency-Track vulnerability and component, OpenCVE, DefectDojo, and the advisory's
 public record. The tool links are built here from the page's own browser-facing URLs;
 the file holds only DT's source per vulnerability and the component uuid per place.
+
+"Slim an image" (#225 phase 3) is the file's `slimming`: per image, the packages its
+containers never loaded, with the findings each one carries (held back from DefectDojo,
+so they are not among the fixes above it). Removing them, or a slimmer base image, closes
+those findings for real. Each person sees their teams' images only.
 """
 
 from __future__ import annotations
@@ -69,6 +74,25 @@ class Unfixed:
 
 
 @dataclass
+class SlimPackage:
+    name: str
+    purl: str
+    findings: int
+
+
+@dataclass
+class SlimItem:
+    image: str
+    team: str
+    judged: int
+    never: int
+    findings: int
+    packages: list[SlimPackage]
+    quiet: list[str]
+    url: str = ""  # its Dependency-Track project page, or ""
+
+
+@dataclass
 class View:
     at: str = ""
     age_hours: float | None = None
@@ -78,6 +102,9 @@ class View:
     rest_more: int = 0
     without_fix: list[Unfixed] = field(default_factory=list)
     waiting: list[tuple[str, int]] = field(default_factory=list)
+    slim: list[SlimItem] = field(default_factory=list)
+    slim_more: int = 0
+    slim_counts: dict[str, int] = field(default_factory=dict)  # judged, unjudged, sampling
     errors: list[str] = field(default_factory=list)
 
     @property
@@ -159,6 +186,49 @@ class Tools:
     def component(self, uuid: str) -> str:
         return f"{self.dt}/components/{quote(uuid, safe='')}" if self.dt and uuid else ""
 
+    def project(self, uuid: str) -> str:
+        return f"{self.dt}/projects/{quote(uuid, safe='')}" if self.dt and uuid else ""
+
+
+SLIM_MAX = 50  # images listed; the rest are counted
+
+
+def _slimming(
+    doc: dict[str, Any], show: set[str], tools: Tools
+) -> tuple[list[SlimItem], int, dict[str, int]]:
+    """(the viewer's images to slim, how many more, their teams' judged/unjudged/sampling)."""
+    slim = doc.get("slimming")
+    if not isinstance(slim, dict):
+        return [], 0, {}
+    items: list[SlimItem] = []
+    for i in slim.get("images") or []:
+        if not isinstance(i, dict) or str(i.get("team") or "") not in show:
+            continue
+        packages = [
+            SlimPackage(str(x[0]), str(x[1]), _int(x[2]))
+            for x in i.get("packages") or []
+            if isinstance(x, list) and len(x) == 3
+        ]
+        items.append(
+            SlimItem(
+                image=str(i.get("image") or ""),
+                team=str(i.get("team") or ""),
+                judged=_int(i.get("judged")),
+                never=_int(i.get("never")),
+                findings=_int(i.get("findings")),
+                packages=packages,
+                quiet=_strs(i.get("quiet")),
+                url=tools.project(str(i.get("project_uuid") or "")),
+            )
+        )
+    counts = {"judged": 0, "unjudged": 0, "sampling": 0}
+    per_team = slim.get("counts") if isinstance(slim.get("counts"), dict) else {}
+    for t, c in per_team.items():
+        if t in show and isinstance(c, dict):
+            for k in counts:
+                counts[k] += _int(c.get(k))
+    return items[:SLIM_MAX], max(0, len(items) - SLIM_MAX), counts
+
 
 def build(
     doc: dict[str, Any],
@@ -233,5 +303,6 @@ def build(
         n = sum(_int(c) for t, c in (per or {}).items() if t in show) if isinstance(per, dict) else 0
         if n:
             v.waiting.append((str(name), n))
+    v.slim, v.slim_more, v.slim_counts = _slimming(doc, show, tools)
     v.errors = _strs(doc.get("errors"))[:3]
     return v

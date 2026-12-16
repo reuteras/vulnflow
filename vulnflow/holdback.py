@@ -147,6 +147,151 @@ class Loaded:
         }
 
 
+# ---- slimming (#225 phase 3): what the report, `vulnflow fixes` and /fixes list -------
+SLIM_QUIET_MAX = 50  # never-loaded packages without findings named per image
+
+
+def package_name(purl: str) -> str:
+    """`pkg:deb/debian/libcurl4t64@8.14.1-2` -> `libcurl4t64`."""
+    return purl.rsplit("/", 1)[-1].split("@", 1)[0]
+
+
+@dataclass
+class SlimImage:
+    """One image's packages its containers never loaded: candidates to remove from it.
+    `packages`: (purl, findings held back as not loaded), most findings first; `quiet`: the
+    other never-loaded packages, by name."""
+
+    project_uuid: str
+    project: str
+    version: str
+    team: str
+    judged: int
+    never: int
+    packages: list[tuple[str, int]] = field(default_factory=list)
+    quiet: list[str] = field(default_factory=list)
+
+    @property
+    def label(self) -> str:
+        return f"{self.project}@{self.version}" if self.version else self.project
+
+    @property
+    def findings(self) -> int:
+        return sum(n for _, n in self.packages)
+
+    def sort_key(self) -> tuple[int, int, str]:
+        return (-self.findings, -self.never, self.label)
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "project_uuid": self.project_uuid,
+            "image": self.label,
+            "team": self.team,
+            "judged": self.judged,
+            "never": self.never,
+            "findings": self.findings,
+            "packages": [[package_name(p), p, n] for p, n in self.packages],
+            "quiet": self.quiet[:SLIM_QUIET_MAX],
+        }
+
+
+@dataclass
+class Slimming:
+    """Per image, from the last round's held-back.json (`images` and `entries`): the judged
+    images with never-loaded packages, most findings removed first, and the counts."""
+
+    images: list[SlimImage] = field(default_factory=list)
+    judged: int = 0
+    unjudged: int = 0
+    sampling: int = 0
+    by_team: dict[str, Counter[str]] = field(default_factory=dict)  # team -> judged/unjudged/sampling
+
+    @property
+    def never(self) -> int:
+        return sum(i.never for i in self.images)
+
+    @property
+    def findings(self) -> int:
+        return sum(i.findings for i in self.images)
+
+    def for_team(self, team: str) -> Slimming:
+        """Only `team`'s images and counts ("" keeps all)."""
+        if not team:
+            return self
+        n = self.by_team.get(team, Counter())
+        return Slimming(
+            images=[i for i in self.images if i.team == team],
+            judged=n["judged"],
+            unjudged=n["unjudged"],
+            sampling=n["sampling"],
+            by_team={team: n},
+        )
+
+
+def slimming(
+    images: dict[str, dict[str, Any]], entries: dict[str, dict[str, str]], today: date
+) -> Slimming:
+    """Slimming from held-back.json: an image counts as judged once its samples are
+    long enough (Loaded.long_enough) and nothing made it unjudged."""
+    held: dict[str, Counter[str]] = {}
+    for e in entries.values():
+        if e.get("reason") == "not-loaded" and e.get("package"):
+            held.setdefault(str(e.get("project_uuid")), Counter())[str(e["package"])] += 1
+    out = Slimming()
+    for uuid, e in images.items():
+        if not isinstance(e, dict):
+            continue
+        loaded, team = Loaded.from_json(e), str(e.get("team", ""))
+        state = "unjudged" if loaded.unjudged else "judged" if loaded.long_enough(today) else "sampling"
+        out.by_team.setdefault(team, Counter())[state] += 1
+        if state != "judged":
+            out.unjudged += state == "unjudged"
+            out.sampling += state == "sampling"
+            continue
+        out.judged += 1
+        if not loaded.never:
+            continue
+        mine = held.get(str(uuid), Counter())
+        packages = sorted(
+            ((p, n) for p, n in mine.items() if p in loaded.never), key=lambda x: (-x[1], x[0])
+        )
+        quiet = sorted(package_name(p) for p in loaded.never if p not in mine)
+        out.images.append(
+            SlimImage(str(uuid), str(e.get("project", "?")), str(e.get("version", "")), team,
+                      loaded.judged, len(loaded.never), packages, quiet)
+        )  # fmt: skip
+    out.images.sort(key=SlimImage.sort_key)
+    return out
+
+
+def slim_lines(slim: Slimming, top: int = 0) -> list[str]:
+    """`vulnflow fixes`' block: per image, the packages to remove and what that closes."""
+    if not (slim.images or slim.unjudged or slim.sampling):
+        return []
+    out = [
+        f"Slim an image ({len(slim.images)}): packages the containers never loaded in "
+        f"{NOT_LOADED_DAYS}+ days; removing them closes their findings for real"
+    ]
+    shown = slim.images[:top] if top else slim.images
+    for i in shown:
+        out.append(f"      {i.findings:4} finding(s)  remove     {i.label} (team {i.team})")
+        for purl, n in i.packages:
+            out.append(f"              {package_name(purl)}: {n} finding(s)  {purl}")
+        if i.quiet:
+            more = len(i.quiet) - SLIM_QUIET_MAX
+            names = ", ".join(i.quiet[:SLIM_QUIET_MAX]) + (f", +{more} more" if more > 0 else "")
+            out.append(f"              no findings, never loaded: {names}")
+        out.append(f"              {i.never} of {i.judged} packages with a shared library never loaded")
+    if len(shown) < len(slim.images):
+        out.append(f"... {len(slim.images) - len(shown)} more image(s); --top 0 lists all")
+    if slim.unjudged or slim.sampling:
+        out.append(
+            f"  not judged: {slim.unjudged} image(s) (a healthcheck that runs another program, "
+            f"or rootless podman); still sampling: {slim.sampling}"
+        )
+    return out
+
+
 def held_tags(tags: list[str]) -> list[str]:
     return [t for t in tags if t == TAG or t.startswith(REASON_TAG)]
 
