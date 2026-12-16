@@ -1551,7 +1551,13 @@ cmd_upgrade() {
   }
   log "Upgrading $comp: $cur -> $ver"
   case "$comp" in
-    dojo) backup_pg dojo dojo_compose ;;
+    dojo)
+      backup_pg dojo dojo_compose
+      # No container of the old release may run while the initializer migrates: a
+      # migration can drop a column the old code still reads (3.6.0 upgrade notes).
+      # postgres and valkey keep running; cmd_dojo_up starts the rest on the new images.
+      dojo_compose stop nginx uwsgi celerybeat celeryworker
+      ;;
     opencve) backup_pg opencve opencve_compose ;;
   esac
   printf '%s=%s\n' "$key" "$ver" | vulnflow env-set

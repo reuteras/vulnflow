@@ -53,11 +53,14 @@ OSV mirror runs (OpenAPI in the 5.2.2 tag, VulnDataSourcesResource; SYSTEM_CONFI
   GET  /api/v2/vuln-data-sources/osv/mirror-runs/latest  -> {"status": PENDING|RUNNING|
        COMPLETED|FAILED, "started_at", "completed_at"} (seen live)
 
-DefectDojo (checked against 3.5.400): the initializer creates the admin with DD_ADMIN_PASSWORD
+DefectDojo (checked against 3.6.100): the initializer creates the admin with DD_ADMIN_PASSWORD
 (passed in by stacks/defectdojo/override.yml) and
   POST /api/v2/api-token-auth/   {"username","password"} -> {"token": ...}
-returns that user's (stable) API v2 token. It is enabled by default
-(DD_API_TOKEN_AUTH_ENDPOINT_ENABLED).
+returns that user's (stable) API v2 token. It is enabled by default: since 3.6.0 the route is
+always mounted and answers 404 unless the System Settings fields api_tokens_enabled and
+api_token_auth_endpoint_enabled are on; empty fields are seeded once from
+DD_API_TOKENS_ENABLED / DD_API_TOKEN_AUTH_ENDPOINT_ENABLED (both default true, vulnflow sets
+neither).
 
 OpenCVE (checked against the v3.1.0 tag): organizations and org tokens have no API, so
 stacks/opencve/bootstrap_org.py runs inside the webserver container via manage.py shell.
