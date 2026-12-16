@@ -14225,13 +14225,21 @@ def test_machines_crypto_option_reaches_the_host_agent_only(tmp_path):
     )
     inv, m = load_estate(tmp_path, text)
     url = "https://vf.tail1.ts.net:8180"
-    assert agent_config(m.hosts["db1"], m, inv, url)["crypto"] == {"cert_dirs": ["/etc/nginx/tls"]}
+    assert agent_config(m.hosts["db1"], m, inv, url)["crypto"] == {
+        "cert_dirs": ["/etc/nginx/tls"],
+        "tls_ports": [],
+    }
     assert "crypto" not in agent_config(m.hosts["web1"], m, inv, url)  # off by default
     bad = {
         "crypto = 1": "crypto must be true or false",
         'cert_dirs = ["/etc/x"]': "cert_dirs needs crypto = true",
         'crypto = true\ncert_dirs = ["etc/x"]': "cert_dirs must be absolute",
         'crypto = true\ncert_dirs = ["/etc/../root"]': "cert_dirs must be absolute",
+        "tls_ports = [443]": "tls_ports needs crypto = true",
+        "crypto = true\ntls_ports = [0]": "tls_ports must be a list of port numbers",
+        'crypto = true\ntls_ports = ["443"]': "tls_ports must be a list of port numbers",
+        "crypto = true\ntls_ports = [true]": "tls_ports must be a list of port numbers",
+        f"crypto = true\ntls_ports = {list(range(1, 22))}": "tls_ports: at most 20",
     }
     for setting, msg in bad.items():
         broken = MACHINES_TOML.replace('version = "pinned-1"', f'version = "pinned-1"\n{setting}')
@@ -14240,7 +14248,10 @@ def test_machines_crypto_option_reaches_the_host_agent_only(tmp_path):
     laptop = MACHINES_TOML.replace('kind = "macos"', 'kind = "macos"\ncrypto = true')
     inv_l, m_l = load_estate(tmp_path, laptop)  # clients report too
     assert m_l.hosts["mbp"].client and m_l.hosts["mbp"].crypto
-    assert agent_config(m_l.hosts["mbp"], m_l, inv_l, url)["crypto"] == {"cert_dirs": []}
+    assert agent_config(m_l.hosts["mbp"], m_l, inv_l, url)["crypto"] == {
+        "cert_dirs": [],
+        "tls_ports": [],
+    }
     only_containers = text.replace('scans = ["system"]\nversion', 'scans = ["containers"]\nversion')
     with pytest.raises(SystemExit, match="needs a host scan"):
         load_estate(tmp_path, only_containers)
@@ -14347,7 +14358,7 @@ def test_pqc_host_crypto_reads_agent_host_projects_only(tmp_path):
     s = pqc_hosts_section(hosts)
     text = s.text()
     assert not s.notable
-    assert "**1** of 2 sshd and **0** of 1 SSH clients offer a post-quantum hybrid" in text
+    assert "**1** of 2 sshd offer a post-quantum hybrid key exchange. **0** of 1 SSH clients do." in text
     assert "1 of 1 certificates have a classical public key" in text
     assert "no PQ key exchange (curve25519-sha256)" in text  # web1's SSH client
     assert "next expiry 2027-03-01" in text
@@ -14616,3 +14627,311 @@ def test_device_crypto_column_parses_uploads_and_reports(inv, tmp_path):
     text = s.text()
     assert "**2** of 2 devices use quantum-vulnerable algorithms; 0 use a post-quantum one." in text
     assert "`net:fw-edge-01@7.4.3`" in text
+
+
+# ---------------------------------------------------------------------- PQC: TLS, exposure, views
+S_CLIENT_30 = """depth=0 CN = localhost
+verify error:num=18:self-signed certificate
+CONNECTION ESTABLISHED
+Protocol version: TLSv1.3
+Ciphersuite: TLS_AES_256_GCM_SHA384
+Peer certificate: CN = localhost
+Hash used: SHA256
+Signature type: ECDSA
+Verification error: self-signed certificate
+Server Temp Key: X25519, 253 bits
+DONE
+"""  # OpenSSL 3.0.13, checked against `openssl s_server` on 2026-12-16
+S_CLIENT_35 = """CONNECTION ESTABLISHED
+Protocol version: TLSv1.3
+Ciphersuite: TLS_AES_256_GCM_SHA384
+Peer certificate: CN = localhost
+Hash used: SHA256
+Signature type: ecdsa_secp256r1_sha256
+Verification error: self-signed certificate
+Negotiated TLS1.3 group: X25519MLKEM768
+DONE
+"""  # assumed OpenSSL 3.5 output (not checked live; docs/development.md)
+NO_GROUP = (
+    "Call to SSL_CONF_cmd(-groups, X25519MLKEM768:X25519:P-256:P-384) failed\n"
+    "4067391FA77F0000:error:0A080106:SSL routines:gid_cb:passed invalid argument:"
+    "../ssl/t1_lib.c:750:group 'X25519MLKEM768' cannot be set\n"
+)
+
+
+def test_agent_tls_listeners_are_checked_on_localhost_only(monkeypatch):
+    agent = load_agent()
+    assert agent.parse_s_client(S_CLIENT_30) == {
+        "protocol": "TLSv1.3",
+        "cipher": "TLS_AES_256_GCM_SHA384",
+        "signature": "ECDSA",
+        "group": "X25519",
+    }
+    assert agent.parse_s_client(S_CLIENT_35)["group"] == "X25519MLKEM768"
+
+    ran: list = []
+    answers = {443: (0, S_CLIENT_35), 8443: (0, S_CLIENT_30), 9443: (1, "connect:errno=111\n")}
+
+    def fake_run(argv, timeout=0, **kw):
+        ran.append(argv)
+        assert kw.get("input") == b""  # nothing is sent
+        port = int(argv[argv.index("-connect") + 1].rsplit(":", 1)[1])
+        code, err = answers[port]
+        return code, "", err
+
+    monkeypatch.setattr(agent, "which", lambda tool: "/usr/bin/openssl" if tool == "openssl" else None)
+    monkeypatch.setattr(agent, "run", fake_run)
+    comps, notes = agent.tls_facts([443, 8443, 9443])
+    assert all(a[3].startswith("127.0.0.1:") for a in ran)  # never another address
+    assert ran[0][-2:] == ["-groups", "X25519MLKEM768:X25519:P-256:P-384"]
+    props = [
+        {p["name"].removeprefix("vulnflow:crypto:"): p["value"] for p in c["properties"]} for c in comps
+    ]
+    assert [(c["name"], c["version"]) for c in comps] == [
+        ("tls-server:443", "TLSv1.3"),
+        ("tls-server:8443", "TLSv1.3"),
+    ]
+    assert (props[0]["pq"], props[0]["family"]) == ("yes", "ML-KEM")
+    assert (props[1]["pq"], props[1]["group"], props[1]["curve"], props[1]["family"]) == (
+        "no",
+        "X25519",
+        "Curve25519",
+        "ECDH",
+    )
+    assert notes == ["tls: no handshake on 127.0.0.1:9443: connect:errno=111"]
+
+    # an openssl without the hybrid group: one retry without it, and the answer is "unknown"
+    ran.clear()
+
+    def old_openssl(argv, timeout=0, **kw):
+        ran.append(argv)
+        if "X25519MLKEM768" in argv[-1]:
+            return 1, "", NO_GROUP
+        return 0, "", S_CLIENT_30
+
+    monkeypatch.setattr(agent, "run", old_openssl)
+    comps, notes = agent.tls_facts([443, 8443])
+    assert [a[-1] for a in ran] == [
+        "X25519MLKEM768:X25519:P-256:P-384",
+        "X25519:P-256:P-384",
+        "X25519:P-256:P-384",  # not offered again
+    ]
+    assert [p["value"] for c in comps for p in c["properties"] if p["name"].endswith(":pq")] == [
+        "unknown",
+        "unknown",
+    ]
+    assert notes == ["tls: this host's openssl can't offer X25519MLKEM768 (needs OpenSSL 3.5)"]
+    assert agent.tls_facts([]) == ([], [])
+    monkeypatch.setattr(agent, "which", lambda tool: None)
+    assert agent.tls_facts([443]) == ([], ["tls: openssl not found"])
+
+
+def test_agent_tls_ports_config_and_summary(tmp_path, monkeypatch):
+    agent = load_agent()
+    base = {"vulnflow_agent_config": agent.CONFIG_FORMAT, "dt_url": "https://dt"}
+    for ports in ([443, 8443], []):
+        f = tmp_path / "c.json"
+        f.write_text(json.dumps({**base, "crypto": {"cert_dirs": [], "tls_ports": ports}}))
+        assert agent.load_config(f)["crypto"]["tls_ports"] == ports
+    for bad in (["443"], [0], [70000], [True], "443"):
+        f.write_text(json.dumps({**base, "crypto": {"cert_dirs": [], "tls_ports": bad}}))
+        with pytest.raises(SystemExit, match="tls_ports"):
+            agent.load_config(f)
+    tls = {"type": "cryptographic-asset", "name": "tls-server:443", "properties": []}
+    monkeypatch.setattr(agent, "ssh_facts", lambda: ([], []))
+    monkeypatch.setattr(agent, "ssh_client_facts", lambda: ([], []))
+    monkeypatch.setattr(agent, "cert_facts", lambda dirs: ([], []))
+    monkeypatch.setattr(agent, "tls_facts", lambda ports: ([tls] if ports else [], []))
+    sbom = {"specVersion": "1.5", "components": []}
+    notes = agent.add_crypto(sbom, {"cert_dirs": [], "tls_ports": [443]})
+    assert notes[0].endswith(", 1 TLS listener(s)") and sbom["components"] == [tls]
+    assert "TLS" not in agent.add_crypto({"specVersion": "1.6", "components": []}, {})[0]
+
+
+def test_agent_names_curves_and_families_as_cyclonedx_17():
+    agent = load_agent()
+    curves = {"prime256v1": "P-256", "secp384r1": "P-384", "P-521": "P-521", "ECDSA-P256": "P-256",
+              "ecdsa-sha2-nistp384": "P-384", "X25519": "Curve25519", "Ed448": "Ed448",
+              "brainpoolP256r1": "brainpoolP256r1", "RSA": ""}  # fmt: skip
+    assert {k: agent.cdx_curve(k) for k in curves} == curves
+    families = {"ML-DSA-65": "ML-DSA", "SLH-DSA-SHA2-128s": "SLH-DSA", "X25519MLKEM768": "ML-KEM",
+                "Ed25519": "EdDSA", "ECDSA-P256": "ECDSA", "X25519": "ECDH", "RSA-PSS": "RSASSA-PSS",
+                "DSA": "DSA", "RSA": "", "EC": "", "P-256": ""}  # fmt: skip
+    assert {k: agent.cdx_family(k) for k in families} == families
+
+
+def _pqc_hosts():
+    from vulnflow.pqc import host_facts
+
+    web = host_facts(
+        "sysadm",
+        "host:web1",
+        "13",
+        [
+            {"kind": "ssh-server", "kexalgorithms": "mlkem768x25519-sha256", "openssh": "10.0p1"},
+            {"kind": "tls-server", "port": "8443", "protocol": "TLSv1.3", "group": "X25519", "pq": "no"},
+            {
+                "kind": "tls-server",
+                "port": "443",
+                "protocol": "TLSv1.3",
+                "group": "X25519MLKEM768",
+                "pq": "yes",
+            },
+            {"kind": "certificate", "algorithm": "EC", "curve": "P-256", "fingerprint": "sha256:a"},
+        ],
+    )
+    db = host_facts(
+        "sysadm",
+        "host:db1",
+        "pinned-1",
+        [{"kind": "ssh-server", "kexalgorithms": "curve25519-sha256", "openssh": "9.2p1"}],
+    )
+    return web, db
+
+
+def test_pqc_tls_listeners_and_exposure_order(tmp_path, inv):
+    from vulnflow.config import load_devices
+    from vulnflow.pqc import CodeCrypto, device_crypto, exposure_of, host_lines, weigh
+    from vulnflow.report import pqc_hosts_section
+
+    web, db = _pqc_hosts()
+    assert [(t.port, t.pq) for t in web.tls] == [("443", "yes"), ("8443", "no")]
+    assert web.tls[1].label == "8443 classical (X25519, TLSv1.3)"
+    assert web.classical_kex and db.classical_kex  # a classical TLS listener counts
+    text = MACHINES_TOML.replace('version = "pinned-1"', 'version = "pinned-1"\nexposure = "internet"')
+    text += '\n[hosts.web1]\nexposure = "restricted"\n'
+    text += '\n[projects."code:myapp"]\nexposure = "external-auth"\n'
+    _, m = load_estate(tmp_path, text)
+    m.devices = load_devices(ROOT / "devices.example.csv", inv.teams)
+    assert (exposure_of(m, "host:db1"), exposure_of(m, "host:web1"), exposure_of(m, "host:lone")) == (
+        "internet",
+        "restricted",
+        "",
+    )
+    hosts = [web, db]
+    code = [
+        CodeCrypto("dev", "other", "1", [("rsa", "", "vulnerable")]),
+        CodeCrypto("dev", "code:myapp", "1", [("aes", "", "other")]),
+    ]
+    devs = device_crypto(m.devices)
+    weigh(m, hosts, code, devs)
+    assert [h.project for h in hosts] == ["host:db1", "host:web1"]  # internet first
+    assert [c.project for c in code] == ["code:myapp", "other"]  # external-auth before unknown
+    assert devs[0].project == "net:fw-edge-01" and devs[0].exposure == "internet"
+    lines = host_lines(hosts)
+    assert "  sysadm         host:db1@pinned-1  [internet]" in lines
+    assert "    tls        8443 classical (X25519, TLSv1.3)" in lines
+    s = pqc_hosts_section(hosts).text()
+    assert "**1** of 2 TLS listeners negotiate one." in s and "| internet |" in s
+
+
+def test_pqc_report_trends_for_hosts_code_and_devices():
+    from datetime import date
+
+    from vulnflow.pqc import CodeCrypto, DeviceCrypto
+    from vulnflow.report import pqc_code_section, pqc_devices_section, pqc_hosts_section, pqc_state
+
+    web, db = _pqc_hosts()
+    code = [CodeCrypto("dev", "a", "1", [("rsa", "", "vulnerable")])]
+    devs = [DeviceCrypto("network", "net:fw", "1", [("tls", "x25519", "vulnerable")])]
+    state = pqc_state([], date(2026, 12, 1), [web, db], code, devs)
+    assert state["facts"] == {
+        "sshd": [1, 2],
+        "ssh_client": [0, 0],
+        "tls": [1, 2],
+        "certs": [0, 1],
+        "code": [0, 1],
+        "devices": [0, 1],
+    }
+    assert "facts" not in pqc_state([], date(2026, 12, 1))  # the weekly report's state, as before
+    db.ssh_pq = True  # a month later the db1 sshd offers mlkem
+    text = pqc_hosts_section([web, db], state).text()
+    assert (
+        "**2** of 2 sshd offer a post-quantum hybrid key exchange. "
+        "Last report (2026-12-01): 1 of 2 (+1 now)." in text
+    )
+    assert (
+        "Last report (2026-12-01): 0 of 1 free of them (+0 now)." in pqc_code_section(code, state).text()
+    )
+    assert "Last report" not in pqc_devices_section(devs, {"date": "2026-11-01"}).text()  # no facts then
+
+
+def test_pqc_attention_rows_and_file_for_the_views(tmp_path, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from vulnflow import pqcfile
+    from vulnflow.pqc import CodeCrypto, DeviceCrypto, Seen, attention_from_json
+    from vulnflow.tui import pqc_lines
+
+    web, db = _pqc_hosts()
+    db.exposure, web.exposure = "internet", "restricted"
+    code = [CodeCrypto("dev", "code:a", "1", [("rsa", "", "vulnerable"), ("ML-KEM-768", "", "pq")])]
+    devs = [DeviceCrypto("network", "net:fw", "1", [("tls", "x25519", "vulnerable")], "internet")]
+    seen = [Seen("sysadm", "host:web1", "13", "openssl", "3.0.17", False, 1)]
+    now = datetime(2026, 12, 16, 10, 0, tzinfo=UTC)
+    doc = pqcfile.snapshot(seen, [db, web], code, devs, now)
+    assert doc["format"] == 1 and doc["at"] == "2026-12-16T10:00:00+00:00"
+    assert doc["libraries"] == [
+        {"team": "sysadm", "library": "openssl", "ready": 0, "not_yet": 1, "unknown": 0}
+    ]
+    doc = json.loads(json.dumps(doc))  # as the views read it
+    rows = attention_from_json(doc)
+    assert [(r.exposure, r.kind, r.state) for r in rows] == [
+        ("internet", "sshd", "classical key exchange"),
+        ("internet", "device", "quantum-vulnerable"),
+        ("", "code", "quantum-vulnerable"),  # unknown exposure sorts with internal
+        ("", "code", "post-quantum"),
+        ("restricted", "tls", "classical key exchange"),
+        ("restricted", "certificate", "quantum-vulnerable"),
+        ("restricted", "sshd", "post-quantum"),
+        ("restricted", "tls", "post-quantum"),
+    ]
+    assert {r.team for r in attention_from_json(doc, {"dev"})} == {"dev"}  # per team
+
+    path = tmp_path / "pqc.json"
+    assert pqcfile.read(path)[0] is None and pqcfile.due(path, now)
+    path.write_text("")
+    assert pqcfile.read(path) == (None, "no dt2dojo round has written the post-quantum inventory yet")
+    ino = path.stat().st_ino
+    from vulnflow.fixfile import write
+
+    write(path, doc)
+    assert path.stat().st_ino == ino  # in place: the bind mounts pin the inode
+    assert pqcfile.read(path)[0] == doc
+    assert not pqcfile.due(path, now + timedelta(hours=5))
+    assert pqcfile.due(path, now + timedelta(hours=6))
+    lines = pqc_lines(doc, "", 100, now + timedelta(hours=1))
+    assert lines[0] == "Post-quantum inventory as of 2026-12-16T10:00:00+00:00 (1.0 h ago)"
+    assert any(x.startswith("internet       classical key exchange  sshd") for x in lines)
+    assert "old: is dt2dojo running?" in pqc_lines(doc, "", 100, now + timedelta(days=2))[0]
+    assert pqc_lines(None, "", 80) == [
+        "data/pqc.json: not written yet (dt2dojo writes it every few hours)"
+    ]
+
+    # update: reads DT through the same functions as `vulnflow pqc`, only when due
+    import vulnflow.pqc as pqc
+
+    inv, m = load_estate(tmp_path)
+    calls: list = []
+
+    def readiness(inv, dt, cache=None):
+        calls.append("r")
+        return seen, []
+
+    monkeypatch.setattr(pqc, "readiness", readiness)
+    monkeypatch.setattr(pqc, "host_crypto", lambda inv, dt, trusted, cache=None: ([db], []))
+    monkeypatch.setattr(pqc, "code_crypto", lambda inv, dt, cache=None: ([], []))
+    assert pqcfile.update(inv, None, tmp_path, m, now + timedelta(hours=1)) == (False, [])
+    assert pqcfile.update(inv, None, tmp_path, m, now + timedelta(hours=7)) == (True, [])
+    written = pqcfile.read(path)[0]
+    assert calls == ["r"] and written is not None and written["hosts"][0]["project"] == "host:db1"
+    monkeypatch.setattr(pqc, "code_crypto", lambda inv, dt, cache=None: ([], ["DT down"]))
+    before = path.read_text()
+    assert pqcfile.update(inv, None, tmp_path, m, force=True) == (False, ["DT down"])
+    assert path.read_text() == before  # an error leaves the old file
+
+
+def test_tui_has_a_pqc_tab():
+    from vulnflow.tui import TABS
+
+    assert TABS[5] == "PQC"

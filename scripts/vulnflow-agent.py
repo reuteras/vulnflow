@@ -89,8 +89,10 @@ machines.toml): the sshd's key exchange, host key, cipher and MAC settings (`ssh
 works as this user, else sshd_config), its host keys (the .pub files), the SSH client's
 settings for this user (`ssh -G`, nothing connects) and the certificates
 under `cert_dirs`, as CycloneDX 1.6 `cryptographic-asset` components with `vulnflow:crypto:*`
-properties in the host SBOM (add_crypto). A file with a private key in it is skipped whole;
-nothing connects anywhere. `vulnflow pqc` on the server reads them.
+properties in the host SBOM (add_crypto). A file with a private key in it is skipped whole.
+Only with `tls_ports` (off by default) does it connect, and then only to 127.0.0.1 on those
+ports: one TLS handshake each (`openssl s_client`, no data sent) to see whether the
+listener negotiates a post-quantum hybrid group. `vulnflow pqc` on the server reads them.
 
 Upstream behaviour relied on: `syft scan ... -o cyclonedx-json -q` writes the SBOM to stdout,
 SYFT_FILE_METADATA_SELECTION=none stops the `file` components (syft 1.57.2), and the
@@ -1584,6 +1586,45 @@ X509_KEY_ALGORITHMS = {  # openssl's "Public Key Algorithm" -> ours
 }
 
 
+# CycloneDX 1.7's cryptography registry (cryptography-defs.json, lastUpdated 2025-03-22):
+# curve names and algorithm families, so our properties use the names other CBOM tools
+# use. The BOM itself stays 1.6 (`algorithmFamily` and `ellipticCurve` are 1.7 fields, and
+# Dependency-Track 5.2.2 validates the BOM), so they go into vulnflow:crypto:family and
+# vulnflow:crypto:curve. Only names that are unambiguous: an RSA or EC certificate key can
+# be used by more than one family, so it gets none.
+CDX_CURVES = {  # what openssl, ssh and our tables say (lower case) -> 1.7 curve name
+    "p-256": "P-256", "p256": "P-256", "prime256v1": "P-256", "secp256r1": "P-256",
+    "nistp256": "P-256", "p-384": "P-384", "p384": "P-384", "secp384r1": "P-384",
+    "nistp384": "P-384", "p-521": "P-521", "p521": "P-521", "secp521r1": "P-521",
+    "nistp521": "P-521",
+    "secp256k1": "secp256k1",
+    "brainpoolp256r1": "brainpoolP256r1", "brainpoolp384r1": "brainpoolP384r1",
+    "brainpoolp512r1": "brainpoolP512r1",
+    "x25519": "Curve25519", "curve25519": "Curve25519", "ed25519": "Ed25519",
+    "x448": "Curve448", "curve448": "Curve448", "ed448": "Ed448",
+}  # fmt: skip
+CDX_FAMILIES = (  # (prefix of our lower-case name, 1.7 family); first match wins
+    ("ml-dsa", "ML-DSA"), ("slh-dsa", "SLH-DSA"), ("x25519mlkem", "ML-KEM"),
+    ("secp256r1mlkem", "ML-KEM"), ("secp384r1mlkem", "ML-KEM"), ("mlkem", "ML-KEM"),
+    ("ml-kem", "ML-KEM"), ("ed25519", "EdDSA"), ("ed448", "EdDSA"), ("ecdsa", "ECDSA"),
+    ("x25519", "ECDH"), ("x448", "ECDH"), ("rsa-pss", "RSASSA-PSS"), ("dsa", "DSA"),
+)  # fmt: skip
+
+
+def cdx_curve(name: str) -> str:
+    """The CycloneDX 1.7 name of a curve ("" for one we don't know)."""
+    low = name.strip().lower()
+    for prefix in ("ecdsa-sha2-", "ecdsa-"):
+        low = low.removeprefix(prefix)
+    return CDX_CURVES.get(low, "")
+
+
+def cdx_family(name: str) -> str:
+    """The CycloneDX 1.7 algorithm family of one of our algorithm names, or ""."""
+    low = name.strip().lower()
+    return next((fam for prefix, fam in CDX_FAMILIES if low.startswith(prefix)), "")
+
+
 def _crypto_props(values: list[tuple[str, Any]]) -> list[Doc]:
     out = []
     for k, v in values:
@@ -1715,6 +1756,17 @@ def ssh_facts(ssh_dir: Path = SSH_DIR) -> tuple[list[Doc], list[str]]:
                         ("algorithm", key["algorithm"]),
                         ("size", key["size"]),
                         ("location", str(pub)),
+                        # SSH's RSA signatures (rsa-sha2-*) are PKCS #1 v1.5
+                        (
+                            "family",
+                            "RSASSA-PKCS1"
+                            if key["algorithm"] == "RSA"
+                            else cdx_family(key["algorithm"]),
+                        ),
+                        (
+                            "curve",
+                            cdx_curve(key["algorithm"].split("-", 1)[-1]) or cdx_curve(key["algorithm"]),
+                        ),
                     ]
                 ),
             }
@@ -1897,7 +1949,8 @@ def cert_component(fp: str, info: Doc, paths: list[str]) -> Doc:
                 ("kind", "certificate"),
                 ("algorithm", info["algorithm"]),
                 ("size", info["size"] or ""),
-                ("curve", info["curve"]),
+                ("curve", cdx_curve(info["curve"]) or info["curve"] or cdx_curve(info["algorithm"])),
+                ("family", cdx_family(info["algorithm"])),
                 ("signature", info["signature"]),
                 ("not-after", info["not_after"]),
                 ("issuer", info["issuer"]),
@@ -1953,6 +2006,108 @@ def cert_facts(dirs: list[str]) -> tuple[list[Doc], list[str]]:
     return [cert_component(fp, infos[fp], seen[fp]) for fp in infos], notes
 
 
+# TLS listeners on this host (`tls_ports`, off by default): one handshake per port to
+# 127.0.0.1, never another address, offering the hybrid group first. The server picks it
+# when it can (OpenSSL 3.5 and later do by default), so the negotiated group answers "does
+# it offer a PQ key exchange". No request is sent: stdin is empty, s_client closes after
+# the handshake. OpenSSL before 3.5 can't offer the group; then the handshake runs without
+# it and the answer is "unknown".
+TLS_PQ_GROUP = "X25519MLKEM768"
+TLS_GROUPS = (TLS_PQ_GROUP, "X25519", "P-256", "P-384")
+TLS_HOST = "127.0.0.1"
+TLS_PORTS_MAX = 20
+TLS_LINES = {  # s_client -brief (stderr) -> our key
+    "Protocol version": "protocol",
+    "Ciphersuite": "cipher",
+    "Signature type": "signature",
+    "Negotiated TLS1.3 group": "group",  # OpenSSL 3.2+ (assumed for KEM groups; see docs)
+    "Server Temp Key": "temp-key",  # classical ECDHE: "X25519, 253 bits"
+    "Peer Temp Key": "temp-key",
+}
+
+
+def parse_s_client(text: str) -> Doc:
+    """The fields we keep from `openssl s_client -brief` (stderr)."""
+    out: Doc = {}
+    for line in text.splitlines():
+        k, sep, v = line.partition(":")
+        key = TLS_LINES.get(k.strip())
+        if sep and key and key not in out:
+            out[key] = v.strip()
+    if not out.get("group") and out.get("temp-key"):
+        out["group"] = out["temp-key"].split(",")[0].strip()
+    out.pop("temp-key", None)
+    return out
+
+
+def tls_handshake(openssl: str, port: int, groups: tuple[str, ...]) -> tuple[int, str]:
+    env = {**os.environ, "PATH": search_path(), "LC_ALL": "C"}
+    argv = [openssl, "s_client", "-connect", f"{TLS_HOST}:{port}", "-servername", "localhost"]
+    argv += ["-brief", "-groups", ":".join(groups)]
+    code, out, err = run(argv, timeout=20, env=env, input=b"")
+    return code, err + out
+
+
+def tls_facts(ports: list[int]) -> tuple[list[Doc], list[str]]:
+    """One component per listener that completed a handshake on 127.0.0.1."""
+    if not ports:
+        return [], []
+    openssl = which("openssl")
+    if not openssl:
+        return [], ["tls: openssl not found"]
+    comps: list[Doc] = []
+    notes: list[str] = []
+    can_offer = True
+    for port in ports[:TLS_PORTS_MAX]:
+        groups = TLS_GROUPS if can_offer else TLS_GROUPS[1:]
+        code, text = tls_handshake(openssl, port, groups)
+        if can_offer and "SSL_CONF_cmd" in text and TLS_PQ_GROUP in text:
+            can_offer, groups = False, TLS_GROUPS[1:]  # this openssl doesn't know the group
+            notes.append(f"tls: this host's openssl can't offer {TLS_PQ_GROUP} (needs OpenSSL 3.5)")
+            code, text = tls_handshake(openssl, port, groups)
+        info = parse_s_client(text)
+        if code != 0 or not info.get("protocol"):
+            last = (text.strip().splitlines() or [""])[-1]
+            notes.append(f"tls: no handshake on {TLS_HOST}:{port}: {last[:160]}")
+            continue
+        group = info.get("group", "")
+        pq = "yes" if TLS_PQ_GROUP.lower() in group.lower() or "mlkem" in group.lower() else "no"
+        if pq == "no" and not can_offer:
+            pq = "unknown"
+        comps.append(
+            {
+                "type": "cryptographic-asset",
+                "bom-ref": f"crypto:tls-server:{port}",
+                "name": f"tls-server:{port}",
+                "version": info["protocol"],
+                "cryptoProperties": {
+                    "assetType": "protocol",
+                    "protocolProperties": {
+                        "type": "tls",
+                        "version": info["protocol"].removeprefix("TLSv"),
+                    },
+                },
+                "properties": _crypto_props(
+                    [
+                        ("kind", "tls-server"),
+                        ("port", port),
+                        ("protocol", info["protocol"]),
+                        ("group", group),
+                        ("cipher", info.get("cipher", "")),
+                        ("signature", info.get("signature", "")),
+                        ("pq", pq),
+                        ("family", cdx_family(group)),
+                        ("curve", cdx_curve(group)),
+                        ("source", "openssl s_client"),
+                    ]
+                ),
+            }
+        )
+    if len(ports) > TLS_PORTS_MAX:
+        notes.append(f"tls: stopped at {TLS_PORTS_MAX} ports")
+    return comps, notes
+
+
 CRYPTO_NOTES_MAX = 5
 
 
@@ -1964,6 +2119,7 @@ def add_crypto(sbom: Doc, spec: Doc) -> list[str]:
         lambda: ssh_facts(),
         lambda: ssh_client_facts(),
         lambda: cert_facts(list(spec.get("cert_dirs") or [])),
+        lambda: tls_facts([int(p) for p in spec.get("tls_ports") or []]),
     )
     for collect in collectors:
         try:
@@ -1982,10 +2138,11 @@ def add_crypto(sbom: Doc, spec: Doc) -> list[str]:
     props = (sshd or {}).get("properties", [])
     src = next((p["value"] for p in props if p["name"] == CRYPTO_PREFIX + "source"), "") or "nowhere"
     client = "with" if any(c["name"] == "ssh-client" for c in comps) else "without"
+    tls = sum(1 for c in comps if c["name"].startswith("tls-server:"))
     summary = (
         f"crypto: {keys} SSH host key(s), sshd settings from {src}, {client} SSH client "
         f"settings, {certs} certificate(s)"
-    )
+    ) + (f", {tls} TLS listener(s)" if spec.get("tls_ports") else "")
     extra = [f"crypto: {n}" for n in notes[:CRYPTO_NOTES_MAX]]
     if len(notes) > CRYPTO_NOTES_MAX:
         extra.append(f"crypto: {len(notes) - CRYPTO_NOTES_MAX} more problem(s)")
@@ -2649,6 +2806,11 @@ def load_config(path: Path) -> Doc:
         dirs = crypto.get("cert_dirs") if isinstance(crypto, dict) else None
         if not isinstance(dirs, list) or not all(isinstance(d, str) and d.startswith("/") for d in dirs):
             raise SystemExit(f"{path}: crypto.cert_dirs must be a list of absolute paths")
+        ports = crypto.get("tls_ports", [])
+        if not isinstance(ports, list) or not all(
+            isinstance(p, int) and not isinstance(p, bool) and 0 < p < 65536 for p in ports
+        ):
+            raise SystemExit(f"{path}: crypto.tls_ports must be a list of port numbers")
     return cfg
 
 

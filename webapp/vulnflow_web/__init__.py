@@ -23,6 +23,7 @@ Settings (environment, from the compose file; never the whole .env):
   VULNFLOW_CONFIG_HISTORY    earlier versions and the audit log (store.py)
   VULNFLOW_TRIAGE_QUEUE      decisions from /triage, applied by dt2dojo (triage_view.py)
   VULNFLOW_FIXES_FILE        the fixes every dt2dojo round writes, read-only (fixes_view.py)
+  VULNFLOW_PQC_FILE          the post-quantum inventory dt2dojo writes, read-only (/pqc)
 Without the OIDC settings the page shows only the service links, as before.
 """
 
@@ -100,6 +101,9 @@ ul.plain { display: block; list-style: disc; padding-left: 1.2rem; }
 .pager { margin-top: 1rem; }
 .decide p.also { margin: 1rem 0 .25rem; font-size: 14px; }
 """
+
+
+PQC_ROWS_MAX = 300  # rows on /pqc; the rest are counted
 
 
 def security_headers(resp: Any, issuer: str) -> Any:
@@ -215,6 +219,8 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
     queue = Path(queue_env) if queue_env else None  # decisions from /triage (#198)
     fixes_env = env.get("VULNFLOW_FIXES_FILE", "")
     fixes_file = Path(fixes_env) if fixes_env else None  # written by dt2dojo (#216)
+    pqc_env = env.get("VULNFLOW_PQC_FILE", "")
+    pqc_file = Path(pqc_env) if pqc_env else None  # written by dt2dojo (#226)
     findings = (
         triage_view.FindingsCache(triage_view.loader(dt, inventory, machines))
         if dt is not None
@@ -300,6 +306,15 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
                     "description": "What to update, and how many findings each change closes",
                     "login": "",
                 },
+            )
+        if sso and pqc_file is not None:
+            cards.append(
+                {
+                    "name": "Post-quantum",
+                    "url": "/pqc",
+                    "description": "Key exchange and keys still classical, most exposed first",
+                    "login": "",
+                }
             )
         return render_template("index.html", cards=cards)
 
@@ -733,6 +748,40 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
             teams=sorted(visible),
             team=team,
             stale_hours=fixes_view.STALE_HOURS,
+        )
+
+    @app.get("/pqc")
+    def pqc() -> Any:
+        from vulnflow import pqcfile
+        from vulnflow.pqc import attention_from_json
+
+        u = need_role()
+        if pqc_file is None:
+            return render_template("pqc.html", available=False)
+        visible, _ = roles(u)
+        team = request.args.get("team", "")
+        team = team if team in visible else ""
+        teams = {team} if team else set(visible)
+        doc, problem = pqcfile.read(pqc_file)
+        rows = attention_from_json(doc, teams) if doc is not None else []
+        libraries = [
+            x
+            for x in (doc or {}).get("libraries") or []
+            if isinstance(x, dict) and x.get("team") in teams
+        ]
+        age = pqcfile.age_hours(doc) if doc is not None else None
+        return render_template(
+            "pqc.html",
+            available=True,
+            problem=problem,
+            at=(doc or {}).get("at", ""),
+            age_hours=age,
+            stale=age is not None and age > pqcfile.STALE_HOURS,
+            rows=rows[:PQC_ROWS_MAX],
+            more=max(0, len(rows) - PQC_ROWS_MAX),
+            libraries=libraries,
+            teams=sorted(visible),
+            team=team,
         )
 
     @app.post("/logout")

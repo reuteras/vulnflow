@@ -1093,13 +1093,51 @@ def clients_section(
 PQC_LIST_MAX = 500  # the PQC report's own list: its readers plan from it
 
 
-def pqc_state(seen: list[PqcSeen], today: date) -> dict[str, Any]:
-    """What the next PQC report compares with."""
+def pqc_counts(
+    hosts: list[PqcHost], code: list[PqcCode], devices: list[PqcDevice]
+) -> dict[str, list[int]]:
+    """[good, of] per measure, for the trend (pqc_state) and the sections' totals."""
+    tls = [t for h in hosts for t in h.tls]
+    certs = [c for h in hosts for c in h.certs]
     return {
+        "sshd": [sum(1 for h in hosts if h.ssh_pq), sum(1 for h in hosts if h.sshd)],
+        "ssh_client": [sum(1 for h in hosts if h.client_pq), sum(1 for h in hosts if h.client)],
+        "tls": [sum(1 for t in tls if t.pq == "yes"), len(tls)],
+        "certs": [sum(1 for c in certs if c.pq), len(certs)],
+        "code": [sum(1 for c in code if not c.of("vulnerable")), len(code)],
+        "devices": [sum(1 for d in devices if not d.of("vulnerable")), len(devices)],
+    }
+
+
+def pqc_state(
+    seen: list[PqcSeen],
+    today: date,
+    hosts: list[PqcHost] | None = None,
+    code: list[PqcCode] | None = None,
+    devices: list[PqcDevice] | None = None,
+) -> dict[str, Any]:
+    """What the next PQC report compares with: the libraries, and (#226) per host, code and
+    device measure how many are post-quantum (or free of quantum-vulnerable algorithms)."""
+    state: dict[str, Any] = {
         "date": today.isoformat(),
         "ready": sum(1 for r in seen if r.ready),
         "total": len(seen),
     }
+    if hosts is not None or code is not None or devices is not None:
+        state["facts"] = pqc_counts(hosts or [], code or [], devices or [])
+    return state
+
+
+def pqc_trend(previous: dict[str, Any] | None, key: str, now: list[int], noun: str = "") -> str:
+    """The sentence " Last report (<date>): 3 of 9 (+1 now)." for one measure
+    (pqc_counts), or "" when the last PQC report didn't record it."""
+    previous = previous or {}
+    facts = previous.get("facts")
+    before = facts.get(key) if isinstance(facts, dict) else None
+    if not (isinstance(before, list) and len(before) == 2 and all(isinstance(x, int) for x in before)):
+        return ""
+    when = previous.get("date") or "?"
+    return f" Last report ({when}): {before[0]} of {before[1]}{noun} ({now[0] - before[0]:+d} now)."
 
 
 def pqc_section(
@@ -1170,7 +1208,7 @@ def pqc_section(
     return s
 
 
-def pqc_hosts_section(hosts: list[PqcHost]) -> Section:
+def pqc_hosts_section(hosts: list[PqcHost], previous: dict[str, Any] | None = None) -> Section:
     """`report pqc`'s host crypto facts (#226 step 2): per agent host with crypto = true, the
     sshd's key exchange, the SSH client's, its host keys and its certificates. Hosts
     without a PQ key exchange first. Never notable."""
@@ -1181,40 +1219,45 @@ def pqc_hosts_section(hosts: list[PqcHost]) -> Section:
         Para(
             "From the agents of hosts with `crypto = true` in machines.toml: what the sshd "
             "offers and holds, what the SSH client offers (`ssh -G`, the agent's user), and "
-            "the certificates in the host's `cert_dirs`. RSA, EC and "
-            "Ed25519 keys are quantum-vulnerable; key exchange matters first (harvest now, "
-            "decrypt later)."
+            "the certificates in the host's `cert_dirs`, and with `tls_ports` which key exchange "
+            "its TLS listeners on 127.0.0.1 negotiate. RSA, EC and Ed25519 keys are "
+            "quantum-vulnerable; key exchange matters first (harvest now, decrypt later), "
+            "so the most exposed hosts (machines.toml's `exposure`) with a classical key "
+            "exchange come first."
         )
     )
     if not hosts:
         s.blocks.append(Para("No host reports crypto facts yet."))
         return s
-    offered = sum(1 for h in hosts if h.ssh_pq)
-    sshd = sum(1 for h in hosts if h.sshd)
-    client_offered = sum(1 for h in hosts if h.client_pq)
-    clients = sum(1 for h in hosts if h.client)
-    certs = [c for h in hosts for c in h.certs]
-    classical = sum(1 for c in certs if not c.pq)
-    s.blocks.append(
-        Para(
-            f"**{offered}** of {sshd} sshd and **{client_offered}** of {clients} SSH clients "
-            f"offer a post-quantum hybrid key exchange; {classical} of {len(certs)} "
-            "certificates have a classical public key."
-        )
+    n = pqc_counts(hosts, [], [])
+    line = (
+        f"**{n['sshd'][0]}** of {n['sshd'][1]} sshd offer a post-quantum hybrid key exchange."
+        f"{pqc_trend(previous, 'sshd', n['sshd'])} **{n['ssh_client'][0]}** of "
+        f"{n['ssh_client'][1]} SSH clients do.{pqc_trend(previous, 'ssh_client', n['ssh_client'])}"
     )
+    if n["tls"][1]:
+        line += f" **{n['tls'][0]}** of {n['tls'][1]} TLS listeners negotiate one."
+        line += pqc_trend(previous, "tls", n["tls"])
+    classical = n["certs"][1] - n["certs"][0]
+    line += f" {classical} of {n['certs'][1]} certificates have a classical public key."
+    s.blocks.append(Para(line))
     rows = []
     for h in hosts:
         expiries = sorted(c.not_after for c in h.certs if c.not_after)
         certs_cell = str(len(h.certs)) + (f" (next expiry {expiries[0][:10]})" if expiries else "")
         label = code(project_label(h.project, h.project_version))
         keys = ", ".join(h.host_keys) or "-"
-        rows.append([h.team, label, ssh_state(h), client_state(h), keys, certs_cell])
-    head = ["Team", "Host", "sshd key exchange", "SSH client", "Host keys", "Certificates"]
+        tls = ", ".join(t.label for t in h.tls) or "-"
+        rows.append(
+            [h.team, label, h.exposure or "-", ssh_state(h), client_state(h), tls, keys, certs_cell]
+        )
+    head = ["Team", "Host", "Exposure", "sshd key exchange", "SSH client", "TLS", "Host keys"]
+    head.append("Certificates")
     _table(s, head, rows, PQC_LIST_MAX)
     return s
 
 
-def pqc_code_section(projects: list[PqcCode]) -> Section:
+def pqc_code_section(projects: list[PqcCode], previous: dict[str, Any] | None = None) -> Section:
     """`report pqc`'s crypto in code (#226 step 3): per project the algorithms cdxgen found
     (CBOM=true in the Forgejo workflow), quantum-vulnerable first. A hint; never notable."""
     s = Section("Crypto in code")
@@ -1228,19 +1271,24 @@ def pqc_code_section(projects: list[PqcCode]) -> Section:
         s.blocks.append(Para("No project reports crypto in its code yet."))
         return s
     vulnerable = sum(1 for c in projects if c.of("vulnerable"))
+    n = pqc_counts([], projects, [])["code"]
     s.blocks.append(
-        Para(f"**{vulnerable}** of {len(projects)} projects use quantum-vulnerable algorithms.")
+        Para(
+            f"**{vulnerable}** of {len(projects)} projects use quantum-vulnerable algorithms."
+            + pqc_trend(previous, "code", n, " free of them")
+        )
     )
     rows = [
-        [c.team, code(project_label(c.project, c.project_version)),
+        [c.team, code(project_label(c.project, c.project_version)), c.exposure or "-",
          ", ".join(c.of("vulnerable")) or "-", ", ".join(c.of("pq")) or "-", str(len(c.of("other")))]
         for c in projects
     ]  # fmt: skip
-    _table(s, ["Team", "Project", "Quantum-vulnerable", "Post-quantum", "Other"], rows, PQC_LIST_MAX)
+    head = ["Team", "Project", "Exposure", "Quantum-vulnerable", "Post-quantum", "Other"]
+    _table(s, head, rows, PQC_LIST_MAX)
     return s
 
 
-def pqc_devices_section(devices: list[PqcDevice]) -> Section:
+def pqc_devices_section(devices: list[PqcDevice], previous: dict[str, Any] | None = None) -> Section:
     """`report pqc`'s network devices (#226 step 5): the device list's hand-entered `crypto`
     column, quantum-vulnerable first. Never notable."""
     s = Section("Device crypto")
@@ -1260,14 +1308,16 @@ def pqc_devices_section(devices: list[PqcDevice]) -> Section:
         Para(
             f"**{vulnerable}** of {len(devices)} devices use quantum-vulnerable algorithms; "
             f"{pq} use a post-quantum one."
+            + pqc_trend(previous, "devices", pqc_counts([], [], devices)["devices"], " free of them")
         )
     )
     rows = [
-        [d.team, code(project_label(d.project, d.project_version))]
+        [d.team, code(project_label(d.project, d.project_version)), d.exposure or "-"]
         + [", ".join(d.of(cls)) or "-" for cls in ("vulnerable", "pq", "other")]
         for d in devices
     ]
-    _table(s, ["Team", "Device", "Quantum-vulnerable", "Post-quantum", "Other"], rows, PQC_LIST_MAX)
+    head = ["Team", "Device", "Exposure", "Quantum-vulnerable", "Post-quantum", "Other"]
+    _table(s, head, rows, PQC_LIST_MAX)
     return s
 
 
