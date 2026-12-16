@@ -44,7 +44,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote
 
 from .clients import DependencyTrack, project_label
-from .config import Device, Inventory
+from .config import Device, Inventory, Machines
 
 OS_PURLS = ("pkg:deb/", "pkg:apk/", "pkg:rpm/", "pkg:alpm/", "pkg:generic/")
 
@@ -315,6 +315,21 @@ class Cert:
 
 
 @dataclass
+class TlsListener:
+    """One TLS listener on the host's 127.0.0.1 the agent made a handshake with (tls_ports)."""
+
+    port: str
+    protocol: str
+    group: str  # the negotiated key exchange group
+    pq: str  # yes, no, unknown (the agent's openssl can't offer the hybrid group)
+
+    @property
+    def label(self) -> str:
+        state = {"yes": "PQ hybrid", "no": "classical"}.get(self.pq, "unknown")
+        return f"{self.port} {state} ({self.group or '?'}, {self.protocol})"
+
+
+@dataclass
 class HostCrypto:
     """One agent host project's crypto facts."""
 
@@ -331,6 +346,14 @@ class HostCrypto:
     client_pq: bool | None = None  # the client offers a PQ hybrid key exchange
     host_keys: list[str] = field(default_factory=list)  # "Ed25519", "RSA-3072"
     certs: list[Cert] = field(default_factory=list)
+    tls: list[TlsListener] = field(default_factory=list)
+    exposure: str = ""  # the host's, from machines.toml (weigh)
+
+    @property
+    def classical_kex(self) -> bool:
+        """Something on the host offers only a classical key exchange (harvest now,
+        decrypt later): the sshd or a TLS listener."""
+        return self.ssh_pq is False or any(t.pq == "no" for t in self.tls)
 
     def to_json(self) -> dict[str, Any]:
         return {**asdict(self), "certs": [{**asdict(c), "pq": c.pq} for c in self.certs]}
@@ -367,6 +390,17 @@ def host_facts(team: str, project: str, version: str, assets: list[dict[str, str
             size = a.get("curve") or a.get("size", "")
             fp, alg = a.get("fingerprint", ""), a.get("algorithm", "?")
             h.certs.append(Cert(fp, alg, size, a.get("not-after", ""), a.get("location", "")))
+        elif kind == "tls-server":
+            pq = a.get("pq", "")
+            h.tls.append(
+                TlsListener(
+                    a.get("port", "?"),
+                    a.get("protocol", ""),
+                    a.get("group", ""),
+                    pq if pq in ("yes", "no") else "unknown",
+                )
+            )
+    h.tls.sort(key=lambda t: (len(t.port), t.port))
     h.host_keys.sort()
     h.certs.sort(key=lambda c: (c.not_after or "9999", c.location))
     return h
@@ -446,10 +480,13 @@ def host_lines(hosts: list[HostCrypto]) -> list[str]:
         return ["Host crypto facts: none reported (crypto = true in machines.toml turns them on)."]
     out = ["Host crypto facts (agents with crypto = true):"]
     for h in hosts:
-        out.append(f"  {h.team:<14} {project_label(h.project, h.project_version)}")
+        exposure = f"  [{h.exposure}]" if h.exposure else ""
+        out.append(f"  {h.team:<14} {project_label(h.project, h.project_version)}{exposure}")
         out.append(f"    sshd       {ssh_state(h)}")
         if h.client:
             out.append(f"    ssh client {client_state(h)}")
+        for t in h.tls:
+            out.append(f"    tls        {t.label}")
         if h.host_keys:
             out.append(f"    host keys  {', '.join(h.host_keys)}")
         for c in h.certs:
@@ -501,6 +538,7 @@ class CodeCrypto:
     project: str
     project_version: str
     algorithms: list[tuple[str, str, str]] = field(default_factory=list)  # name, version, class
+    exposure: str = ""  # the project's, from machines.toml (weigh)
 
     def of(self, cls: str) -> list[str]:
         out = []
@@ -516,6 +554,7 @@ class CodeCrypto:
             "project": self.project,
             "project_version": self.project_version,
             "algorithms": [{"name": n, "version": v, "class": c} for n, v, c in self.algorithms],
+            "exposure": self.exposure,
         }
 
 
@@ -571,7 +610,8 @@ def code_lines(code: list[CodeCrypto]) -> list[str]:
         return ["Crypto in code: none reported (CBOM=true in the Forgejo workflow turns it on)."]
     out = ["Crypto in code (cdxgen in CI; a hint: JS/TS sources only):"]
     for c in code:
-        out.append(f"  {c.team:<14} {project_label(c.project, c.project_version)}")
+        exposure = f"  [{c.exposure}]" if c.exposure else ""
+        out.append(f"  {c.team:<14} {project_label(c.project, c.project_version)}{exposure}")
         for cls, label in (
             ("vulnerable", "quantum-vulnerable"),
             ("pq", "post-quantum"),
@@ -595,6 +635,7 @@ class DeviceCrypto:
     project: str
     project_version: str
     algorithms: list[tuple[str, str, str]] = field(default_factory=list)  # use, name, class
+    exposure: str = ""
 
     def of(self, cls: str) -> list[str]:
         return [f"{u}={a}" if u else a for u, a, c in self.algorithms if c == cls]
@@ -605,6 +646,7 @@ class DeviceCrypto:
             "project": self.project,
             "project_version": self.project_version,
             "algorithms": [{"use": u, "name": a, "class": c} for u, a, c in self.algorithms],
+            "exposure": self.exposure,
         }
 
 
@@ -625,7 +667,8 @@ def device_lines(devices: list[DeviceCrypto]) -> list[str]:
         return ["Device crypto: none listed (the `crypto` column of devices.csv, by hand)."]
     out = ["Device crypto (the device list's `crypto` column, by hand):"]
     for d in devices:
-        out.append(f"  {d.team:<14} {project_label(d.project, d.project_version)}")
+        exposure = f"  [{d.exposure}]" if d.exposure else ""
+        out.append(f"  {d.team:<14} {project_label(d.project, d.project_version)}{exposure}")
         for cls, label in (
             ("vulnerable", "quantum-vulnerable"),
             ("pq", "post-quantum"),
@@ -634,4 +677,142 @@ def device_lines(devices: list[DeviceCrypto]) -> list[str]:
             names = d.of(cls)
             if names:
                 out.append(f"    {label:<19} {', '.join(names)}")
+    return out
+
+
+# ---- weight by exposure (#226 step 4) ---------------------------------------------------
+# Key exchange first, internet-facing first: what is captured now can be decrypted later.
+# The exposure is the one machines.toml (or the device list) gives the project, as for
+# ranking (priority.EXPOSURE_COLUMNS: hostile-device counts as internet); none known sorts
+# with internal.
+
+
+def exposure_of(machines: Machines, project: str) -> str:
+    """The exposure machines.toml gives a host, device or code project ("" when none)."""
+    ctx = machines.projects.get(project)
+    kind, _, rest = project.partition(":")
+    if ctx is None and kind == "host" and rest in machines.hosts:
+        ctx = machines.hosts[rest].context
+    if ctx is None and kind == "net" and rest in machines.devices:
+        ctx = machines.devices[rest].context
+    if ctx is None and kind == "code" and rest in machines.code:
+        ctx = machines.code[rest].context
+    if ctx is None and project in machines.github:
+        ctx = machines.github[project].context
+    return ctx.exposure if ctx else ""
+
+
+def exposure_rank(exposure: str) -> int:
+    from .priority import EXPOSURE_COLUMNS, INTERNAL
+
+    return EXPOSURE_COLUMNS.get(exposure, INTERNAL)
+
+
+def weigh(
+    machines: Machines,
+    hosts: list[HostCrypto],
+    code: list[CodeCrypto],
+    devices: list[DeviceCrypto],
+) -> None:
+    """Set each item's exposure and sort: most exposed first, and within that what offers
+    only a classical key exchange (hosts) or uses quantum-vulnerable algorithms first."""
+    for h in hosts:
+        h.exposure = exposure_of(machines, h.project)
+    for c in code:
+        c.exposure = exposure_of(machines, c.project)
+    for d in devices:
+        d.exposure = exposure_of(machines, d.project)
+    hosts.sort(
+        key=lambda h: (
+            exposure_rank(h.exposure),
+            not h.classical_kex,
+            h.ssh_pq is not False and h.client_pq is not False,
+            h.team,
+            h.project,
+        )
+    )
+    code.sort(key=lambda c: (exposure_rank(c.exposure), not c.of("vulnerable"), c.team, c.project))
+    devices.sort(key=lambda d: (exposure_rank(d.exposure), not d.of("vulnerable"), d.team, d.project))
+
+
+# ---- one shared view: report, TUI and start page ------------------------------------------
+# `attention` turns the classified facts into rows "what, where, how exposed", in the order
+# above. The report renders them from the live lists; the TUI and the start page from
+# data/pqc.json (pqcfile.py), which holds the same lists as JSON.
+
+ATTENTION_CLASSES = ("classical key exchange", "quantum-vulnerable", "post-quantum", "unknown")
+
+
+@dataclass
+class Attention:
+    team: str
+    project: str
+    exposure: str
+    kind: str  # sshd, ssh client, tls, certificate, code, device
+    what: str
+    state: str  # one of ATTENTION_CLASSES
+
+    def to_json(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def attention_from_json(doc: dict[str, Any], teams: set[str] | None = None) -> list[Attention]:
+    """The attention rows of a pqc.json document (hosts, code, devices), for the teams."""
+    out: list[Attention] = []
+
+    def keep(team: Any) -> bool:
+        return teams is None or str(team) in teams
+
+    for h in doc.get("hosts") or []:
+        if not isinstance(h, dict) or not keep(h.get("team")):
+            continue
+        team, proj, exp = str(h.get("team")), str(h.get("project")), str(h.get("exposure") or "")
+        for kind, flag, kex in (
+            ("sshd", h.get("ssh_pq"), h.get("kex")),
+            ("ssh client", h.get("client_pq"), h.get("client_kex")),
+        ):
+            if (kind == "sshd" and h.get("sshd")) or (kind == "ssh client" and h.get("client")):
+                state = {True: "post-quantum", False: "classical key exchange"}.get(
+                    bool(flag), "unknown"
+                )
+                state = state if flag is not None else "unknown"
+                out.append(Attention(team, proj, exp, kind, str(kex or "?"), state))
+        for t in h.get("tls") or []:
+            if isinstance(t, dict):
+                pq = str(t.get("pq"))
+                state = {"yes": "post-quantum", "no": "classical key exchange"}.get(pq, "unknown")
+                what = f"port {t.get('port')}: {t.get('group') or '?'}"
+                out.append(Attention(team, proj, exp, "tls", what, state))
+        for c in h.get("certs") or []:
+            if isinstance(c, dict):
+                state = "post-quantum" if c.get("pq") else "quantum-vulnerable"
+                what = f"{c.get('algorithm')} {c.get('size')} {c.get('location')}".strip()
+                out.append(Attention(team, proj, exp, "certificate", what, state))
+    for kind, key in (("code", "code"), ("device", "devices")):
+        for c in doc.get(key) or []:
+            if not isinstance(c, dict) or not keep(c.get("team")):
+                continue
+            algs = [a for a in c.get("algorithms") or [] if isinstance(a, dict)]
+            for cls, state in (("vulnerable", "quantum-vulnerable"), ("pq", "post-quantum")):
+                names = sorted(
+                    {
+                        (f"{a['use']}={a['name']}" if a.get("use") else str(a.get("name")))
+                        for a in algs
+                        if a.get("class") == cls
+                    }
+                )
+                if names:
+                    out.append(
+                        Attention(
+                            str(c.get("team")),
+                            str(c.get("project")),
+                            str(c.get("exposure") or ""),
+                            kind,
+                            ", ".join(names),
+                            state,
+                        )
+                    )
+    out.sort(
+        key=lambda r: (exposure_rank(r.exposure), ATTENTION_CLASSES.index(r.state), r.team, r.project)
+    )
     return out

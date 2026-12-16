@@ -39,6 +39,11 @@
 #   cert_dirs        with crypto: absolute directories whose .pem/.crt/.cer certificates the
 #                    agent's user can read (none by default); private keys never leave the host:
 #                    a file with one in it is skipped. /etc/letsencrypt/live is root's only
+#   tls_ports        with crypto: TCP ports of TLS listeners on this host (e.g. [443, 8443]);
+#                    the agent makes one handshake to 127.0.0.1 on each (openssl s_client,
+#                    nothing sent) and reports whether X25519MLKEM768 is negotiated. Needs
+#                    OpenSSL 3.5 on the host to tell; the one crypto check that connects.
+#                    Off when unset
 [groups.servers]
 team  = "sysadm"
 kind  = "linux"

@@ -105,6 +105,16 @@
             },
             "description": "With crypto: directories (absolute) whose .pem/.crt/.cer certificates the agent's user reads; a file with a private key in it is skipped."
           },
+          "tls_ports": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "maxItems": 20,
+            "description": "With crypto: TCP ports of TLS listeners on this host. The agent makes one handshake to 127.0.0.1 on each (openssl s_client, no data sent) to see whether a post-quantum hybrid group (X25519MLKEM768) is negotiated. Off when unset."
+          },
           "hosts": {
             "type": "array",
             "items": {
@@ -214,6 +224,16 @@
               "pattern": "^/"
             },
             "description": "With crypto: directories (absolute) whose .pem/.crt/.cer certificates the agent's user reads; a file with a private key in it is skipped."
+          },
+          "tls_ports": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            },
+            "maxItems": 20,
+            "description": "With crypto: TCP ports of TLS listeners on this host. The agent makes one handshake to 127.0.0.1 on each (openssl s_client, no data sent) to see whether a post-quantum hybrid group (X25519MLKEM768) is negotiated. Off when unset."
           },
           "exposure": {
             "type": "string",

@@ -222,7 +222,21 @@ listed there apply; this file explains them.
   reads the properties only on `machines.agent_project` host projects and classifies:
   `pqc.ssh_offers_pq` (mlkem/sntrup in the list, or the OpenSSH default by version for
   "default" and the `+`/`-`/`^` forms), ML-DSA/SLH-DSA certificate keys as PQ, the rest
-  classical. Inventory, never findings or alarms.
+  classical. Inventory, never findings or alarms. With `tls_ports` (off by default, at most
+  20) `tls_facts` makes one `openssl s_client -brief` handshake per port to 127.0.0.1 only,
+  stdin empty, offering X25519MLKEM768 first: the negotiated group says whether the listener
+  does PQ (`pq` yes/no; "unknown" when the host's openssl can't offer the group, then the
+  handshake is retried without it). Never in the root instance, never another address.
+  Curves and algorithm families use CycloneDX 1.7's registry names (`cdx_curve`,
+  `cdx_family`) in `vulnflow:crypto:curve`/`family`; the BOM stays 1.6 (DT validates it).
+- Exposure and the shared view (#226 step 4; `pqc.weigh`, `pqc.attention_from_json`,
+  `pqcfile.py`, the TUI's PQC tab, the start page's `/pqc`): hosts, code and devices get the
+  exposure machines.toml (or the device list) gives them and sort by it as ranking does
+  (`priority.EXPOSURE_COLUMNS`; unknown with internal), a classical key exchange first.
+  `dt2dojo` writes `data/pqc.json` at most every 6 hours (`pqcfile.update`, same reads as
+  `vulnflow pqc`, `--no-pqc-file` skips it), in place like `data/fixes.json`; the page and
+  the TUI only read it, per team. `report pqc` keeps per-measure counts in
+  `report-state.json` (`pqc.facts`) and shows the change since the last one.
 - Crypto in code (#226 step 3; `deploy/forgejo/sbom.yml` with `CBOM=true`, `pqc.code_crypto`,
   `vulnflow pqc`, `report pqc`'s "Crypto in code"): cdxgen 13.9.0 (`-slim` binary, version
   and both sha256 pinned in the workflow, bumped by hand after the cooldown) with

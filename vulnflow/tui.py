@@ -1,6 +1,6 @@
 """Terminal UI: `vulnflow tui` (`./vulnflow.sh tui` passes the receiver's alert log in).
 
-Five tabs, read from the same places as the reports:
+Six tabs, read from the same places as the reports:
 
     1 Findings   open Dependency-Track findings of every team (active projects,
                  unsuppressed), with KEV marks; filter by team, severity and text;
@@ -15,6 +15,9 @@ Five tabs, read from the same places as the reports:
     4 Updates    check-updates (asks GitHub, so only when the tab is opened)
     5 Fixes      the open findings grouped by what to change and what that closes
                  (`vulnflow fixes`, vulnflow/fixes.py), from the Findings tab's rows
+    6 PQC        the post-quantum inventory from data/pqc.json (pqcfile.py, written by
+                 dt2dojo): what still uses a classical key exchange or key, most
+                 exposed first, as on the start page (pqc.attention_from_json)
 
 Triage (`m` on a finding, or on the findings selected with space) writes the same
 Dependency-Track analysis as `vulnflow ignore`, through `triage.apply_ignores`: Not
@@ -34,7 +37,7 @@ import curses
 import json
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -55,7 +58,7 @@ from .net import Http
 from .triage import ACCEPT_RESPONSES, apply_ignores, refresh_touched_metrics
 from .where import paths_of
 
-TABS = ("Findings", "Alerts", "Hosts", "Updates", "Fixes")
+TABS = ("Findings", "Alerts", "Hosts", "Updates", "Fixes", "PQC")
 ESC = 27
 ENTER_KEYS = (10, 13, curses.KEY_ENTER)
 HELP = (
@@ -362,6 +365,8 @@ class Sources:
     # why the last dt2dojo round held a finding back (#225, holdback.HeldRecord), "" if it
     # didn't: hidden like the clients' ones until `c`
     held: Callable[[FindingRow], str] = lambda r: ""
+    # PQC tab: the width -> lines (pqc_lines over data/pqc.json)
+    pqc: Callable[[int], list[str]] = lambda width: ["(not available)"]
 
 
 @dataclass
@@ -452,6 +457,8 @@ class App:
         if self.tab not in self.cache:
             if self.tab == 2:
                 self.cache[2] = self.src.hosts(width)
+            elif self.tab == 5:
+                self.cache[5] = [line[:width] for line in self.src.pqc(width)]
             elif self.tab == 4:
                 rows = self.triaged_rows()
                 lines = self.src.fixes(rows, width) if self.src.fixes else ["(not available)"]
@@ -545,7 +552,7 @@ class App:
         self.status = ""
         if k in (ord("q"), ord("Q")):
             return False
-        scroll = self.tab >= 2  # Hosts, Updates, Fixes scroll; Findings and Alerts move a cursor
+        scroll = self.tab >= 2  # Hosts, Updates, Fixes, PQC scroll; Findings and Alerts move a cursor
         if ord("1") <= k <= ord(str(len(TABS))):
             self.tab, self.pos, self.top = k - ord("1"), 0, 0
         elif k in (ord("j"), curses.KEY_DOWN):
@@ -949,6 +956,29 @@ def finding_details(
         except Exception as e:
             paths = [f"(could not read: {e})"]
         out += ["On disk (syft):", *(f"  {p}" for p in paths or ["  (no paths recorded)"])]
+    return out
+
+
+def pqc_lines(
+    doc: dict[str, Any] | None, problem: str, width: int, now: datetime | None = None
+) -> list[str]:
+    """The PQC tab: data/pqc.json's attention rows, most exposed first."""
+    from .pqc import attention_from_json
+    from .pqcfile import STALE_HOURS, age_hours
+
+    if doc is None:
+        return [problem or "data/pqc.json: not written yet (dt2dojo writes it every few hours)"]
+    age = age_hours(doc, now)
+    head = f"Post-quantum inventory as of {doc.get('at', '?')}"
+    if age is not None:
+        head += f" ({age:.1f} h ago{'; old: is dt2dojo running?' if age > STALE_HOURS else ''})"
+    rows = attention_from_json(doc)
+    out = [head, "most exposed first; a classical key exchange first (harvest now, decrypt later)", ""]
+    if not rows:
+        out.append("Nothing reported yet (crypto = true, CBOM=true, the device list's crypto column).")
+    for r in rows:
+        out.append(f"{r.exposure or '-':<14} {r.state:<23} {r.kind:<11} {r.team:<12} {r.project}")
+        out.append(f"{'':<14} {r.what}"[:width])
     return out
 
 

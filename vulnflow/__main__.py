@@ -1226,6 +1226,7 @@ def _tui(a: argparse.Namespace, inv: Inventory) -> int:
 
     tracker = DebianTracker(Path(a.data_dir))
     held = HeldRecord.load(Path(a.data_dir) / HELD_FILE)
+    from . import pqcfile
 
     def fixes(rows: list[tui.FindingRow], width: int) -> list[str]:
         from .fixes import FixLookup, group_fixes, text_lines
@@ -1253,6 +1254,7 @@ def _tui(a: argparse.Namespace, inv: Inventory) -> int:
                 fixes=fixes,
                 clients=client_projects(machines),
                 held=lambda r: held.reason(r.component_uuid, r.vuln_id, r.kev),
+                pqc=lambda width: tui.pqc_lines(*pqcfile.read(Path(a.data_dir) / pqcfile.FILE), width),
             )
         )
     )
@@ -1650,7 +1652,7 @@ def _pqc_report(a: argparse.Namespace, inv: Inventory) -> int:
 
     from . import report as rp
     from .machines import agent_project
-    from .pqc import code_crypto, device_crypto, host_crypto, readiness
+    from .pqc import code_crypto, device_crypto, host_crypto, readiness, weigh
 
     title = "Post-quantum readiness"
     if not env("DT_API_KEY"):
@@ -1674,14 +1676,17 @@ def _pqc_report(a: argparse.Namespace, inv: Inventory) -> int:
         seen, errors = [], [str(e)]
     if errors:  # a partial count would look like progress
         return _emit_report(a, [rp.error_section(title, "; ".join(errors)[:500])])
+    devices = device_crypto(machines.devices)
+    weigh(machines, hosts, code, devices)
     sections = [
         rp.pqc_section(seen, full=True, previous=previous),
-        rp.pqc_hosts_section(hosts),
-        rp.pqc_code_section(code),
-        rp.pqc_devices_section(device_crypto(machines.devices)),
+        rp.pqc_hosts_section(hosts, previous),
+        rp.pqc_code_section(code, previous),
+        rp.pqc_devices_section(devices, previous),
     ]
     if not a.no_save:
-        rp.update_state(state_file, {"pqc": rp.pqc_state(seen, date.today())})
+        state_now = rp.pqc_state(seen, date.today(), hosts, code, devices)
+        rp.update_state(state_file, {"pqc": state_now})
     return _emit_report(a, sections)
 
 
@@ -1718,6 +1723,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-fixes-file",
         action="store_true",
         help="skip writing data/fixes.json for the start page's fixes view (#216)",
+    )
+    d.add_argument(
+        "--no-pqc-file",
+        action="store_true",
+        help="skip writing data/pqc.json (every 6 hours) for the post-quantum views (#226)",
     )
     d.add_argument(
         "--no-kev-watch",
@@ -2429,6 +2439,16 @@ def main(argv: list[str] | None = None) -> int:
                 except Exception as err:  # the round's other work is done
                     fix_errors = [f"{type(err).__name__}: {err}"]
                 rep.errors += [f"fixes file: {msg}" for msg in fix_errors]
+            if not a.dry_run and not a.no_pqc_file:
+                from . import pqcfile
+
+                try:
+                    written, pqc_errors = pqcfile.update(inv, dt, data_dir, machines)
+                    if written:
+                        rep.done.append(f"pqc: {pqcfile.FILE} written for the start page and TUI")
+                except Exception as err:  # the round's other work is done
+                    pqc_errors = [f"{type(err).__name__}: {err}"]
+                rep.errors += [f"pqc file: {msg}" for msg in pqc_errors]
             if ranker.vectors is not None:
                 ranker.vectors.save()
             rep.print()
@@ -2735,6 +2755,7 @@ def main(argv: list[str] | None = None) -> int:
             host_lines,
             readiness,
             text_lines,
+            weigh,
         )
 
         if a.team and a.team not in inv.teams:
@@ -2749,6 +2770,7 @@ def main(argv: list[str] | None = None) -> int:
         hosts, host_errors = host_crypto(inv, dt, agent_project(machines), a.team, cache)
         code, code_errors = code_crypto(inv, dt, a.team, cache)
         devices = device_crypto(machines.devices, a.team)
+        weigh(machines, hosts, code, devices)
         errors += host_errors + code_errors
         if a.json:
             out = {

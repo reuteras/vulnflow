@@ -93,7 +93,11 @@ def agent_config(m: Machine, machines: Machines, inv: Inventory, dt_url: str) ->
         # older agents ignore it; the host project's scans and the containers scan use it
         **({"govulncheck": m.govulncheck} if m.govulncheck and (host_project or containers) else {}),
         # host crypto facts into the host project (#226 step 2); older agents ignore it
-        **({"crypto": {"cert_dirs": m.cert_dirs}} if m.crypto and host_project else {}),
+        **(
+            {"crypto": {"cert_dirs": m.cert_dirs, "tls_ports": m.tls_ports}}
+            if m.crypto and host_project
+            else {}
+        ),
     }
 
 

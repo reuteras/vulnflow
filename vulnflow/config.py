@@ -90,6 +90,7 @@ _MACHINE_KEYS = {
     "client",
     "crypto",
     "cert_dirs",
+    "tls_ports",
 }
 # who runs the containers scan: the agent's own user (docker through the docker group, the
 # user's own podman) or a second, root instance that scans only containers (root's podman
@@ -200,6 +201,9 @@ class Machine:
     # certificates under cert_dirs (absolute, read as the agent's user)
     crypto: bool = False
     cert_dirs: list[str] = field(default_factory=list)
+    # localhost ports whose TLS handshake the agent checks for a PQ hybrid group (off when
+    # empty: the one crypto check that connects, and only to 127.0.0.1)
+    tls_ports: list[int] = field(default_factory=list)
     context: AssetContext = AssetContext()  # of the host project (host:<name>)
     # per image name (or glob) running on it: the container projects' context
     images: dict[str, AssetContext] = field(default_factory=dict)
@@ -432,6 +436,7 @@ DEVICE_COLUMNS = (
 )
 DEVICE_CONTEXT = DEVICE_COLUMNS[7:13]  # the asset context columns
 DEVICE_CRYPTO_MAX = 20
+TLS_PORTS_MAX = 20  # the agent's TLS_PORTS_MAX
 _CRYPTO_USE_RE = re.compile(r"^[a-z][a-z0-9-]{0,19}$")
 _CRYPTO_ALG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9@._+-]{0,79}$")
 DEVICE_PARTS = {"o": "operating-system", "h": "device", "a": "application"}  # CPE part -> CycloneDX
@@ -648,6 +653,15 @@ def _machine(
             raise SystemExit(f"{where}: cert_dirs must be absolute paths, got {d!r}")
     if cert_dirs and not crypto:
         raise SystemExit(f"{where}: cert_dirs needs crypto = true")
+    tls_ports = settings.get("tls_ports") or []
+    if not isinstance(tls_ports, list) or not all(
+        isinstance(p, int) and not isinstance(p, bool) and 0 < p < 65536 for p in tls_ports
+    ):
+        raise SystemExit(f"{where}: tls_ports must be a list of port numbers")
+    if len(tls_ports) > TLS_PORTS_MAX:
+        raise SystemExit(f"{where}: tls_ports: at most {TLS_PORTS_MAX}")
+    if tls_ports and not crypto:
+        raise SystemExit(f"{where}: tls_ports needs crypto = true")
     if crypto and not [x for x in scans if x != "containers"]:
         raise SystemExit(f"{where}: crypto needs a host scan (the facts go into host:{name})")
     images: dict[str, AssetContext] = {}
@@ -674,6 +688,7 @@ def _machine(
         client=client,
         crypto=crypto,
         cert_dirs=[str(d) for d in cert_dirs],
+        tls_ports=sorted(set(tls_ports)),
         context=_context(settings, where),
         images=images,
         packages=packages,

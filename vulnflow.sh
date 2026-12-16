@@ -564,6 +564,11 @@ glue_compose() {
     die "data/fixes.json is a directory (left by an old bind mount?); remove it if empty"
   [[ -e data/fixes.json ]] || : >data/fixes.json
   chmod 660 data/fixes.json
+  # the post-quantum view (#226): dt2dojo rewrites it in place every few hours
+  [[ -d data/pqc.json ]] &&
+    die "data/pqc.json is a directory (left by an old bind mount?); remove it if empty"
+  [[ -e data/pqc.json ]] || : >data/pqc.json
+  chmod 660 data/pqc.json
   # findings dt2dojo held back (#225): rewritten in place every round, read by the host's
   # report, priorities and TUI
   [[ -d data/held-back.json ]] &&

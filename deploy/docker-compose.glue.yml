@@ -43,7 +43,8 @@ services:
   # Triage from a phone (#198): it reads findings with its read-only DT key and appends
   # people's decisions to data/triage-requests.jsonl (the operator's file, group-writable
   # like the ledger), which dt2dojo applies with the maintenance key. It never writes to DT.
-  # The fixes view (#216) reads data/fixes.json, which dt2dojo writes every round.
+  # The fixes view (#216) reads data/fixes.json, which dt2dojo writes every round, and the
+  # post-quantum view (#226) data/pqc.json, which dt2dojo writes every few hours.
   web:
     <<: *common
     build:
@@ -54,6 +55,7 @@ services:
       - ../inventory:/app/inventory:ro
       - ../data/triage-requests.jsonl:/app/queue/triage-requests.jsonl
       - ../data/fixes.json:/app/fixes/fixes.json:ro
+      - ../data/pqc.json:/app/fixes/pqc.json:ro
     group_add: ["${VULNFLOW_GID:?set by vulnflow.sh}"]
     environment:
       OPENCVE_URL: ${OPENCVE_URL:-http://localhost}
@@ -73,6 +75,7 @@ services:
       VULNFLOW_INVENTORY: /app/inventory/inventory.toml
       VULNFLOW_TRIAGE_QUEUE: /app/queue/triage-requests.jsonl
       VULNFLOW_FIXES_FILE: /app/fixes/fixes.json
+      VULNFLOW_PQC_FILE: /app/fixes/pqc.json
       # read-only DT key for the dry runs; DT_WEB_URL comes with docker-compose.glue-dtrack.yml
       DT_WEB_API_KEY: ${DT_WEB_API_KEY:-}
     ports:
@@ -101,6 +104,8 @@ services:
       - ../data/triage-requests.jsonl:/app/data/triage-requests.jsonl
       # the fixes for the start page (#216), rewritten in place every round
       - ../data/fixes.json:/app/data/fixes.json
+      # the post-quantum inventory for the start page and the TUI (#226), in place
+      - ../data/pqc.json:/app/data/pqc.json
       # the findings it held back (#225), rewritten in place, read by the host's views
       - ../data/held-back.json:/app/data/held-back.json
     group_add: ["${VULNFLOW_GID:?set by vulnflow.sh}"]

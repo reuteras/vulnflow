@@ -83,8 +83,10 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
   - Post-quantum readiness (`vulnflow/pqc.py`): versions from the SBOMs only, no lookup per
     product or host; a new rule in `LIBRARIES` names the release notes it was checked against.
     Host crypto facts (agent `add_crypto`, `crypto = true`): read as the agent's user, nothing
-    connects anywhere, never a private key (a file with one in it is skipped whole), never in
-    the root instance; the server reads them only from an agent's own host project.
+    connects anywhere except `tls_ports` (off by default: one handshake per listed port to
+    127.0.0.1, never another address, nothing sent), never a private key (a file with one in
+    it is skipped whole), never in the root instance; the server reads them only from an
+    agent's own host project. `data/pqc.json` is rewritten **in place**.
     cdxgen (crypto in code): only in the Forgejo workflow, exact version and sha256, never
     with the DT key in its step, never with installs on. Device crypto (`devices.csv`'s
     `crypto` column): by hand only, nothing scans or connects to a device.
