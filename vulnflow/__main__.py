@@ -1362,10 +1362,16 @@ def _fix_paths(dt: DependencyTrack) -> Callable[[Any], list[str]]:
 
 
 def _fixes(a: argparse.Namespace, inv: Inventory) -> int:
-    """`fixes`: open findings grouped by what to change (vulnflow/fixes.py)."""
+    """`fixes`: open findings grouped by what to change (vulnflow/fixes.py), then the
+    images to slim: packages their containers never loaded (#225, the last dt2dojo round's
+    held-back.json)."""
+    from datetime import date
+
     from .debian import DebianTracker
     from .findrows import load_findings
     from .fixes import FixLookup, group_fixes, text_lines
+    from .holdback import FILE as HELD_FILE
+    from .holdback import HeldRecord, slim_lines, slimming
     from .ranking import VECTOR_FILE, VectorCache
 
     if a.team and a.team not in inv.teams:
@@ -1382,13 +1388,20 @@ def _fixes(a: argparse.Namespace, inv: Inventory) -> int:
     lookup = FixLookup(dt, DebianTracker(Path(a.data_dir)), OSV() if a.osv else None)
     fx = group_fixes(rows, lookup, lambda r: r.kev)
     fx.errors[:0] = errors
+    held = HeldRecord.load(Path(a.data_dir) / HELD_FILE)
+    slim = slimming(held.images, held.entries, date.today()).for_team(a.team or "")
     if a.json:
         out = fx.to_json()
         out["fixes"] = out["fixes"][: a.top] if a.top else out["fixes"]
+        out["slimming"] = [i.to_json() for i in slim.images]
         print(json.dumps(out, indent=2))
     else:
         for line in text_lines(fx, a.top, _fix_paths(dt) if a.paths else None):
             print(line)
+        for line in slim_lines(slim, a.top):
+            print(line)
+        if held.problem:
+            print(f"  warning {held.problem}", file=sys.stderr)
     return 1 if fx.errors else 0
 
 

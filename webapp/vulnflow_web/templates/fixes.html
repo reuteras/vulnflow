@@ -68,6 +68,28 @@
 {{ fixlist(v.rest) }}
 {% if v.rest_more %}<p>… and {{ v.rest_more }} more: <code>python3 -m vulnflow fixes</code> lists all.</p>{% endif %}
 
+{% if v.slim or v.slim_counts.unjudged or v.slim_counts.sampling %}
+<h3>Slim an image ({{ v.slim|length + v.slim_more }})</h3>
+<p class="url">Packages the image's containers never loaded in 7+ days of samples. Removing them, or a slimmer base image, closes their findings for real. Those findings are held back from DefectDojo, so they are not among the fixes above.</p>
+<ul class="findings">
+{% for i in v.slim %}
+<li><div class="card">
+  <span><span class="badge">remove</span><span class="badge">{{ i.findings }} finding(s)</span></span>
+  <strong>{% if i.url %}<a href="{{ i.url }}">{{ i.image }}</a>{% else %}{{ i.image }}{% endif %}</strong>
+  {% for p in i.packages %}<span>{{ p.name }}: {{ p.findings }} finding(s)</span>{% endfor %}
+  <span class="url">{{ i.team }} · {{ i.never }} of {{ i.judged }} packages with a shared library never loaded</span>
+  {% if i.quiet %}
+  <details><summary>Never loaded, no findings ({{ i.never - i.packages|length }})</summary>
+  <p>{{ i.quiet|join(", ") }}{% if i.never - i.packages|length > i.quiet|length %} and {{ i.never - i.packages|length - i.quiet|length }} more{% endif %}</p>
+  </details>
+  {% endif %}
+</div></li>
+{% endfor %}
+</ul>
+{% if v.slim_more %}<p>… and {{ v.slim_more }} more: <code>python3 -m vulnflow fixes</code> lists all.</p>{% endif %}
+{% if v.slim_counts.unjudged or v.slim_counts.sampling %}<p class="url">Not judged: {{ v.slim_counts.unjudged }} image(s) (a healthcheck that runs another program, or rootless podman); still sampling: {{ v.slim_counts.sampling }}.</p>{% endif %}
+{% endif %}
+
 {% if v.waiting %}
 <h3>Nothing to do yet</h3>
 <ul>{% for name, n in v.waiting %}<li>{{ n }}: {{ name }}</li>{% endfor %}</ul>

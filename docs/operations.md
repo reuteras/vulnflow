@@ -230,13 +230,19 @@ for the team that owns it. Its first line counts them all (for the SOC): images 
 packages never loaded, findings held back, and the images not judged (a healthcheck that
 runs another program, rootless podman) or still sampling.
 
+The same list is a fix of its own kind, "remove from image": `python3 -m vulnflow fixes`
+ends with a **Slim an image** block (per image, the packages with findings first, with
+their package URLs, then the never-loaded packages without findings; `--team` narrows
+it, `--json` has it as `slimming`), and the start page's `/fixes` shows it for your
+teams' images with a link to the image's Dependency-Track project.
+
 ### Fixes on the start page
 
 `https://<VULNFLOW_TS_HOST>/fixes` shows [what to fix first](#what-to-fix-first) for your
 teams: the fixes that close a P1/P2 or KEV finding, the P1/P2 or KEV findings no fix
 closes, the lower-priority fixes (up to 50; `python3 -m vulnflow fixes` lists all) and how
-many findings wait for somebody else. A fix shared with another team shows only your
-team's places and findings. The list is what the last `dt2dojo` round wrote to
+many findings wait for somebody else, and the [images to slim](#findings-held-back). A fix
+shared with another team shows only your team's places and findings. The list is what the last `dt2dojo` round wrote to
 `data/fixes.json` ("as of …"), so it is at most 30 minutes old; older than two hours, the
 page asks whether `dt2dojo` is running. Clients' findings that are neither KEV nor P1 and
 [held-back findings](#findings-held-back) are left out, as in the reports. `dt2dojo --no-fixes-file` skips writing it.

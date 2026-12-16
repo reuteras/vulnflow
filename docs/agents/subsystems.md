@@ -92,6 +92,8 @@ listed there apply; this file explains them.
   and the image's OCI labels, which the agent keeps in its `vulnflow-image` data component)
   and to our tools (built by `fixes_view.Tools` from the page's browser-facing URLs). Never
   fetch anything to find a link; a label is shown only as an absolute http(s) URL.
+  "Slim an image" (#225) is the remove-from-image kind of fix, from `data/held-back.json`
+  (below); its findings were held back, so they are never in `fixes` too.
 - Go reachability (#211, `docs/reachability.md`): with `govulncheck = "<path>"` on a host in
   `machines.toml`, the agent's `go_check` runs govulncheck on each Go binary (offline, against
   the whole vulndb zip cached a day; never its online mode, which asks per module) and adds
@@ -150,7 +152,8 @@ listed there apply; this file explains them.
   agent's own project (`machines.agent_project`, as go-reach): 7 days, 3
   samples, never `unjudged`; a Debian package only with the tracker loaded). Debian's
   `end-of-life` is never held back for any reason: those findings are to be handled or
-  accepted. The file's `images` feed the report's daily slimming section. KEV
+  accepted. The file's `images` feed the slimming (`holdback.slimming`): the report's daily
+  section, `vulnflow fixes`' "Slim an image" block and `fixes.json`'s `slimming` for `/fixes`. KEV
   (id or alias) is never held back, and without a ranker nothing is. Every finding is
   ranked there once for the team, so finding-watch's record stays complete. The re-import
   then closes a held-back finding that was open in DefectDojo; `dojo_tiers.apply_tiers`

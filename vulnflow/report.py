@@ -980,63 +980,36 @@ def machines_section(
 # ---- slimming (#225 phase 3) ----------------------------------------------------------
 
 
-def _package_name(purl: str) -> str:
-    """`pkg:deb/debian/libcurl4t64@8.14.1-2` -> `libcurl4t64`."""
-    return purl.rsplit("/", 1)[-1].split("@", 1)[0]
-
-
 def slimming_section(
     images: dict[str, dict[str, Any]], entries: dict[str, dict[str, str]], today: date
 ) -> Section:
     """Per image (from the last dt2dojo round's held-back.json): the packages with a shared
     library that no sample saw loaded for NOT_LOADED_DAYS, those with held-back findings
     first: candidates to remove from the image. Its first line is the count for the SOC."""
-    from .holdback import NOT_LOADED_DAYS, Loaded
+    from .holdback import NOT_LOADED_DAYS, package_name, slimming
 
     s = Section(f"Slimming: packages the containers never loaded ({NOT_LOADED_DAYS}+ days)")
-    held: dict[str, Counter[str]] = {}
-    for e in entries.values():
-        if e.get("reason") == "not-loaded" and e.get("package"):
-            held.setdefault(str(e.get("project_uuid")), Counter())[str(e["package"])] += 1
-    rows: list[tuple[tuple[str, int, str], list[str]]] = []
-    unjudged = sampling = never_total = 0
-    for uuid, e in images.items():
-        loaded = Loaded.from_json(e)
-        if loaded.unjudged:
-            unjudged += 1
-            continue
-        if not loaded.long_enough(today):
-            sampling += 1
-            continue
-        never_total += len(loaded.never)
-        if not loaded.never:
-            continue
-        mine = held.get(uuid, Counter())
-        names = ", ".join(
-            f"{_package_name(pkg)} ({n})" for pkg, n in sorted(mine.items(), key=lambda kv: -kv[1])
-        )
-        label = code(f"{e.get('project', '?')}@{e.get('version', '')}")
-        rows.append(
-            (
-                (str(e.get("team", "")), -sum(mine.values()), label),
-                [str(e.get("team", "")), label, f"{len(loaded.never)} of {loaded.judged}",
-                 str(sum(mine.values())), names or "-"],
-            )
-        )  # fmt: skip
-    judged = len(images) - unjudged - sampling
-    findings = sum(sum(c.values()) for c in held.values())
+    slim = slimming(images, entries, today)
     s.blocks.append(
         Para(
-            f"{judged} image(s) judged: {never_total} package(s) never loaded, {findings} "
-            f"finding(s) held back as not loaded. Not judged: {unjudged} (a healthcheck that "
-            f"runs another program, or rootless podman); still sampling: {sampling}."
+            f"{slim.judged} image(s) judged: {slim.never} package(s) never loaded, {slim.findings} "
+            f"finding(s) held back as not loaded. Not judged: {slim.unjudged} (a healthcheck that "
+            f"runs another program, or rootless podman); still sampling: {slim.sampling}."
         )
     )
-    if rows:
+    if slim.images:
+        rows = sorted(
+            (
+                (i.team, -i.findings, code(i.label)),
+                [i.team, code(i.label), f"{i.never} of {i.judged}", str(i.findings),
+                 ", ".join(f"{package_name(p)} ({n})" for p, n in i.packages) or "-"],
+            )
+            for i in slim.images
+        )  # fmt: skip
         _table(
             s,
             ["Team", "Image", "Never loaded", "Findings held back", "Packages with findings"],
-            [r for _, r in sorted(rows)],
+            [r for _, r in rows],
         )
     return s
 

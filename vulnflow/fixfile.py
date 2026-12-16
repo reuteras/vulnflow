@@ -24,10 +24,23 @@ only their teams' places:
                       "source": "NVD", "links": [...],
                       "teams": {"sysadm": ["host:web1@13"]}}],
      "waiting": {"Debian has no fix yet": {"sysadm": 12}},
+     "slimming": {"images": [{"project_uuid": "<DT project uuid>",
+                              "image": "container:ghcr.io/x/app@1.2+web1", "team": "dev",
+                              "judged": 40, "never": 12, "findings": 9,
+                              "packages": [["libxml2", "pkg:deb/debian/libxml2@2.9.14", 7]],
+                              "quiet": ["libgdbm6", ...]}],
+                   "counts": {"dev": {"judged": 3, "unjudged": 1, "sampling": 0}}},
      "errors": []}
 
 `without_fix` is what the reports call P1/P2 or KEV findings without a fix
 (`Fixes.urgent_without_fix`), one entry per vulnerability and component version.
+
+`slimming` (#225 phase 3) is the "remove from image" kind of fix: per image, the packages
+its containers never loaded (`holdback.slimming`, from the round's `data/held-back.json`),
+with the findings each one carries that were held back as `not-loaded`, most first;
+`quiet` names the other never-loaded packages (at most `holdback.SLIM_QUIET_MAX`). Those
+findings are not in `fixes`: the round didn't forward them. `counts` says per team how
+many images were judged, not judged and still sampling. An addition to format 1.
 
 `links` say where the component is made (`purllinks`): from the package URLs, and
 for an image from its name and the OCI labels the agent keeps in its `vulnflow-image`
@@ -49,10 +62,13 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import purllinks
 from .fixes import Fix, Fixes
+
+if TYPE_CHECKING:
+    from .holdback import Slimming
 
 FILE = "fixes.json"
 FORMAT = 1
@@ -152,6 +168,7 @@ def snapshot(
     at: datetime,
     tracker_age: float | None,
     labels: ImageLabels | None = None,
+    slim: Slimming | None = None,
 ) -> dict[str, Any]:
     """The file's content (see the module docstring)."""
     bucket_of = {id(r): name for name, rows in fx.waiting.items() for r in rows}
@@ -193,7 +210,20 @@ def snapshot(
         "fixes": [_fix(g, labels) for g in fx.groups],
         "without_fix": without[:WITHOUT_FIX_MAX],
         "waiting": waiting,
+        "slimming": _slimming(slim),
         "errors": fx.errors[:20],
+    }
+
+
+def _slimming(slim: Slimming | None) -> dict[str, Any]:
+    if slim is None:
+        return {"images": [], "counts": {}}
+    return {
+        "images": [i.to_json() for i in slim.images],
+        "counts": {
+            t: {k: n.get(k, 0) for k in ("judged", "unjudged", "sampling")}
+            for t, n in sorted(slim.by_team.items())
+        },
     }
 
 
@@ -242,7 +272,7 @@ def update(
     from .compliance import client_projects, is_hidden
     from .fixes import FixLookup, group_fixes
     from .holdback import FILE as HELD_FILE
-    from .holdback import HeldRecord
+    from .holdback import HeldRecord, slimming
     from .report import collect_findings
 
     errors: list[str] = []
@@ -267,7 +297,9 @@ def update(
         ranker.vectors.save()  # the records read for the fixes, for the next round
     age = getattr(tracker, "age_days", None)
     label_errors: list[str] = []
-    doc = snapshot(fx, is_kev, now or datetime.now(UTC), age, image_labels(dt, label_errors))
+    at = now or datetime.now(UTC)
+    slim = slimming(held.images, held.entries, at.date())  # remove from image (#225)
+    doc = snapshot(fx, is_kev, at, age, image_labels(dt, label_errors), slim)
     if label_errors:  # links are a convenience: say so once, keep the round going
         doc["errors"] = [
             *doc["errors"],
