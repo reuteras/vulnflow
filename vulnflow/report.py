@@ -1264,7 +1264,7 @@ def pqc_code_section(projects: list[PqcCode], previous: dict[str, Any] | None = 
     s.blocks.append(
         Para(
             "From cdxgen in the repositories' SBOM workflow (`CBOM=true`): the algorithms the "
-            "code calls. A hint, not an inventory: cdxgen 13.9.0 reads JS/TS sources only."
+            "code calls. A hint, not an inventory: in our tests cdxgen 13.10.0 found them in JS/TS only."
         )
     )
     if not projects:

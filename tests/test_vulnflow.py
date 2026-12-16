@@ -14379,11 +14379,11 @@ def _workflow_merge_script() -> str:
 
 def test_forgejo_workflow_pins_cdxgen_and_keeps_the_key_out_of_its_step():
     text = (ROOT / "deploy" / "forgejo" / "sbom.yml").read_text()
-    assert "CDXGEN_VERSION: v13.9.0" in text
+    assert "CDXGEN_VERSION: v13.10.0" in text
     assert "cdxgen-linux-${arch}-slim" in text and "sha256sum --strict -c -" in text
     for digest in (
-        "a4e24b689e7ab66b99297e14ca373c85751d581807005db5ba5bc0e92b4d968f",  # amd64-slim
-        "17e0953aeeb7e23ca20cc9106a19febc25d37f7c5b5ec484b19776f06d895333",  # arm64-slim
+        "0f2ff148d33a978058b202bd21ea467ce3aaf5a8ba662b86599b6967e8da954f",  # amd64-slim
+        "89c8c1906a253b7d6292227113a63127480556f294205b51e5f203c1a26b4ebe",  # arm64-slim
     ):
         assert digest in text
     scan = text.split("- name: Find crypto in the code", 1)[1].split("- name:", 1)[0]
@@ -14415,18 +14415,24 @@ def test_forgejo_workflow_merges_cdxgen_crypto_into_the_sbom(tmp_path):
         asset("rsa", "crypto/algorithm/rsa@2.5.8.1.1-4096", "c.js:3:3"),
         asset("sha-256", "no-at-sign", "d.js:4:4"),
         {"type": "library", "name": "jsonwebtoken", "version": "9.0.2"},
+        {"type": "cryptographic-asset", "name": "private-key@index.js:2:0",
+         "bom-ref": "crypto/related-crypto-material/private-key/js:index.js:2:0",
+         "cryptoProperties": {"assetType": "related-crypto-material"}},  # 13.10: not kept
+        {"type": "cryptographic-asset", "name": "RSA-2048", "bom-ref": "crypto/algorithm/RSA-2048@1.2",
+         "properties": [{"name": "cdx:crypto:pqc:source", "value": "x" * 1500}]},
     ]}))  # fmt: skip
     r = subprocess.run(  # noqa: S603 - node on our own script and files
         [node, "-", str(sbom), str(cbom)], input=_workflow_merge_script(),
         capture_output=True, text=True, timeout=60, check=True,
     )  # fmt: skip
-    assert r.stdout.strip() == "added 3 cryptographic asset(s) from cdxgen"
+    assert r.stdout.strip() == "added 4 cryptographic asset(s) from cdxgen"
     out = json.loads(sbom.read_text())
     assert out["specVersion"] == "1.6"
     got = {(c["name"], c.get("version")): c for c in out["components"]}
     # one per name and version (DT merges by those), the library from cdxgen not added
-    assert sorted(got) == [("lib", "1"), ("rsa", "2.5.8.1.1-2048"), ("rsa", "2.5.8.1.1-4096"),
-                           ("sha-256", "2.5.8.1.1")]  # fmt: skip
+    assert sorted(got) == [("RSA-2048", "1.2"), ("lib", "1"), ("rsa", "2.5.8.1.1-2048"),
+                           ("rsa", "2.5.8.1.1-4096"), ("sha-256", "2.5.8.1.1")]  # fmt: skip
+    assert len(got[("RSA-2048", "1.2")]["properties"][0]["value"]) == 1000  # DT's limit
     rsa = got[("rsa", "2.5.8.1.1-2048")]
     assert rsa["bom-ref"] == "cbom:rsa@2.5.8.1.1-2048"
     assert [p["value"] for p in rsa["properties"]] == ["a.js:1:1", "b.js:2:2"]  # no internal:

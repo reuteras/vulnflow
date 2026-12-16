@@ -500,7 +500,7 @@ def host_lines(hosts: list[HostCrypto]) -> list[str]:
 # cdxgen's `--include-crypto` in the Forgejo workflow (deploy/forgejo/sbom.yml, CBOM=true)
 # adds the algorithms the code uses as cryptographic-asset components to the project's SBOM,
 # named as cdxgen names them (rsa, aes256-GCM, sha-256, hmacWithSHA256), version = OID and
-# parameter set. A hint, not an inventory: cdxgen 13.9.0 finds them in JS/TS sources only.
+# parameter set. A hint, not an inventory: cdxgen 13.10.0 found them in JS/TS sources only in our tests.
 # Only names are read (no property call per component). The classification is by name:
 PQ_ALGORITHMS = ("ml-kem", "mlkem", "kyber", "ml-dsa", "mldsa", "dilithium", "slh-dsa",
                  "slhdsa", "sphincs", "fn-dsa", "falcon", "sntrup", "frodo", "hqc")  # fmt: skip

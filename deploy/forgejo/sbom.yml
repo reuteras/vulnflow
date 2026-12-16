@@ -7,8 +7,8 @@
 #   secret    DT_API_KEY  content of data/ci/<name>/key (`python3 -m vulnflow ci-key <name>`)
 #   variable  DT_URL      https://<vulnflow-host>.<tailnet>.ts.net:8180 (printed by ci-key)
 #   variable  DT_TEAM     owning team: sysadm, users or dev (default dev)
-#   variable  CBOM        true: also inventory the code's crypto with cdxgen (#226; JS/TS
-#                         only in 13.9.0), added to the same SBOM. A hint, not a full list.
+#   variable  CBOM        true: also inventory the code's crypto with cdxgen (#226; in our
+#                         tests of 13.10.0 only JS/TS), added to the same SBOM. A hint.
 #
 # The project is <repository name> in Dependency-Track, version `git describe --tags
 # --always`, tags team-<team>, kind-app and ci-forgejo. The daily run keeps the newest
@@ -76,12 +76,12 @@ jobs:
         env:
           # bump by hand, the version and both sha256 together (the release's
           # cdxgen-linux-<arch>-slim.sha256 files), after the 7-day cooldown
-          CDXGEN_VERSION: v13.9.0
+          CDXGEN_VERSION: v13.10.0
         run: |
           set -eu
           case "$(uname -m)" in
-            x86_64) arch=amd64 sum=a4e24b689e7ab66b99297e14ca373c85751d581807005db5ba5bc0e92b4d968f ;;
-            aarch64 | arm64) arch=arm64 sum=17e0953aeeb7e23ca20cc9106a19febc25d37f7c5b5ec484b19776f06d895333 ;;
+            x86_64) arch=amd64 sum=0f2ff148d33a978058b202bd21ea467ce3aaf5a8ba662b86599b6967e8da954f ;;
+            aarch64 | arm64) arch=arm64 sum=89c8c1906a253b7d6292227113a63127480556f294205b51e5f203c1a26b4ebe ;;
             *) echo "::error::no cdxgen build for $(uname -m)"; exit 1 ;;
           esac
           tmp="$(mktemp -d)"
@@ -147,6 +147,10 @@ jobs:
           const byKey = new Map();
           for (const c of cbom.components || []) {
             if (c.type !== "cryptographic-asset" || !c.name) continue;
+            // algorithms only: cdxgen 13.10 also lists the keys the code makes, named
+            // after the source line (private-key@index.js:2:0), which churn on every edit
+            const assetType = (c.cryptoProperties || {}).assetType || "algorithm";
+            if (assetType !== "algorithm") continue;
             // Dependency-Track 5.2.2 merges components with the same name and version:
             // cdxgen leaves the version empty, so use the OID and parameter set from its
             // bom-ref (crypto/algorithm/rsa@2.5.8.1.1-2048).
@@ -155,7 +159,10 @@ jobs:
             const oid = (c.cryptoProperties || {}).oid || "";
             const version = String(c.version || (at > 0 ? ref.slice(at + 1) : oid) || "unknown");
             const key = `${c.name}@${version}`;
-            const props = (c.properties || []).filter((p) => !String(p.name).startsWith("internal:"));
+            // DT 5.2.2 keeps 1024 characters per property value
+            const props = (c.properties || [])
+              .filter((p) => !String(p.name).startsWith("internal:"))
+              .map((p) => ({ ...p, value: String(p.value ?? "").slice(0, 1000) }));
             const kept = byKey.get(key);
             if (kept) {
               kept.properties.push(...props.filter((p) => p.name === "cdx:crypto:sourceLocation"));

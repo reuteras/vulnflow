@@ -238,15 +238,17 @@ listed there apply; this file explains them.
   the TUI only read it, per team. `report pqc` keeps per-measure counts in
   `report-state.json` (`pqc.facts`) and shows the change since the last one.
 - Crypto in code (#226 step 3; `deploy/forgejo/sbom.yml` with `CBOM=true`, `pqc.code_crypto`,
-  `vulnflow pqc`, `report pqc`'s "Crypto in code"): cdxgen 13.9.0 (`-slim` binary, version
+  `vulnflow pqc`, `report pqc`'s "Crypto in code"): cdxgen 13.10.0 (`-slim` binary, version
   and both sha256 pinned in the workflow, bumped by hand after the cooldown) with
   `--include-crypto --no-install-deps`, in a step without the DT key, secure mode unless
   root; a node script merges its `cryptographic-asset` components into syft's SBOM (version
-  = OID and parameter set from the bom-ref, one per name and version, `internal:*`
-  properties dropped). The server reads only component names from the lists `readiness`
+  = OID and parameter set from the bom-ref, one per name and version, algorithms only
+  (13.10's key entries named after source lines are dropped), `internal:*` properties
+  dropped, values cut at 1000 characters). The server reads only component names from the lists `readiness`
   already fetched (no property call) and classifies them by name (`pqc.algorithm_class`:
-  PQ first, then public-key algorithms Shor breaks, the rest "other"). A hint, JS/TS only
-  in 13.9.0. `code_crypto` skips `host:` and `net:` projects.
+  PQ first, then public-key algorithms Shor breaks, the rest "other"). A hint: JS/TS only in
+  our tests of 13.10.0 (its Python and Go analysis needs atom, which the slim binary run
+  didn't manage). `code_crypto` skips `host:` and `net:` projects.
 - Device crypto (#226 step 5; the device list's optional `crypto` column, `config._device_crypto`,
   `devices.crypto_component`, `pqc.device_crypto`, `vulnflow pqc`, `report pqc`'s "Device
   crypto"): `<use>=<algorithm>` entered by hand, nothing scans or looks up a device. Uploaded
