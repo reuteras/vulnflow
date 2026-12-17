@@ -66,6 +66,10 @@ updates:
     cooldown:
       default-days: 7
     groups:
+      # the uv binary image (ghcr.io/astral-sh/uv); auto-merged
+      uv-image:
+        patterns:
+          - "*astral-sh/uv"
       docker-deps:
         patterns:
           - "*"
@@ -78,6 +82,10 @@ updates:
     cooldown:
       default-days: 7
     groups:
+      # the uv binary image (ghcr.io/astral-sh/uv); auto-merged
+      uv-image:
+        patterns:
+          - "*astral-sh/uv"
       docker-deps:
         patterns:
           - "*"
