@@ -5,7 +5,7 @@
 # the OpenSSL they link arrive; `UV_PYTHON` holds the minor. python-build-standalone targets
 # an old glibc and links its own OpenSSL, SQLite, zlib, etc. statically, so it runs on the
 # Wolfi runtime below.
-FROM ghcr.io/astral-sh/uv:0.13.16@sha256:492bbd8e3e2c99944a4c1d7b27710e89394d969552b744997797029223094c09 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.17@sha256:8378047194bd6f361220fb1a9af9cebb3f348ae967f2c7d5997d47fc3dd64fe9 AS uv
 
 FROM docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS build
 ENV UV_PYTHON=3.15 \
