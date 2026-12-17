@@ -1,7 +1,8 @@
 ---
 # Template from dev-docs: copy to .github/workflows/dependabot-automerge.yml.
 # Turns on auto-merge for Dependabot PRs that update GitHub Actions,
-# pre-commit hooks or the uv dev group (package-dev-deps). GitHub merges once
+# pre-commit hooks, the uv dev group (package-dev-deps) or the uv image
+# (uv-image, in any Dockerfile directory). GitHub merges once
 # the required checks pass. Before adding it, the repo needs the required
 # check "Checks passed" and allow_auto_merge / delete_branch_on_merge; see
 # docs/github.md.
@@ -23,7 +24,9 @@ jobs:
       github.event.pull_request.user.login == 'dependabot[bot]' && (
       startsWith(github.head_ref, 'dependabot/github_actions/') ||
       startsWith(github.head_ref, 'dependabot/pre_commit/') ||
-      startsWith(github.head_ref, 'dependabot/uv/package-dev-deps-'))
+      startsWith(github.head_ref, 'dependabot/uv/package-dev-deps-') || (
+      startsWith(github.head_ref, 'dependabot/docker/') &&
+      contains(github.head_ref, '/uv-image-')))
     permissions:
       contents: write # the merge itself
       pull-requests: write # enabling auto-merge on the PR
