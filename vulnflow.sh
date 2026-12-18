@@ -303,8 +303,9 @@ opencve_pin_celery() {
 # in later 5.2 LTS patch releases. The webserver image also takes requirements.txt from a
 # git clone made during the build, and pip refuses a second, conflicting == pin, so patch
 # the local Dockerfile to upgrade Django in a second pip install after upstream's. Skipped
-# once upstream's requirements.txt pins this version or newer.
-OPENCVE_DJANGO_PIN="5.2.19"
+# once upstream's requirements.txt pins this version or newer. The clone keeps the patched
+# Dockerfile (clone_or_update doesn't reset it), so a bumped pin replaces the earlier one.
+OPENCVE_DJANGO_PIN="5.2.20"
 opencve_pin_django() {
   local df="$UP/opencve/web/Dockerfile" req="$UP/opencve/web/requirements.txt" up
   local line='python3 -m pip install -r opencve/web/requirements.txt'
@@ -315,6 +316,8 @@ opencve_pin_django() {
     return
   fi
   grep -qF "$line && python3 -m pip install django==$OPENCVE_DJANGO_PIN" "$df" && return
+  sed -i.bak -E "s#^(RUN $line) && python3 -m pip install django==[0-9.]+\$#\\1#" "$df"
+  rm -f "$df.bak"
   grep -q "^RUN $line\$" "$df" \
     || die "OpenCVE web/Dockerfile changed; update opencve_pin_django in vulnflow.sh"
   sed -i.bak "s#^RUN $line\$#& \\&\\& python3 -m pip install django==$OPENCVE_DJANGO_PIN#" "$df"
