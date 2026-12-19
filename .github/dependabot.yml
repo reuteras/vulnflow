@@ -117,7 +117,7 @@ updates:
           - "*"
 
   - package-ecosystem: "docker"
-    directory: "/.github/osv-scanner"
+    directory: "/ci/osv-scanner"
     schedule:
       interval: "daily"
     cooldown:
