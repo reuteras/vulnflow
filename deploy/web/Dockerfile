@@ -32,7 +32,7 @@ RUN set -eu; \
         "$py"/lib/python3.*/idlelib "$py"/lib/python3.*/tkinter \
         "$py"/lib/python3.*/turtledemo "$py"/lib/python3.*/lib-dynload/_tkinter.*
 
-FROM cgr.dev/chainguard/glibc-dynamic:latest@sha256:1b4cf2ab0f4b5757fa656026cc2aec75a823fd535f22aca7dc55249ffc3ed4d2
+FROM cgr.dev/chainguard/glibc-dynamic:latest@sha256:b5a44dcc898ff8303843118ace1c0ff7be53b260915e3fae8a38112528de4c22
 # The venv's python is a symlink to the interpreter, so both keep their paths.
 COPY --from=build /python /python
 COPY --from=build /venv /venv
