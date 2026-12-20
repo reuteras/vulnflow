@@ -5,16 +5,9 @@
 # check fails again, so the entry is looked at again (bump the binary, or renew with a
 # reason). Remove an entry as soon as a release with the fix is adopted.
 
-# cosign (deploy/Dockerfile, COSIGN_VERSION 3.1.6): every cosign release up to v3.1.6
-# (2026-11-25) pins klauspost/compress v1.20.1 and is built with Go 1.27.3.
-
-[[IgnoredVulns]]
-id = "GO-2026-6865"
-effectiveUntil = 2027-01-15
-reason = """klauspost/compress 1.20.1 in the cosign binary: a panic on malformed zstd \
-frames (fse/huff0). vulnflow runs only `cosign verify-blob` on a downloaded SBOM and its \
-bundle, which decompresses no zstd; a panic would fail the verification and the SBOM \
-would not be uploaded (fails closed). Fixed in 1.20.2; no cosign release has it yet."""
+# cosign (deploy/Dockerfile, COSIGN_VERSION 3.1.7, 2026-12-17): built with Go 1.27.3, like
+# every cosign release so far. 3.1.7 brings klauspost/compress 1.20.3 and golang.org/x/net
+# 0.64.0, which fixed GO-2026-6865 and the x/net part of GO-2026-7051/7052.
 
 [[IgnoredVulns]]
 id = "GO-2026-6859"
@@ -23,8 +16,8 @@ reason = """Go stdlib 1.27.3 in the cosign binary: an HTTP/1 *server* crash (Max
 header race). cosign is only an HTTP client here; it runs no server. Fixed in Go 1.27.4; \
 no cosign release is built with it yet."""
 
-# Go 1.27.3 stdlib and golang.org/x/net 0.62.0 in the cosign binary, fixed in Go 1.27.5 and
-# x/net 0.64.0. No cosign release (and not cosign main, 2026-12-11) is built with them yet.
+# Go 1.27.3 stdlib in the cosign binary, fixed in Go 1.27.5. No cosign release (up to v3.1.7,
+# 2026-12-17) is built with it yet.
 
 [[IgnoredVulns]]
 id = "GO-2026-7037"
@@ -59,13 +52,13 @@ so cosign connects directly. Fixed in Go 1.27.5; no cosign release is built with
 [[IgnoredVulns]]
 id = "GO-2026-7051"
 effectiveUntil = 2027-01-15
-reason = """Go stdlib 1.27.3 and golang.org/x/net 0.62.0 in the cosign binary: CPU in IDNA \
-processing of host names. cosign only contacts the fixed Sigstore hosts here, with a timeout. \
-Fixed in Go 1.27.5 and x/net 0.64.0; no cosign release has them yet."""
+reason = """Go stdlib 1.27.3 in the cosign binary: CPU in IDNA processing of host names. \
+cosign only contacts the fixed Sigstore hosts here, with a timeout. Fixed in Go 1.27.5; no \
+cosign release is built with it yet (its x/net 0.64.0 has the fix)."""
 
 [[IgnoredVulns]]
 id = "GO-2026-7052"
 effectiveUntil = 2027-01-15
-reason = """Go stdlib 1.27.3 and golang.org/x/net 0.62.0 in the cosign binary: CPU in \
-httputil.ReverseProxy with many trailers. cosign runs no reverse proxy. Fixed in Go 1.27.5 \
-and x/net 0.64.0; no cosign release has them yet."""
+reason = """Go stdlib 1.27.3 in the cosign binary: CPU in httputil.ReverseProxy with many \
+trailers. cosign runs no reverse proxy. Fixed in Go 1.27.5; no cosign release is built with \
+it yet (its x/net 0.64.0 has the fix)."""
