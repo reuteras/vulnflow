@@ -4,7 +4,7 @@
 # (vulnflow-agent or vulnflow-agent-root) maps to packages. Root because the containers'
 # processes belong to other users; it runs no syft, copies nothing out of a container and
 # needs no config or key. When an image sampled for a week maps a file for the first time,
-# it starts the daily run's unit so a finding held back as `not-loaded` comes back now.
+# it starts the daily run's unit so the slimming advice is up to date.
 # install-linux.sh installs it on hosts whose bundle scans containers.
 [Unit]
 Description=vulnflow agent sampler: which files the running containers have loaded

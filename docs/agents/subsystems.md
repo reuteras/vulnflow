@@ -152,11 +152,12 @@ listed there apply; this file explains them.
 - Held back (#225, `vulnflow/holdback.py`): every `dt2dojo` round splits each project's FPF
   export (`HoldBack.split`) into what goes to DefectDojo and what can't affect us, with a
   reason from `REASONS`: `client` (above), Debian's `unimportant` urgency (the round's
-  `DebianTracker`; if it can't load, everything is forwarded) and `not-loaded` (the image's
+  `DebianTracker`; if it can't load, everything is forwarded). Never `not-loaded`: what the
+  sampler never saw loaded is slimming advice only (the image's
   `vulnflow-loaded` component, read once per container project and round, only on an
   agent's own project (`machines.agent_project`, as go-reach): 7 days, 3
-  samples, never `unjudged` or another `rule`, only OS packages (`LOADED_PURLS`); a Debian
-  package only with the tracker loaded). Debian's
+  samples, never `unjudged` or another `rule`, only OS packages (`LOADED_PURLS`), counted
+  per image as `never_findings`). Debian's
   `end-of-life` is never held back for any reason: those findings are to be handled or
   accepted. The file's `images` feed the slimming (`holdback.slimming`): the report's daily
   section, `vulnflow fixes`' "Slim an image" block and `fixes.json`'s `slimming` for `/fixes`. KEV

@@ -70,7 +70,7 @@
 
 {% if v.slim or v.slim_counts.unjudged or v.slim_counts.sampling %}
 <h3>Slim an image ({{ v.slim|length + v.slim_more }})</h3>
-<p class="url">Packages the image's containers never loaded in 7+ days of samples. Removing them, or a slimmer base image, closes their findings for real. Those findings are held back from DefectDojo, so they are not among the fixes above.</p>
+<p class="url">Packages the image's containers never loaded in 7+ days of samples. Removing them, or a slimmer base image, closes their findings for real. Samples can miss a library that loads only now and then, so those findings stay open and are also among the fixes above.</p>
 <ul class="findings">
 {% for i in v.slim %}
 <li><div class="card">
