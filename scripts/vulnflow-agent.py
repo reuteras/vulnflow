@@ -80,9 +80,12 @@ docs/reachability.md has the design.
 Loaded libraries (#225, phase 3): `--sample` (root, vulnflow-agent-sample.timer, every 2 h)
 reads /proc/<pid>/maps of every container process and records the mapped files per image
 ID in /var/lib/vulnflow-agent/loaded.json; nothing else. The daily run maps them to the
-packages that ship a shared library, using syft's file lists from the same scan
-(`-o syft-json`), and adds a `vulnflow-loaded` data component to the image's SBOM with the
-packages never seen loaded. The server decides what that means (holdback.py).
+OS packages that ship a shared library, using syft's file lists and dependencies from the
+same scan (`-o syft-json`), and adds a `vulnflow-loaded` data component to the image's SBOM
+with the packages never seen loaded. A package that an on-demand program, module or plugin
+could load (itself or through the packages that depend on it: ffmpeg's libraries in an app
+that runs ffmpeg once a month) is never listed: samples can't see that. The server decides
+what the list means (holdback.py).
 
 Host crypto facts (#226, off unless the config has "crypto", from `crypto = true` in
 machines.toml): the sshd's key exchange, host key, cipher and MAC settings (`sshd -T` when it
@@ -319,12 +322,31 @@ def run(
 
 
 class PackageFiles:
-    """syft's file lists of the packages that ship a shared library (package_files), or
-    why there are none."""
+    """syft's file lists of the OS packages that ship a shared library (package_files), the
+    dependency graph and on-demand files of all packages (package_graph), or why there are
+    none."""
 
     def __init__(self) -> None:
         self.packages: dict[str, set[str]] = {}
+        self.entries: dict[str, set[str]] = {}  # purl -> its on-demand files (_on_demand)
+        self.needed_by: dict[str, set[str]] = {}  # purl -> the purls that depend on it
         self.error = ""
+
+    def on_demand(self, purl: str, seen: Container[str]) -> bool:
+        """Could this package be loaded between samples? Yes when it, or any package that
+        depends on it (directly or further up), has an on-demand file that no sample saw
+        mapped: a program that isn't running, a language module, a plugin. A sampled
+        program loads what it links at its start, so it doesn't count."""
+        todo, done = [purl], {purl}
+        while todo:
+            p = todo.pop()
+            if any(f not in seen for f in self.entries.get(p, ())):
+                return True
+            for q in self.needed_by.get(p, ()):
+                if q not in done:
+                    done.add(q)
+                    todo.append(q)
+        return False
 
 
 def syft(
@@ -357,7 +379,11 @@ def syft(
         code, out, err = run(argv, env=env, **kw)
         if code == 0 and files is not None and as_pw is None:
             try:
-                files.packages = package_files(json.loads(listing.read_text(encoding="utf-8")))
+                listed = json.loads(listing.read_text(encoding="utf-8"))
+                files.packages = package_files(listed)
+                files.entries, files.needed_by, deps = package_graph(listed)
+                if files.packages and not deps:  # without them nothing is on_demand
+                    files.error = "syft-json has no package dependencies"
             except (OSError, ValueError) as e:  # the SBOM is still good
                 files.error = f"syft-json: {e}"
     finally:
@@ -2482,9 +2508,38 @@ NOT_MAPPED = ("/dev/", "/proc/", "/sys/", "/memfd:")
 ROOT_CONFIG = Path("/etc/vulnflow-agent-root/config.json")
 
 
+# What the `vulnflow-loaded` component's never list means; the server (holdback.LOADED_RULE)
+# ignores a list made by another rule. 2: OS packages only, none an on-demand program,
+# module or plugin could load (PackageFiles.on_demand).
+LOADED_RULE = "2"
+# Only these are judged: a language package's shared library loads on import, and an app
+# may import it only on the request that needs it (seen: DefectDojo's parsers).
+OS_PURLS = ("pkg:deb/", "pkg:apk/", "pkg:rpm/")
+EXEC_DIRS = ("/usr/bin/", "/usr/sbin/", "/usr/libexec/", "/usr/games/", "/usr/local/bin/",
+             "/usr/local/sbin/")  # fmt: skip
+MODULE_DIR_RE = re.compile(
+    r"/(?:dist-packages|site-packages|lib-dynload|python3[0-9.]*|perl5?|ruby|gems|node_modules)/"
+)
+# Where the dynamic linker finds the libraries programs link (usrmerge-folded, _usr)
+LIB_DIR_RE = re.compile(r"^/usr/(?:local/)?lib(?:32|64)?(?:/[a-z0-9_]+-linux-[a-z0-9_]+)?/[^/]+$")
+
+
 def _shared_library(path: str) -> bool:
     name = path.rsplit("/", 1)[-1]
     return name.endswith(".so") or ".so." in name
+
+
+def _on_demand(path: str) -> bool:
+    """Can something start loading libraries through this file at any moment, between
+    samples? A program (also a helper under /usr/lib without an extension; no file modes
+    in syft-json), a language module, or a shared object that isn't a linked `lib*` in a
+    library directory (a plugin, an NSS/PAM module, the dynamic loader)."""
+    name = path.rsplit("/", 1)[-1]
+    if path.startswith(EXEC_DIRS) or MODULE_DIR_RE.search(path):
+        return True
+    if _shared_library(path):
+        return not (name.startswith("lib") and LIB_DIR_RE.match(path))
+    return path.startswith("/usr/lib/") and "." not in name
 
 
 def purl_key(purl: str) -> str:
@@ -2492,23 +2547,56 @@ def purl_key(purl: str) -> str:
     return purl.split("?", 1)[0].split("#", 1)[0]
 
 
+def _artifact_paths(a: Doc) -> set[str]:
+    """A syft-json artifact's files, folded for usrmerge (_usr)."""
+    listed = (a.get("metadata") or {}).get("files") if isinstance(a.get("metadata"), dict) else None
+    return {
+        _usr("/" + str(f.get("path") or "").lstrip("/"))
+        for f in listed or []
+        if isinstance(f, dict) and f.get("path")
+    }
+
+
 def package_files(doc: Doc) -> dict[str, set[str]]:
-    """{purl: files} from syft-json for the packages that ship a shared library: only for
-    those does /proc/<pid>/maps say whether they are used (scripts and data are read, not
-    mapped). Paths are folded for usrmerge (_usr)."""
+    """{purl: files} from syft-json for the OS packages (OS_PURLS) that ship a shared
+    library: only for those does /proc/<pid>/maps say whether they are used (scripts and
+    data are read, not mapped). Paths are folded for usrmerge (_usr)."""
     out: dict[str, set[str]] = {}
     for a in doc.get("artifacts") or []:
-        if not isinstance(a, dict) or not a.get("purl"):
+        if not isinstance(a, dict) or not str(a.get("purl") or "").startswith(OS_PURLS):
             continue
-        listed = (a.get("metadata") or {}).get("files") if isinstance(a.get("metadata"), dict) else None
-        paths = {
-            _usr("/" + str(f.get("path") or "").lstrip("/"))
-            for f in listed or []
-            if isinstance(f, dict) and f.get("path")
-        }
+        paths = _artifact_paths(a)
         if any(_shared_library(x) for x in paths):
             out.setdefault(str(a["purl"]), set()).update(paths)
     return out
+
+
+def package_graph(doc: Doc) -> tuple[dict[str, set[str]], dict[str, set[str]], bool]:
+    """(on-demand files per purl (_on_demand), {purl: the purls that depend on it}, whether
+    syft-json has any `dependency-of` relationship). syft (checked: v1.57.2, the dpkg, apk
+    and rpm catalogers' dependency.Processor, syftjson's toRelationshipModel) writes them
+    as parent = the package that provides, child = the package that depends on it."""
+    purls: dict[str, str] = {}
+    entries: dict[str, set[str]] = {}
+    for a in doc.get("artifacts") or []:
+        if not isinstance(a, dict) or not a.get("purl"):
+            continue
+        purl = str(a["purl"])
+        if a.get("id"):
+            purls[str(a["id"])] = purl
+        found = {x for x in _artifact_paths(a) if _on_demand(x)}
+        if found:
+            entries.setdefault(purl, set()).update(found)
+    needed_by: dict[str, set[str]] = {}
+    any_dependency = False
+    for r in doc.get("artifactRelationships") or []:
+        if not isinstance(r, dict) or r.get("type") != "dependency-of":
+            continue
+        any_dependency = True
+        parent, child = purls.get(str(r.get("parent"))), purls.get(str(r.get("child")))
+        if parent and child and parent != child:
+            needed_by.setdefault(parent, set()).add(child)
+    return entries, needed_by, any_dependency
 
 
 def _same_program(name: str, running: str) -> bool:
@@ -2723,9 +2811,10 @@ def _chunks(items: list[str], limit: int = LOADED_VALUE_MAX) -> list[str]:
 def loaded_component(files: PackageFiles, image_id: str, state: Doc) -> tuple[Doc | None, str]:
     """(the `vulnflow-loaded` data component, a note). Its properties: `window` =
     `<samples> <first sample day> <last sample day>`; then either `unjudged` (why) or
-    `judged` (how many packages ship a shared library) and `never:<n>`, the purls (without
-    qualifiers) of those none of whose files any sample saw mapped. No component before the
-    first sample of the image."""
+    `rule` (LOADED_RULE), `judged` (how many OS packages ship a shared library) and
+    `never:<n>`, the purls (without qualifiers) of those none of whose files any sample saw
+    mapped and that nothing could load on demand (PackageFiles.on_demand). No component
+    before the first sample of the image."""
     e = (state.get("images") or {}).get(image_id) if image_id else None
     if not isinstance(e, dict) or not e.get("samples"):
         return None, "loaded: no sample of this image yet"
@@ -2745,13 +2834,18 @@ def loaded_component(files: PackageFiles, image_id: str, state: Doc) -> tuple[Do
         note = f"loaded: not judged ({why})"
     else:
         seen = set((e.get("paths") or {}).keys())
-        never = sorted({purl_key(p) for p, fs in files.packages.items() if not fs & seen})
+        unseen = [p for p, fs in files.packages.items() if not fs & seen]
+        held = [p for p in unseen if not files.on_demand(p, seen)]
+        never = sorted({purl_key(p) for p in held})
+        props.append({"name": LOADED_PREFIX + "rule", "value": LOADED_RULE})
         props.append({"name": LOADED_PREFIX + "judged", "value": str(len(files.packages))})
         props += [
             {"name": f"{LOADED_PREFIX}never:{i}", "value": v} for i, v in enumerate(_chunks(never))
         ]
         n, judged = e["samples"], len(files.packages)
         note = f"loaded: {len(never)} of {judged} package(s) never seen loaded in {n} sample(s)"
+        if len(unseen) > len(held):
+            note += f", {len(unseen) - len(held)} more could load on demand"
     comp = {"type": "data", "bom-ref": LOADED_COMPONENT, "name": LOADED_COMPONENT, "properties": props}
     return comp, note
 
