@@ -24,11 +24,14 @@ Reasons today:
   package and release. Only with the round's tracker loaded; if it can't load, everything
   is forwarded. `end-of-life` (no security support for the package in that release) is
   forwarded on purpose: such a finding is to be handled or accepted, not hidden.
-- `not-loaded` (phase 3): a container image's package that ships a shared library and that
-  no sample saw loaded for at least NOT_LOADED_DAYS with at least NOT_LOADED_SAMPLES
-  samples. The agent's sampler and daily run put that in the image's `vulnflow-loaded`
-  data component (`window`, `never:<n>` purls without qualifiers, or `unjudged`); it is
-  read once per container project and round, and only on an agent's own project
+- `not-loaded` (phase 3): a container image's OS package (LOADED_PURLS) that ships a shared
+  library and that no sample saw loaded for at least NOT_LOADED_DAYS with at least
+  NOT_LOADED_SAMPLES samples, and that no on-demand program, module or plugin in the image
+  could load (the agent's rule LOADED_RULE: samples can't see what runs between them). The
+  agent's sampler and daily run put that in the image's `vulnflow-loaded` data component
+  (`window`, `rule`, `never:<n>` purls without qualifiers, or `unjudged`); a list made by
+  another rule (an older agent) counts as unjudged. It is read once per container project
+  and round, and only on an agent's own project
   (machines.agent_project): in anyone else's SBOM it is the uploader's claim. A Debian
   package's finding needs the round's tracker, so that `end-of-life` is never held back
   for this reason either. The component's data per project goes to the file's `images`,
@@ -72,6 +75,10 @@ REASON_TEXT = {
 LOADED_COMPONENT = "vulnflow-loaded"  # the agent's data component (#225 phase 3)
 NOT_LOADED_DAYS = 7
 NOT_LOADED_SAMPLES = 3
+# The agent's LOADED_RULE this server trusts: its never list leaves out what an on-demand
+# program, module or plugin could load. Agents before it listed those too.
+LOADED_RULE = "2"
+LOADED_PURLS = ("pkg:deb/", "pkg:apk/", "pkg:rpm/")  # a language package loads on import
 
 
 def key(component_uuid: str, vuln_id: str) -> str:
@@ -105,13 +112,16 @@ class Loaded:
             if name.startswith("vulnflow:loaded:never:"):
                 never.update(str(p.get("propertyValue") or "").split())
         judged = prop(props, "vulnflow:loaded:judged")
+        unjudged = prop(props, "vulnflow:loaded:unjudged")
+        if not unjudged and prop(props, "vulnflow:loaded:rule") != LOADED_RULE:
+            unjudged = f"agent before loaded rule {LOADED_RULE}: update it"
         return cls(
             int(window[0]),
             window[1],
             window[2],
             int(judged) if judged.isdigit() else 0,
             frozenset(never),
-            prop(props, "vulnflow:loaded:unjudged"),
+            unjudged,
         )
 
     @classmethod
@@ -134,7 +144,12 @@ class Loaded:
         return self.samples >= NOT_LOADED_SAMPLES and (today - first).days >= NOT_LOADED_DAYS
 
     def not_loaded(self, purl: str, today: date) -> bool:
-        return not self.unjudged and self.long_enough(today) and purl_key(purl) in self.never
+        return (
+            purl.startswith(LOADED_PURLS)
+            and not self.unjudged
+            and self.long_enough(today)
+            and purl_key(purl) in self.never
+        )
 
     def to_json(self) -> dict[str, Any]:
         return {

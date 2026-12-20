@@ -13254,12 +13254,15 @@ def test_go_reach_and_backports_skip_a_component_an_upload_replaced(inv, tmp_pat
 # ---- loaded libraries in containers (#225, phase 3) -----------------------------------------
 
 
-def _syft_json(*pkgs: tuple[str, list[str]]) -> dict[str, Any]:
+def _syft_json(*pkgs: tuple[str, list[str]], deps: tuple[tuple[str, str], ...] = ()) -> dict[str, Any]:
+    """syft-json with these packages (id = purl) and `dependency-of` relationships
+    (provider, dependent), as syft v1.57.2 writes them: parent provides, child depends."""
     return {
         "artifacts": [
-            {"purl": purl, "type": "deb", "metadata": {"files": [{"path": f} for f in files]}}
-            for purl, files in pkgs
-        ]
+            {"id": purl, "purl": purl, "type": "deb", "metadata": {"files": [{"path": f} for f in fs]}}
+            for purl, fs in pkgs
+        ],
+        "artifactRelationships": [{"parent": a, "child": b, "type": "dependency-of"} for a, b in deps],
     }
 
 
@@ -13272,6 +13275,8 @@ def test_agent_package_files_only_shared_library_packages():
         ("pkg:deb/debian/ca-certificates@2025", ["/usr/sbin/update-ca-certificates"]),  # no .so
         ("pkg:apk/alpine/musl@1.2.5-r10", ["lib/ld-musl-x86_64.so.1"]),  # apk: relative
         ("pkg:deb/debian/python3-foo@1", ["/usr/lib/python3/dist-packages/foo/sox.py"]),
+        # a language package's library loads on import: never judged
+        ("pkg:pypi/orjson@3.13.0", ["/usr/lib/python3/site-packages/orjson/orjson.so"]),
     )
     files = agent.package_files(doc)
     assert sorted(files) == [
@@ -13282,6 +13287,72 @@ def test_agent_package_files_only_shared_library_packages():
     assert files["pkg:deb/debian/zlib1g@1.3?arch=amd64"] == {"/usr/lib/x86_64-linux-gnu/libz.so.1.3"}
     assert files["pkg:apk/alpine/musl@1.2.5-r10"] == {"/usr/lib/ld-musl-x86_64.so.1"}
     assert agent.purl_key(ssl) == "pkg:deb/debian/libssl3t64@3.5.1-1"
+
+
+def test_agent_on_demand_files():
+    agent = load_agent()
+    yes = [
+        "/usr/bin/ffmpeg",
+        "/usr/sbin/nginx",
+        "/usr/libexec/git-core/git-remote-http",
+        "/usr/lib/git-core/git-remote-http",  # a helper: no extension
+        "/usr/lib/python3/dist-packages/lxml/etree.so",
+        "/usr/lib/python3.13/lib-dynload/_ssl.cpython-313-x86_64-linux-gnu.so",
+        "/usr/share/perl5/Net/FTP.pm",
+        "/usr/lib/x86_64-linux-gnu/perl/5.40/auto/POSIX/POSIX.so",
+        "/usr/lib/x86_64-linux-gnu/security/pam_unix.so",  # a PAM module
+        "/usr/lib/x86_64-linux-gnu/ossl-modules/legacy.so",  # an OpenSSL provider
+        "/usr/lib/ld-musl-x86_64.so.1",  # the dynamic loader
+    ]
+    no = [
+        "/usr/lib/x86_64-linux-gnu/libxml2.so.2.9.14",
+        "/usr/lib/libz.so.1.3",
+        "/usr/local/lib/libfoo.so.1",
+        "/usr/share/doc/libxml2/copyright",
+        "/usr/lib/x86_64-linux-gnu/gconv/gconv-modules.cache",
+        "/etc/ssl/openssl.cnf",
+    ]
+    assert [p for p in yes if not agent._on_demand(p)] == []
+    assert [p for p in no if agent._on_demand(p)] == []
+
+
+def test_agent_package_graph_and_on_demand():
+    """mealie: libavformat (an ffmpeg library) needs libxml2 and ffmpeg needs libavformat;
+    ffmpeg runs only when a recipe is imported from a video, so libxml2 may load between
+    samples. libgdbm is needed by nothing that runs on demand."""
+    agent = load_agent()
+    xml, avf = "pkg:deb/debian/libxml2@2.9", "pkg:deb/debian/libavformat61@7"
+    ffm = "pkg:deb/debian/ffmpeg@7"
+    gdbm, app = "pkg:deb/debian/libgdbm6t64@1.24", "pkg:deb/debian/app@1"
+    doc = _syft_json(
+        (xml, ["/usr/lib/x86_64-linux-gnu/libxml2.so.2"]),
+        (avf, ["/usr/lib/x86_64-linux-gnu/libavformat.so.61"]),
+        (ffm, ["/usr/bin/ffmpeg", "/usr/bin/ffprobe"]),
+        (gdbm, ["/usr/lib/x86_64-linux-gnu/libgdbm.so.6"]),
+        (app, ["/usr/bin/app"]),
+        deps=((xml, avf), (avf, ffm), (gdbm, gdbm), (xml, "unknown-id")),
+    )
+    entries, needed_by, deps = agent.package_graph(doc)
+    assert deps and entries == {ffm: {"/usr/bin/ffmpeg", "/usr/bin/ffprobe"}, app: {"/usr/bin/app"}}
+    assert needed_by == {xml: {avf}, avf: {ffm}}  # no self or unknown edges
+    files = agent.PackageFiles()
+    files.packages, files.entries, files.needed_by = agent.package_files(doc), entries, needed_by
+    assert files.on_demand(xml, set()) and files.on_demand(avf, set())
+    assert not files.on_demand(gdbm, set())
+    # ffmpeg running (its executable mapped): sampled, so its libraries would be seen
+    assert not files.on_demand(xml, {"/usr/bin/ffmpeg", "/usr/bin/ffprobe"})
+    # a cycle ends
+    files.needed_by = {xml: {avf}, avf: {xml}}
+    assert not files.on_demand(xml, set())
+    assert agent.package_graph({"artifacts": []}) == ({}, {}, False)
+
+
+def test_agent_loaded_rule_matches_the_server():
+    from vulnflow import holdback
+
+    agent = load_agent()
+    assert agent.LOADED_RULE == holdback.LOADED_RULE
+    assert agent.OS_PURLS == holdback.LOADED_PURLS
 
 
 def test_agent_separate_healthcheck():
@@ -13380,12 +13451,25 @@ def test_agent_loaded_component():
     assert comp["type"] == "data" and comp["name"] == "vulnflow-loaded" and "purl" not in comp
     assert props == {
         "vulnflow:loaded:window": "5 2025-12-01 2025-12-08",
+        "vulnflow:loaded:rule": "2",
         "vulnflow:loaded:judged": "3",
         "vulnflow:loaded:never:0": " ".join(
             ["pkg:deb/debian/libcurl4t64@8.14.1-2", "pkg:deb/debian/libssl3t64@3.5.1-1"]
         ),
     }
     assert note == "loaded: 2 of 3 package(s) never seen loaded in 5 sample(s)"
+
+    # curl needed by a program that isn't running: it may load between samples
+    curl = "pkg:deb/debian/libcurl4t64@8.14.1-2?arch=amd64"
+    files.needed_by = {curl: {"pkg:deb/debian/curl@8.14.1-2"}}
+    files.entries = {"pkg:deb/debian/curl@8.14.1-2": {"/usr/bin/curl"}}
+    comp, note = agent.loaded_component(files, "sha256:img", state)
+    props = {p["name"]: p["value"] for p in comp["properties"]}
+    assert props["vulnflow:loaded:never:0"] == "pkg:deb/debian/libssl3t64@3.5.1-1"
+    assert note == (
+        "loaded: 1 of 3 package(s) never seen loaded in 5 sample(s), 1 more could load on demand"
+    )
+    files.needed_by, files.entries = {}, {}
 
     # no sample of the image yet: nothing for the server to judge
     assert agent.loaded_component(files, "sha256:other", state) == (
@@ -13422,13 +13506,23 @@ def test_agent_syft_writes_the_file_lists_in_the_same_run(tmp_path, monkeypatch)
     def fake_run(argv, timeout=0, **kw):
         argvs.append(list(argv))
         out = next(x.split("=", 1)[1] for x in argv if x.startswith("syft-json="))
-        Path(out).write_text(json.dumps(_syft_json((ssl, ["/usr/lib/libssl.so.3"]))))
+        curl = ("pkg:deb/debian/curl@8", ["/usr/bin/curl"])
+        doc = _syft_json((ssl, ["/usr/lib/libssl.so.3"]), curl, deps=deps)
+        Path(out).write_text(json.dumps(doc))
         return 0, json.dumps({"bomFormat": "CycloneDX", "components": []}), ""
 
     monkeypatch.setattr(agent, "run", fake_run)
+    deps: tuple[tuple[str, str], ...] = ((ssl, "pkg:deb/debian/curl@8"),)
     files = agent.PackageFiles()
     agent.syft("docker:sha256:img", files=files)
     assert files.packages == {ssl: {"/usr/lib/libssl.so.3"}} and files.error == ""
+    assert files.needed_by == {ssl: {"pkg:deb/debian/curl@8"}}
+    assert files.entries == {"pkg:deb/debian/curl@8": {"/usr/bin/curl"}}
+    # no dependencies at all (an old syft): nothing could be on demand, so not judged
+    deps = ()
+    files = agent.PackageFiles()
+    agent.syft("docker:sha256:img", files=files)
+    assert files.error == "syft-json has no package dependencies"
     assert argvs[0][:6] == ["/usr/bin/syft", "scan", "docker:sha256:img", "-o", "cyclonedx-json", "-o"]
 
 
@@ -13526,6 +13620,7 @@ def AGENTS(name: str, version: str) -> bool:  # trusts every project, as machine
 
 LOADED_OK = [
     ("vulnflow:loaded:window", "12 2026-11-20 2026-12-08"),
+    ("vulnflow:loaded:rule", "2"),
     ("vulnflow:loaded:judged", "40"),
     ("vulnflow:loaded:never:0", f"pkg:apk/alpine/musl-utils@1.2 {XML}"),
 ]
@@ -13619,6 +13714,28 @@ def test_holdback_not_loaded_needs_the_window_and_the_tracker(inv):
     assert held_for(LOADED_OK, None) == {"p1:c5:CVE-2026-5": "not-loaded"}
     assert held_for(LOADED_OK, _FakeDebTracker({}, fail=True)) == {"p1:c5:CVE-2026-5": "not-loaded"}
     assert held_for([], low) == {}  # no window: an agent without the sampler
+    # an agent before rule 2 also listed what programs run on demand could load
+    old = [p for p in LOADED_OK if p[0] != "vulnflow:loaded:rule"]
+    assert held_for(old, low) == {}
+    assert held_for([*old, ("vulnflow:loaded:rule", "3")], low) == {}
+
+
+def test_holdback_not_loaded_never_holds_a_language_package(inv):
+    """A Python, npm or Rust package's library loads on import, which an app may do only
+    when a request needs it: even listed (an agent can't be trusted to filter), forwarded."""
+    from datetime import date
+
+    from vulnflow.holdback import HoldBack, Loaded
+    from vulnflow.ranking import Ranker
+
+    orjson = "pkg:pypi/orjson@3.13.0"
+    props = [*LOADED_OK[:3], ("vulnflow:loaded:never:0", orjson)]
+    hb = HoldBack(Ranker(inv.rules, record=[]), tracker=_FakeDebTracker({}),
+                  dt=_FakeLoadedDT({"p1": props}), trusted=AGENTS, today=date(2026, 12, 9))  # fmt: skip
+    findings = [_held_finding("GHSA-x", "c1", purl=orjson)]
+    assert hb.split(json.dumps({"findings": findings}).encode(), _held_project(), "dev")[1] == {}
+    loaded = Loaded(12, "2026-11-20", "2026-12-08", 40, frozenset([orjson]))
+    assert not loaded.not_loaded(orjson, date(2026, 12, 9))
 
 
 def test_held_record_keeps_images_of_failed_projects(tmp_path):

@@ -112,12 +112,17 @@ listed there apply; this file explains them.
 - Loaded libraries (#225 phase 3, the agent's `--sample`, `record_sample`,
   `loaded_component`): a root sampler (`vulnflow-agent-sample.timer`, every 2 h) records
   the files container processes map (`/proc/<pid>/maps`) per image ID in
-  `/var/lib/vulnflow-agent/loaded.json`; the daily run maps them to packages that ship a
-  shared library (syft-json from the same scan) and uploads a `vulnflow-loaded` data
-  component (`window`, `judged`, `never:<n>` purls without qualifiers, or `unjudged`).
-  Never judge a package without a shared library, an image with a separate-program
-  healthcheck, or a rootless podman image (root would parse the user's syft output). An
-  image sampled 7 days that maps a new file starts the daily unit.
+  `/var/lib/vulnflow-agent/loaded.json`; the daily run maps them to the OS packages that
+  ship a shared library (syft-json from the same scan) and uploads a `vulnflow-loaded` data
+  component (`window`, `rule`, `judged`, `never:<n>` purls without qualifiers, or
+  `unjudged`). Never judge a language package (it loads on import, maybe only on the request
+  that needs it), a package that an on-demand program, module or plugin could load, itself or
+  through the packages that depend on it (`PackageFiles.on_demand`: samples can't see what
+  runs between them), a package without a shared library, an image without syft's
+  dependencies, an image with a separate-program healthcheck, or a rootless podman image
+  (root would parse the user's syft output). A change to what `never` means bumps
+  `LOADED_RULE` in the agent and in `holdback.py`; the server ignores lists made by another
+  rule. An image sampled 7 days that maps a new file starts the daily unit.
 - VEX (#212, `vulnflow/vex.py`): `vex export` writes our decisions as CycloneDX VEX with the
   latest comment as `detail` (read-only key); `vex import FILE` applies only `not_affected`/
   `false_positive` statements through `triage.apply_ignores` (maintenance key, ledger).
@@ -150,7 +155,8 @@ listed there apply; this file explains them.
   `DebianTracker`; if it can't load, everything is forwarded) and `not-loaded` (the image's
   `vulnflow-loaded` component, read once per container project and round, only on an
   agent's own project (`machines.agent_project`, as go-reach): 7 days, 3
-  samples, never `unjudged`; a Debian package only with the tracker loaded). Debian's
+  samples, never `unjudged` or another `rule`, only OS packages (`LOADED_PURLS`); a Debian
+  package only with the tracker loaded). Debian's
   `end-of-life` is never held back for any reason: those findings are to be handled or
   accepted. The file's `images` feed the slimming (`holdback.slimming`): the report's daily
   section, `vulnflow fixes`' "Slim an image" block and `fixes.json`'s `slimming` for `/fixes`. KEV

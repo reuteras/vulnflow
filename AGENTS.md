@@ -63,6 +63,10 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
     uploader's claim), and what they decide never leaves its project: no carry-forward, no
     alias copy (`triage.sbom_claim`). DT doesn't show a project's teams without
     ACCESS_MANAGEMENT, which no round key gets. Security audit 2026-12-08.
+  - Loaded libraries (the agent's `loaded_component`, holdback's `not-loaded`): never list a
+    language package or one that an on-demand program, module or plugin could load
+    (`PackageFiles.on_demand`); samples can't see what runs between them. A change to what
+    `never` means bumps `LOADED_RULE` in the agent and in `holdback.py` together.
   - Go reachability (`vulnflow/goreach.py`): never govulncheck's online mode; never close on
     `symbol` or on a module with an unscanned binary; reopen its own closures when the
     evidence goes (no `scanned` any more), but not on a DT error or 404. A container

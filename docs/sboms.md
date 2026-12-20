@@ -416,10 +416,19 @@ files it has mapped, as the container sees them) and records them per image ID i
 copied out of a container, no config or key. The daily run, as the user or as root, maps
 those files to packages with syft's file lists from its own scan and adds a
 `vulnflow-loaded` component to the image's SBOM: how many samples since when, and the
-packages with a shared library that no sample saw loaded. Only packages with a shared
-library are judged (scripts and data are read, not mapped). An image whose container has
+packages with a shared library that no sample saw loaded. Only OS packages (deb, apk, rpm)
+with a shared library are judged: scripts and data are read, not mapped, and a Python, npm
+or Rust package's library loads on import, which an app may do only when a request needs
+it. Samples also can't see a program that runs between them, so a package is never listed
+when something could load it on demand: a program that isn't running, a language module or
+a plugin, in the package itself or in any package that depends on it (syft's dependencies
+from the same scan; an image without them isn't judged). In mealie, ffmpeg runs only when a
+recipe is imported from a video, so libxml2 (which ffmpeg's libavformat needs) stays
+forwarded. An image whose container has
 a `HEALTHCHECK` that runs another program (a shell, curl) isn't judged, since such a
-program loads its libraries between samples. Rootless podman images aren't judged yet:
+program loads its libraries between samples. The server only trusts lists made by the
+current rule (`vulnflow:loaded:rule`); until a host's agent is updated its images count as
+not judged. Rootless podman images aren't judged yet:
 their file lists come from the user's syft, which root doesn't parse. When an image
 sampled for at least 7 days maps a file for the first time, the sampler starts the daily
 run's unit at once, so the upload doesn't wait a day.
