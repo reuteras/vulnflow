@@ -302,30 +302,47 @@ opencve_pin_celery() {
   log "OpenCVE: pinned $OPENCVE_CELERY_PINS in the scheduler image (opencve/opencve#810)"
 }
 
-# OpenCVE v3.1.0 pins django==5.2.11, which has 40 open findings (1 critical, 8 high) fixed
-# in later 5.2 LTS patch releases. The webserver image also takes requirements.txt from a
-# git clone made during the build, and pip refuses a second, conflicting == pin, so patch
-# the local Dockerfile to upgrade Django in a second pip install after upstream's. Skipped
-# once upstream's requirements.txt pins this version or newer. The clone keeps the patched
-# Dockerfile (clone_or_update doesn't reset it), so a bumped pin replaces the earlier one.
-OPENCVE_DJANGO_PIN="5.2.20"
-opencve_pin_django() {
-  local df="$UP/opencve/web/Dockerfile" req="$UP/opencve/web/requirements.txt" up
-  local line='python3 -m pip install -r opencve/web/requirements.txt'
-  up="$(sed -nE 's/^django(\[[^]]*\])?==([0-9.]+)$/\2/p' "$req")"
-  [[ -n "$up" ]] || die "OpenCVE web/requirements.txt no longer pins django; update opencve_pin_django in vulnflow.sh"
-  if [[ "$(printf '%s\n' "$up" "$OPENCVE_DJANGO_PIN" | sort -V | tail -n 1)" == "$up" ]]; then
-    log "OpenCVE: upstream pins django $up; no build patch needed (drop opencve_pin_django)"
-    return
-  fi
-  grep -qF "$line && python3 -m pip install django==$OPENCVE_DJANGO_PIN" "$df" && return
-  sed -i.bak -E "s#^(RUN $line) && python3 -m pip install django==[0-9.]+\$#\\1#" "$df"
+# OpenCVE v3.1.0's web/requirements.txt pins releases with known vulnerabilities, fixed in
+# later releases: django 5.2.11 (40 findings, 1 critical), djangorestframework 3.15.2 (5),
+# requests 2.32.3 (2), django-allauth 65.13.0 (1), and oauthlib, which that set resolves to
+# 3.3.1 (4; not in requirements.txt). drf-nested-routers moves with DRF (0.96.0 needs
+# DRF >= 3.17.2). Nothing upgrades these by itself: they come with OPENCVE_REF, which
+# Dependabot can't see, and a rebuild reinstalls the same pins. The webserver image takes
+# requirements.txt from a git clone made during the build, and pip refuses a second,
+# conflicting == pin, so patch the local Dockerfile to install these in a second pip install
+# after upstream's. A pin is dropped once upstream pins that version or newer. Checked
+# against v3.1.0 on 2026-12-20: manage.py check, migrate --plan (no migrations), spectacular,
+# the SSO adapter, and the same answers as the old image for the pages and the v2 API.
+# Bump a pin after the cooldown; remove the list when OPENCVE_REF catches up.
+OPENCVE_WEB_PINS=(
+  django==5.2.20
+  djangorestframework==3.18.3
+  drf-nested-routers==0.96.0
+  "django-allauth[socialaccount,openid,mfa]==65.23.2"
+  requests==2.34.2
+  oauthlib==4.0.1
+)
+opencve_pin_web() {
+  local df="$UP/opencve/web/Dockerfile" req="$UP/opencve/web/requirements.txt"
+  local line='python3 -m pip install -r opencve/web/requirements.txt' p name ver up install=""
+  for p in "${OPENCVE_WEB_PINS[@]}"; do
+    name="${p%%[[=]*}" ver="${p##*==}"
+    up="$(grep -iE "^$name(\[[^]]*\])?==[0-9.]+[[:space:]]*\$" "$req" | sed -E 's/.*==([0-9.]+).*/\1/' || true)"
+    if [[ -n "$up" && "$(printf '%s\n' "$up" "$ver" | sort -V | tail -n 1)" == "$up" ]]; then
+      log "OpenCVE: upstream pins $name $up; drop $p from OPENCVE_WEB_PINS"
+      continue
+    fi
+    install+=" '$p'"
+  done
+  # the original line first: a pin list from an earlier run is replaced, not added to
+  sed -i.bak -E "s#^(RUN $line) && python3 -m pip install .*\$#\\1#" "$df"
   rm -f "$df.bak"
   grep -q "^RUN $line\$" "$df" \
-    || die "OpenCVE web/Dockerfile changed; update opencve_pin_django in vulnflow.sh"
-  sed -i.bak "s#^RUN $line\$#& \\&\\& python3 -m pip install django==$OPENCVE_DJANGO_PIN#" "$df"
+    || die "OpenCVE web/Dockerfile changed; update opencve_pin_web in vulnflow.sh"
+  [[ -n "$install" ]] || return 0
+  sed -i.bak "s#^RUN $line\$#& \\&\\& python3 -m pip install$install#" "$df"
   rm -f "$df.bak"
-  log "OpenCVE: django $up -> $OPENCVE_DJANGO_PIN in the webserver image"
+  log "OpenCVE: webserver image installs$install after upstream's requirements"
 }
 
 # Upstream defaults that are the same in every OpenCVE install. Values in docker/.env win
@@ -366,7 +383,7 @@ cmd_opencve_prepare() {
     && git -c "safe.directory=$UP/opencve" -C "$UP/opencve" checkout --quiet -- scheduler/Dockerfile web/Dockerfile
   clone_or_update https://github.com/opencve/opencve.git "$UP/opencve" "${OPENCVE_REF:-}"
   opencve_pin_celery
-  opencve_pin_django
+  opencve_pin_web
   # shellcheck disable=SC2046
   (cd "$UP/opencve/docker" && ./install.sh $(opencve_args) prepare)
 
