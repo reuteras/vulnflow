@@ -803,6 +803,17 @@ doesn't stop the others.
   so a cron wrapper that only shows failing output still tells you.
 - `--dry-run` only lists what is pending (exit 0). A lock (`data/upgrade.lock`) keeps two
   runs apart.
+- **OpenCVE's own images** (webserver and Airflow, built on the server from upstream's
+  Dockerfiles) are rebuilt without the build cache, with the base images pulled again,
+  once the oldest is `VULNFLOW_REBUILD_DAYS` days old (`.env`; default 1, 7 for weekly, 0
+  for never). Their versions don't change, so no pin would bring Debian's and the base
+  images' fixes: an image built once collects findings (one went from 2 to 34 in four
+  weeks). The rebuild runs like an upgrade (dump, OpenCVE's setup steps, health check), but
+  first tags the images it replaces `:previous`, because a rebuild also takes new releases
+  of Python packages upstream leaves unpinned (celery 5.7 once broke the Airflow worker).
+  If the stack doesn't come up healthy, the `:previous` images are put back and the mail
+  says REBUILD FAILED. A successful rebuild sends no mail. `./vulnflow.sh opencve-rebuild`
+  does it now.
 
 The migrations the stacks run on start can't be undone: the dump taken just before is the
 way back.

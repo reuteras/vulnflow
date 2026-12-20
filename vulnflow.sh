@@ -12,6 +12,9 @@
 #   check             verify docker/compose/git and free ports
 #   opencve-prepare   clone OpenCVE, generate its config, replace upstream default passwords
 #   opencve-start     build + start OpenCVE, no prompts (upstream: ~30-60 min first time)
+#   opencve-rebuild   rebuild OpenCVE's images without the cache (Debian/base image fixes),
+#                     back to the old ones if unhealthy; upgrade auto does it every
+#                     VULNFLOW_REBUILD_DAYS days
 #   opencve-bootstrap admin + org + service user + API token, projects, webhooks (rerunnable)
 #   dtrack-up         start Dependency-Track 5.x and bootstrap it (admin pw, team, API key)
 #   dt-bootstrap      only the Dependency-Track bootstrap step (rerunnable)
@@ -1415,6 +1418,115 @@ upgrade_stack() { # stack plan-file
   upgrade_wait_healthy "$stack"
 }
 
+# data/upgrade.lock keeps two upgrades or rebuilds apart; prints the lock directory, which
+# the caller removes when done
+upgrade_lock() {
+  local lock="$ROOT/data/upgrade.lock" pid
+  mkdir -p "$ROOT/data"
+  if ! mkdir "$lock" 2>/dev/null; then
+    pid="$(cat "$lock/pid" 2>/dev/null || true)"
+    [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null && die "another upgrade runs (pid $pid)"
+    rm -rf "$lock"
+    mkdir "$lock" || die "cannot take $lock"
+  fi
+  echo $$ >"$lock/pid"
+  echo "$lock"
+}
+
+# ---- Scheduled rebuild of OpenCVE's images ----------------------------------------------
+# OpenCVE's webserver and Airflow images are built here from upstream's Dockerfiles. Their
+# pins don't change when Debian or a base image ships a fix (the Airflow image's last stage
+# runs apt-get upgrade; the webserver starts from python:3.12-slim-trixie), so without a
+# rebuild they only collect findings: a build from 2026-11-22 went from 2 to 34 per image in
+# four weeks. upgrade auto therefore rebuilds them without the build cache, pulling the base
+# images again, once the oldest is VULNFLOW_REBUILD_DAYS days old (default 1; 7 = weekly,
+# 0 = never; an hour of slack so the nightly run doesn't slip a day). The same steps as an
+# upgrade: dump, opencve-prepare (build patches), build, opencve-start (migrations,
+# connections, DAG), glue-up, health check. A rebuild also takes the newest release of every
+# Python package upstream leaves unpinned, which has broken the stack before (celery 5.7,
+# opencve/opencve#810), so the images it replaces are tagged :previous first and put back
+# when the stack doesn't come up healthy.
+opencve_built_images() {
+  opencve_compose config --format json | python3 -I -c '
+import json, sys
+c = json.load(sys.stdin)
+for name, svc in sorted(c.get("services", {}).items()):
+    if "build" in svc:
+        print(svc.get("image") or c["name"] + "-" + name)'
+}
+
+# Prints the age in days of the oldest built image ("missing" when one isn't there) and
+# returns 0 when a rebuild is due
+opencve_rebuild_due() {
+  local days="${VULNFLOW_REBUILD_DAYS:-1}" img created=()
+  [[ "$days" =~ ^[0-9]+$ ]] || die "VULNFLOW_REBUILD_DAYS must be a whole number of days (0 = never)"
+  ((days > 0)) || return 1
+  for img in $(opencve_built_images); do
+    created+=("$(docker image inspect -f '{{.Created}}' "$img" 2>/dev/null || echo missing)")
+  done
+  ((${#created[@]})) || return 1
+  python3 -I - "$days" "${created[@]}" <<'EOF'
+import sys
+from datetime import datetime, timezone
+
+days, created = int(sys.argv[1]), sys.argv[2:]
+if "missing" in created:
+    print("missing")
+    sys.exit(0)
+now = datetime.now(timezone.utc)
+age = max((now - datetime.fromisoformat(c[:19]).replace(tzinfo=timezone.utc)).total_seconds()
+          for c in created) / 86400
+print(f"{age:.1f}")
+sys.exit(0 if age >= days - 1 / 24 else 1)
+EOF
+}
+
+opencve_rebuild() {
+  local imgs img rc web0
+  [[ -n "$(opencve_compose ps -q --status running webserver 2>/dev/null)" ]] \
+    || die "OpenCVE is not running (./vulnflow.sh up first); nothing rebuilt"
+  imgs="$(opencve_built_images)"
+  [[ -n "$imgs" ]] || die "no OpenCVE images to rebuild"
+  backup_pg opencve opencve_compose
+  for img in $imgs; do
+    docker tag "$img" "$img:previous" 2>/dev/null || true
+  done
+  log "OpenCVE: rebuilding $(echo "$imgs" | tr '\n' ' ')without the cache"
+  set +e
+  (
+    set -e
+    cmd_opencve_prepare
+    opencve_compose build --pull --no-cache
+    cmd_opencve_start
+    cmd_glue_up # the receiver is attached to OpenCVE's network
+    upgrade_wait_healthy opencve
+  )
+  rc=$?
+  set -e
+  ((rc == 0)) && {
+    log "OpenCVE: rebuilt and healthy"
+    return 0
+  }
+  warn "OpenCVE: the rebuild failed (exit $rc); back to the previous images"
+  web0="$(opencve_webserver_id)"
+  for img in $imgs; do
+    docker image inspect "$img:previous" >/dev/null 2>&1 && docker tag "$img:previous" "$img"
+  done
+  opencve_compose up -d --no-build --wait || warn "OpenCVE did not come back healthy on the previous images"
+  recreate_stale opencve_compose
+  opencve_fix_nginx "$web0"
+  return "$rc"
+}
+
+cmd_opencve_rebuild() {
+  local lock
+  load_env
+  lock="$(upgrade_lock)"
+  # shellcheck disable=SC2064 # expand now: the path is fixed
+  trap "rm -rf '$lock'" EXIT
+  opencve_rebuild
+}
+
 cmd_upgrade_auto() {
   local dry=0 a stack tmp plan cfg ctr log rc failed=0 sent=0 report="" lock c sendmail status
   for a in "$@"; do
@@ -1424,15 +1536,7 @@ cmd_upgrade_auto() {
     esac
   done
   load_env
-  lock="$ROOT/data/upgrade.lock"
-  mkdir -p "$ROOT/data"
-  if ! mkdir "$lock" 2>/dev/null; then
-    a="$(cat "$lock/pid" 2>/dev/null || true)"
-    [[ -n "$a" ]] && kill -0 "$a" 2>/dev/null && die "another upgrade runs (pid $a)"
-    rm -rf "$lock"
-    mkdir "$lock" || die "cannot take $lock"
-  fi
-  echo $$ >"$lock/pid"
+  lock="$(upgrade_lock)"
   tmp="$(mktemp -d)"
   # shellcheck disable=SC2064 # expand now: the paths are fixed
   trap "rm -rf '$tmp' '$lock'" EXIT
@@ -1479,6 +1583,32 @@ cmd_upgrade_auto() {
       report+="$(tail -30 "$log" | sed 's/^/    /')"$'\n\n'
     fi
   done
+  # Scheduled rebuild (opencve_rebuild_due), unless OpenCVE failed or waits for a person
+  if [[ ! "${VULNFLOW_REBUILD_DAYS:-1}" =~ ^[0-9]+$ ]]; then
+    report+="opencve: NOT REBUILT, VULNFLOW_REBUILD_DAYS=$VULNFLOW_REBUILD_DAYS in .env is not a"
+    report+=" whole number of days (0 = never)"$'\n\n'
+    failed=1
+  elif upgrade_installed opencve && ! grep -qE '^opencve: (FAILED|NOT UPGRADED)' <<<"$report" \
+    && a="$(opencve_rebuild_due)"; then
+    log "OpenCVE: images $a days old, rebuild due (VULNFLOW_REBUILD_DAYS=${VULNFLOW_REBUILD_DAYS:-1})"
+    if ((!dry)); then
+      log="$tmp/opencve-rebuild.log"
+      set +e
+      (
+        set -e
+        opencve_rebuild
+      ) >"$log" 2>&1
+      rc=$?
+      set -e
+      cat "$log"
+      if ((rc != 0)); then
+        failed=1
+        report+="opencve: REBUILD FAILED (exit $rc), back on the previous images (:previous)"$'\n'
+        report+="  dump: $(upgrade_last_dump opencve)"$'\n'"  last lines of the log:"$'\n'
+        report+="$(tail -30 "$log" | sed 's/^/    /')"$'\n\n'
+      fi
+    fi
+  fi
   if ((dry)); then
     [[ -n "$report" ]] && printf '%s' "$report"
     log "dry run: nothing changed"
@@ -1618,6 +1748,7 @@ case "${1:-}" in
   check) cmd_check ;;
   opencve-prepare) cmd_opencve_prepare ;;
   opencve-start) cmd_opencve_start ;;
+  opencve-rebuild) cmd_opencve_rebuild ;;
   opencve-bootstrap) cmd_opencve_bootstrap ;;
   dtrack-up) cmd_dtrack_up ;;
   dt-bootstrap) load_env && vulnflow dt-bootstrap ;;
