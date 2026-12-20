@@ -13256,7 +13256,7 @@ def test_go_reach_and_backports_skip_a_component_an_upload_replaced(inv, tmp_pat
 
 def _syft_json(*pkgs: tuple[str, list[str]], deps: tuple[tuple[str, str], ...] = ()) -> dict[str, Any]:
     """syft-json with these packages (id = purl) and `dependency-of` relationships
-    (provider, dependant), as syft v1.57.2 writes them: parent provides, child depends."""
+    (provider, dependent), as syft v1.57.2 writes them: parent provides, child depends."""
     return {
         "artifacts": [
             {"id": purl, "purl": purl, "type": "deb", "metadata": {"files": [{"path": f} for f in fs]}}
