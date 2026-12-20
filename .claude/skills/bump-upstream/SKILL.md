@@ -27,10 +27,14 @@ Also re-check the endpoints listed in `vulnflow/bootstrap.py`, `vulnflow/clients
   allauth builds the callback from the request: `ACCOUNT_DEFAULT_HTTP_PROTOCOL = "https"` in
   the block, and `opencve_nginx_host` patches upstream's nginx template to `Host $http_host`
   (its `$host` drops the port); check both still hold after a bump.
-- `opencve-prepare` also patches upstream's `web/Dockerfile` to upgrade Django to the latest
-  5.2 LTS patch release after the requirements install (`opencve_pin_django`; v3.1.0 pins
-  5.2.11). It skips itself once upstream pins that version or newer. Bump
-  `OPENCVE_DJANGO_PIN` for new 5.2.x releases; remove it when `OPENCVE_REF` catches up.
+- `opencve-prepare` also patches upstream's `web/Dockerfile` to install `OPENCVE_WEB_PINS`
+  after the requirements install (`opencve_pin_web`): newer Django 5.2 LTS, DRF (with
+  drf-nested-routers), django-allauth, requests and oauthlib than v3.1.0 pins. A pin is
+  dropped once upstream pins that version or newer. Nothing else bumps these (Dependabot
+  can't see them): take new releases after the cooldown, and check a bump on the server with
+  a test-tagged build (`manage.py check`, `migrate --plan`, `spectacular`, the SSO adapter
+  import, the pages and the v2 API with the token). When bumping `OPENCVE_REF`, compare the
+  list with upstream's `web/requirements.txt` and remove it when upstream catches up.
 - `opencve-prepare` also replaces upstream's shared Airflow Fernet key and webserver
   `secret_key` and binds OpenCVE's ports to 127.0.0.1 (`opencve_harden_airflow`). A key
   change on an existing install needs `opencve_reset_airflow_connections` (SQL delete of the
