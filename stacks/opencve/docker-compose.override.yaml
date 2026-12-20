@@ -42,6 +42,11 @@ services:
     image: docker.io/library/redis:8.12.2-trixie
     restart: unless-stopped
   postgres:
+    # Upstream: postgres:${POSTGRES_VERSION:-15}, a floating tag that is never re-pulled, so
+    # the Debian packages in it only aged. Same major and Debian (trixie) as upstream, with a
+    # digest so Dependabot proposes rebuilds; stay on 15 until upstream moves (a major
+    # version needs a dump and restore; upgrade auto leaves that to a person).
+    image: docker.io/library/postgres:15.20-trixie@sha256:dc4093953f104054d485ef4829eb20b7e72d7aec8851de75408333d4002f9dcd
     restart: unless-stopped
   airflow-webserver:
     restart: unless-stopped

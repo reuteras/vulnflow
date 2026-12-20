@@ -41,3 +41,9 @@ Also re-check the endpoints listed in `vulnflow/bootstrap.py`, `vulnflow/clients
   2025-11) with an exact `redis:8.x` tag. OpenCVE needs the JSON module, built into Redis 8.
   When bumping `OPENCVE_REF`, check the redis service and any new Redis module commands
   (`json()`, `ft()`, `ts()`) in upstream's code.
+- The overlay also pins OpenCVE's postgres (upstream: floating `postgres:${POSTGRES_VERSION:-15}`)
+  to an exact `15.x-trixie` tag with a digest, which Dependabot keeps current. When bumping
+  `OPENCVE_REF`, check upstream's postgres major: a new one needs a dump and restore by hand
+  (`upgrade auto` reports it as manual). Upstream mounts the volume at the misspelled
+  `/var/lib/postgreqsql/data` and sets `PGDATA` to the same path, so the data is in the named
+  volume `opencve_postgres-db`; keep both if upstream fixes one of them.
