@@ -353,7 +353,7 @@ def dt_to_dojo(
             tracker=tracker,
             clients=client_projects(machines),
             dt=dtrack,
-            trusted=agent_project(machines),  # not-loaded only on agents' own projects
+            trusted=agent_project(machines),  # slimming data only from agents' own projects
         )
         if ranker is not None
         else None

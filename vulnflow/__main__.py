@@ -1389,7 +1389,7 @@ def _fixes(a: argparse.Namespace, inv: Inventory) -> int:
     fx = group_fixes(rows, lookup, lambda r: r.kev)
     fx.errors[:0] = errors
     held = HeldRecord.load(Path(a.data_dir) / HELD_FILE)
-    slim = slimming(held.images, held.entries, date.today()).for_team(a.team or "")
+    slim = slimming(held.images, date.today()).for_team(a.team or "")
     if a.json:
         out = fx.to_json()
         out["fixes"] = out["fixes"][: a.top] if a.top else out["fixes"]
@@ -1624,7 +1624,7 @@ def _report(a: argparse.Namespace, inv: Inventory) -> int:
         mine["rules_since"] = newest
     slim = HeldRecord.load(Path(a.data_dir) / HELD_FILE)  # #225 phase 3, daily to start
     if slim.images:
-        sections.append(rp.slimming_section(slim.images, slim.entries, date.today()))
+        sections.append(rp.slimming_section(slim.images, date.today()))
     if machines.hosts and dt is not None:
         try:
             sections.append(rp.machines_section(machines, last_pushes(dt), a.stale_days))

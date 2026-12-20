@@ -12,9 +12,9 @@ public record. The tool links are built here from the page's own browser-facing 
 the file holds only DT's source per vulnerability and the component uuid per place.
 
 "Slim an image" (#225 phase 3) is the file's `slimming`: per image, the packages its
-containers never loaded, with the findings each one carries (held back from DefectDojo,
-so they are not among the fixes above it). Removing them, or a slimmer base image, closes
-those findings for real. Each person sees their teams' images only.
+containers never loaded, with the findings each one carries (also among the fixes above:
+never-loaded is advice, not a reason to hold a finding back). Removing them, or a slimmer
+base image, closes those findings for real. Each person sees their teams' images only.
 """
 
 from __future__ import annotations

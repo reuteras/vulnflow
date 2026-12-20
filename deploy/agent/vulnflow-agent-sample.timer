@@ -1,5 +1,6 @@
-# Every 2 hours: a library a container loads only now and then (a backup job, a report)
-# still shows up within the 7 days before a package counts as not loaded.
+# Every 2 hours: a library a container loads now and then (a backup job, a report)
+# usually shows up within the 7 days before a package counts as never loaded. Not
+# always, so never-loaded is slimming advice only.
 [Unit]
 Description=vulnflow agent sampler, every 2 hours
 

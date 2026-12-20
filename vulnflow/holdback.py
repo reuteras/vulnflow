@@ -24,18 +24,17 @@ Reasons today:
   package and release. Only with the round's tracker loaded; if it can't load, everything
   is forwarded. `end-of-life` (no security support for the package in that release) is
   forwarded on purpose: such a finding is to be handled or accepted, not hidden.
-- `not-loaded` (phase 3): a container image's OS package (LOADED_PURLS) that ships a shared
-  library and that no sample saw loaded for at least NOT_LOADED_DAYS with at least
-  NOT_LOADED_SAMPLES samples, and that no on-demand program, module or plugin in the image
-  could load (the agent's rule LOADED_RULE: samples can't see what runs between them). The
-  agent's sampler and daily run put that in the image's `vulnflow-loaded` data component
-  (`window`, `rule`, `never:<n>` purls without qualifiers, or `unjudged`); a list made by
-  another rule (an older agent) counts as unjudged. It is read once per container project
-  and round, and only on an agent's own project
-  (machines.agent_project): in anyone else's SBOM it is the uploader's claim. A Debian
-  package's finding needs the round's tracker, so that `end-of-life` is never held back
-  for this reason either. The component's data per project goes to the file's `images`,
-  for the report's slimming section.
+Not a reason: what the containers never loaded (#225 phase 3) is advice only, for slimming
+an image. The agent's sampler and daily run put it in the image's `vulnflow-loaded` data
+component (`window`, `rule`, `never:<n>` purls without qualifiers, or `unjudged`; a list made
+by another rule, an older agent, counts as unjudged). It is read once per container project
+and round, and only on an agent's own project (machines.agent_project): in anyone else's
+SBOM it is the uploader's claim. A finding on such a package is still forwarded: samples
+every 2 hours can't see a library that loads only while a program runs now and then, on a
+lazy import, or through dlopen (glibc's libidn2, libsystemd's compressors), so "never seen
+loaded" is not "can't affect us". The round counts, per image, the findings on its
+never-loaded packages (`never_findings`) for the slimming section; the image's data goes to
+the file's `images`.
 
 The file is bind-mounted from the host into dt2dojo like fixes.json (the host's `report`,
 `priorities` and TUI read it), so it is rewritten **in place** (`fixfile.write`). Keys are
@@ -66,17 +65,16 @@ FORMAT = 1
 TAG = "vulnflow-held-back"
 REASON_TAG = "held-back-"  # + reason
 HELD_URGENCIES = ("unimportant",)  # Debian's; never end-of-life, see the module docstring
-REASONS = ("client", *(f"debian-{u}" for u in HELD_URGENCIES), "not-loaded")
+REASONS = ("client", *(f"debian-{u}" for u in HELD_URGENCIES))
 REASON_TEXT = {
     "client": "client, neither KEV nor P1",
     "debian-unimportant": "Debian unimportant",
-    "not-loaded": "never loaded in the container",
 }
 LOADED_COMPONENT = "vulnflow-loaded"  # the agent's data component (#225 phase 3)
 NOT_LOADED_DAYS = 7
 NOT_LOADED_SAMPLES = 3
 # The agent's LOADED_RULE this server trusts: its never list leaves out what an on-demand
-# program, module or plugin could load. Agents before it listed those too.
+# program, module or plugin could load. Agents before it listed those too. Advice only.
 LOADED_RULE = "2"
 LOADED_PURLS = ("pkg:deb/", "pkg:apk/", "pkg:rpm/")  # a language package loads on import
 
@@ -174,8 +172,8 @@ def package_name(purl: str) -> str:
 @dataclass
 class SlimImage:
     """One image's packages its containers never loaded: candidates to remove from it.
-    `packages`: (purl, findings held back as not loaded), most findings first; `quiet`: the
-    other never-loaded packages, by name."""
+    `packages`: (purl, the open findings on it), most findings first; `quiet`: the other
+    never-loaded packages, by name."""
 
     project_uuid: str
     project: str
@@ -243,15 +241,10 @@ class Slimming:
         )
 
 
-def slimming(
-    images: dict[str, dict[str, Any]], entries: dict[str, dict[str, str]], today: date
-) -> Slimming:
-    """Slimming from held-back.json: an image counts as judged once its samples are
-    long enough (Loaded.long_enough) and nothing made it unjudged."""
-    held: dict[str, Counter[str]] = {}
-    for e in entries.values():
-        if e.get("reason") == "not-loaded" and e.get("package"):
-            held.setdefault(str(e.get("project_uuid")), Counter())[str(e["package"])] += 1
+def slimming(images: dict[str, dict[str, Any]], today: date) -> Slimming:
+    """Slimming from held-back.json's `images`: an image counts as judged once its samples
+    are long enough (Loaded.long_enough) and nothing made it unjudged; its
+    `never_findings` ({purl: open findings}) rank the packages."""
     out = Slimming()
     for uuid, e in images.items():
         if not isinstance(e, dict):
@@ -266,7 +259,10 @@ def slimming(
         out.judged += 1
         if not loaded.never:
             continue
-        mine = held.get(str(uuid), Counter())
+        counted = e.get("never_findings")
+        mine = Counter(
+            {str(k): int(v) for k, v in (counted if isinstance(counted, dict) else {}).items()}
+        )
         packages = sorted(
             ((p, n) for p, n in mine.items() if p in loaded.never), key=lambda x: (-x[1], x[0])
         )
@@ -319,7 +315,6 @@ class Held:
     reason: str
     matrix: str = ""
     since: str = ""
-    package: str = ""  # not-loaded: the purl without qualifiers
 
 
 @dataclass
@@ -327,7 +322,7 @@ class HoldBack:
     """One round's decisions. `ranker` gives tiers and the KEV index; `tracker` is the
     round's debian.DebianTracker (or None); `clients` the client projects' names; `dt` the
     DependencyTrack client the `vulnflow-loaded` components are read with (None: no
-    `not-loaded`); `trusted` machines.agent_project: the component is read only on an
+    slimming data); `trusted` machines.agent_project: the component is read only on an
     agent's own project (None trusts none). Anyone with BOM upload (a CI key) can put a
     `vulnflow-loaded` component in their own SBOM, and DT can't show us a project's teams
     without ACCESS_MANAGEMENT (security audit 2026-12-08, finding 1)."""
@@ -388,12 +383,14 @@ class HoldBack:
             }
         return found
 
-    def _not_loaded(self, p: DTProject, f: dict[str, Any], team: str, urgency: str | None) -> bool:
+    def _count_never(self, p: DTProject, f: dict[str, Any], team: str) -> None:
+        """Slimming advice: count the finding on its image's never-loaded package. Never a
+        reason to hold it back (see the module docstring)."""
         purl = str((f.get("component") or {}).get("purl") or "")
-        if not purl or (purl.startswith("pkg:deb/") and (urgency is None or urgency == "end-of-life")):
-            return False  # a Debian finding only with the tracker's word that it isn't EOL
-        found = self.loaded(p, team)
-        return found is not None and found.not_loaded(purl, self.today)
+        found = self.loaded(p, team) if purl and p.name.startswith("container:") else None
+        if found is not None and found.not_loaded(purl, self.today):
+            counted = self.images[p.uuid].setdefault("never_findings", {})
+            counted[purl_key(purl)] = counted.get(purl_key(purl), 0) + 1
 
     def reason(self, p: DTProject, f: dict[str, Any], team: str) -> str:
         """Why this finding is held back, "" to forward it. Ranks it for `team` (the
@@ -406,8 +403,6 @@ class HoldBack:
         urgency = self._urgency(f)
         if urgency in HELD_URGENCIES:
             return f"debian-{urgency}"
-        if self._not_loaded(p, f, team, urgency):
-            return "not-loaded"
         return ""
 
     def split(self, fpf: bytes, p: DTProject, team: str) -> tuple[bytes, dict[str, str]]:
@@ -416,6 +411,7 @@ class HoldBack:
         kept, held = [], {}
         for f in doc.get("findings") or []:
             why = self.reason(p, f, team)
+            self._count_never(p, f, team)
             if not why:
                 kept.append(f)
                 continue
@@ -425,9 +421,8 @@ class HoldBack:
                 held[matrix] = why
             component = str(c.get("uuid") or "") or _matrix_component(matrix)
             if component:
-                package = purl_key(str(c.get("purl") or "")) if why == "not-loaded" else ""
                 self.held[key(component, str(v.get("vulnId") or ""))] = Held(
-                    p.uuid, p.name, team, why, matrix, package=package
+                    p.uuid, p.name, team, why, matrix
                 )
         if p.name.startswith("container:"):
             self.loaded(p, team)  # the slimming section lists images without findings too
@@ -485,7 +480,6 @@ def write(
             "reason": h.reason,
             "matrix": h.matrix,
             "since": since or today.isoformat(),
-            **({"package": h.package} if h.package else {}),
         }
     doc = {
         "format": FORMAT,

@@ -980,20 +980,19 @@ def machines_section(
 # ---- slimming (#225 phase 3) ----------------------------------------------------------
 
 
-def slimming_section(
-    images: dict[str, dict[str, Any]], entries: dict[str, dict[str, str]], today: date
-) -> Section:
+def slimming_section(images: dict[str, dict[str, Any]], today: date) -> Section:
     """Per image (from the last dt2dojo round's held-back.json): the packages with a shared
-    library that no sample saw loaded for NOT_LOADED_DAYS, those with held-back findings
-    first: candidates to remove from the image. Its first line is the count for the SOC."""
+    library that no sample saw loaded for NOT_LOADED_DAYS, those with findings first:
+    candidates to remove from the image. Advice only: the findings stay forwarded. Its
+    first line is the count for the SOC."""
     from .holdback import NOT_LOADED_DAYS, package_name, slimming
 
     s = Section(f"Slimming: packages the containers never loaded ({NOT_LOADED_DAYS}+ days)")
-    slim = slimming(images, entries, today)
+    slim = slimming(images, today)
     s.blocks.append(
         Para(
             f"{slim.judged} image(s) judged: {slim.never} package(s) never loaded, {slim.findings} "
-            f"finding(s) held back as not loaded. Not judged: {slim.unjudged} (a healthcheck that "
+            f"finding(s) on them. Not judged: {slim.unjudged} (a healthcheck that "
             f"runs another program, or rootless podman); still sampling: {slim.sampling}."
         )
     )
@@ -1008,7 +1007,7 @@ def slimming_section(
         )  # fmt: skip
         _table(
             s,
-            ["Team", "Image", "Never loaded", "Findings held back", "Packages with findings"],
+            ["Team", "Image", "Never loaded", "Findings", "Packages with findings"],
             [r for _, r in rows],
         )
     return s

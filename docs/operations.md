@@ -208,10 +208,11 @@ view, filtered to the vulnerability, when `VULNFLOW_WEB_URL` is set.
 
 Some findings can't affect us, and `dt2dojo` doesn't forward them (#225). Today that means
 findings Debian's security tracker rates `unimportant` for the release and source
-package, clients' findings that are neither KEV nor P1, and findings in a container
-image's package that no process of the container loaded in at least 7 days (`not-loaded`,
-at least 3 samples; see [the agent's sampler](sboms.md)). A `not-loaded` finding comes back
-after the first sample that sees the package loaded. Debian's `end-of-life` (no
+package, and clients' findings that are neither KEV nor P1. A package that no sample of
+the container saw loaded ([the agent's sampler](sboms.md)) is not a reason: samples every
+2 hours miss a library that loads only while a program runs now and then, on a lazy
+import or through dlopen, so those findings are forwarded and the sampler's data is advice
+for slimming the image (below). Debian's `end-of-life` (no
 security support for the package) is shown: update or replace the package, or accept the
 risk with `ignore`. Dependency-Track
 still has them all: nothing is suppressed or written there, and every round checks again,
@@ -225,9 +226,9 @@ findings by reason. `priorities --all` and the TUI's `c` show them. The last rou
 in `data/held-back.json`.
 
 The daily report's **Slimming** section lists, per image, the packages its containers
-never loaded, those with held-back findings first: candidates to remove from the image,
-for the team that owns it. Its first line counts them all (for the SOC): images judged,
-packages never loaded, findings held back, and the images not judged (a healthcheck that
+never loaded, those with findings first: candidates to remove from the image, for the team
+that owns it. Its first line counts them all (for the SOC): images judged, packages never
+loaded, the findings on them, and the images not judged (a healthcheck that
 runs another program, rootless podman) or still sampling.
 
 The same list is a fix of its own kind, "remove from image": `python3 -m vulnflow fixes`

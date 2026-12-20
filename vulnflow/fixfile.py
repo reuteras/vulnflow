@@ -37,9 +37,10 @@ only their teams' places:
 
 `slimming` (#225 phase 3) is the "remove from image" kind of fix: per image, the packages
 its containers never loaded (`holdback.slimming`, from the round's `data/held-back.json`),
-with the findings each one carries that were held back as `not-loaded`, most first;
-`quiet` names the other never-loaded packages (at most `holdback.SLIM_QUIET_MAX`). Those
-findings are not in `fixes`: the round didn't forward them. `counts` says per team how
+with the open findings each one carries, most first; `quiet` names the other
+never-loaded packages (at most `holdback.SLIM_QUIET_MAX`). Those findings are forwarded
+and also among `fixes` (a sample can miss a library loaded now and then, so never-loaded
+is advice, not a reason to hold a finding back). `counts` says per team how
 many images were judged, not judged and still sampling. An addition to format 1.
 
 `links` say where the component is made (`purllinks`): from the package URLs, and
@@ -298,7 +299,7 @@ def update(
     age = getattr(tracker, "age_days", None)
     label_errors: list[str] = []
     at = now or datetime.now(UTC)
-    slim = slimming(held.images, held.entries, at.date())  # remove from image (#225)
+    slim = slimming(held.images, at.date())  # remove from image (#225)
     doc = snapshot(fx, is_kev, at, age, image_labels(dt, label_errors), slim)
     if label_errors:  # links are a convenience: say so once, keep the round going
         doc["errors"] = [
