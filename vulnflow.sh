@@ -302,6 +302,29 @@ opencve_pin_celery() {
   log "OpenCVE: pinned $OPENCVE_CELERY_PINS in the scheduler image (opencve/opencve#810)"
 }
 
+# The Airflow base image (apache/airflow:slim-2.10.4) ships sudo and the Docker CLI
+# (docker-ce-cli, for the DockerOperator). OpenCVE uses neither: no DockerOperator in its
+# DAGs and no docker socket, no task impersonation (default_impersonation is empty, no
+# run_as_user), no sudoers rules for the airflow user, and the entrypoint calls neither;
+# install.sh runs its docker commands on the host. They only brought findings (sudo 3, the
+# CLI's Go stdlib 6, in each of the three images), so purge them in the image's last stage,
+# while it is still root. dpkg, not apt: the package lists are gone by then, and dpkg skips
+# a package that isn't installed. SUDO_FORCE_REMOVE: sudo's prerm refuses otherwise, so that
+# nobody locks themselves out of a host whose root has no password; in this image root is
+# only the build, and airflow had no sudo rights anyway. Checked against v3.1.0 on
+# 2026-12-20 (no installed package depends on either).
+OPENCVE_AIRFLOW_PURGE="sudo docker-ce-cli"
+opencve_slim_airflow() {
+  # shellcheck disable=SC2016 # a Dockerfile line, meant literally
+  local df="$UP/opencve/scheduler/Dockerfile" anchor='ENV OPENCVE_VERSION=${OPENCVE_VERSION}'
+  grep -qF "dpkg --purge $OPENCVE_AIRFLOW_PURGE" "$df" && return
+  [[ "$(grep -cxF "$anchor" "$df")" == 1 ]] \
+    || die "OpenCVE scheduler/Dockerfile changed; update opencve_slim_airflow in vulnflow.sh"
+  awk -v a="$anchor" -v add="RUN SUDO_FORCE_REMOVE=yes dpkg --purge $OPENCVE_AIRFLOW_PURGE" \
+    '{ print } $0 == a { print add }' "$df" >"$df.new" && mv "$df.new" "$df"
+  log "OpenCVE: Airflow images without $OPENCVE_AIRFLOW_PURGE"
+}
+
 # OpenCVE v3.1.0's web/requirements.txt pins releases with known vulnerabilities, fixed in
 # later releases: django 5.2.11 (40 findings, 1 critical), djangorestframework 3.15.2 (5),
 # requests 2.32.3 (2), django-allauth 65.13.0 (1), and oauthlib, which that set resolves to
@@ -382,6 +405,7 @@ cmd_opencve_prepare() {
   [[ -d "$UP/opencve/.git" ]] \
     && git -c "safe.directory=$UP/opencve" -C "$UP/opencve" checkout --quiet -- scheduler/Dockerfile web/Dockerfile
   clone_or_update https://github.com/opencve/opencve.git "$UP/opencve" "${OPENCVE_REF:-}"
+  opencve_slim_airflow
   opencve_pin_celery
   opencve_pin_web
   # shellcheck disable=SC2046

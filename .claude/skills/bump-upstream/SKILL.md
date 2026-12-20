@@ -51,3 +51,8 @@ Also re-check the endpoints listed in `vulnflow/bootstrap.py`, `vulnflow/clients
   (`upgrade auto` reports it as manual). Upstream mounts the volume at the misspelled
   `/var/lib/postgreqsql/data` and sets `PGDATA` to the same path, so the data is in the named
   volume `opencve_postgres-db`; keep both if upstream fixes one of them.
+- `opencve-prepare` also purges `sudo` and `docker-ce-cli` from the Airflow images
+  (`opencve_slim_airflow`, a `RUN` after the last stage's `ENV OPENCVE_VERSION`). When
+  bumping `OPENCVE_REF` (or Airflow), check that the DAGs still use no DockerOperator, no
+  `run_as_user`/`default_impersonation`, and that the entrypoint calls neither; then a
+  test build: the five DAGs load (`DagBag` with `airflow.cfg` mounted), `airflow version`.
