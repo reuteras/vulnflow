@@ -191,7 +191,10 @@ Things that keep CI and the hooks in agreement. Don't undo them without a reason
   (the server's update script, after `git pull` and `glue-up`) does that for every stack
   whose compose images (`Config.Image`, read from the repository's files) or refs differ
   from what runs (`upstreams.upgrade_plan`), mails the result, never does a postgres major
-  version and exits 1 on anything a person must see.
+  version and exits 1 on anything a person must see. It also rebuilds OpenCVE's own images
+  without the cache every `VULNFLOW_REBUILD_DAYS` (`opencve_rebuild`: dump, the old images
+  kept as `:previous` and put back if the stack isn't healthy), since nothing else brings
+  their Debian and base-image fixes.
 - Container images use exact tags (with a digest where Dependabot can keep it), never
   floating ones such as `postgres:18-alpine`, so builds are reproducible and every bump
   arrives as a reviewable Dependabot PR. The one exception is Chainguard's free images,

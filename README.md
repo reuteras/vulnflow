@@ -127,6 +127,7 @@ git pull
 ./vulnflow.sh check-updates          # what is pinned, running and released
 ./vulnflow.sh upgrade dojo           # or opencve, dtrack
 ./vulnflow.sh upgrade auto           # every stack with a pending pin, unattended (cron)
+./vulnflow.sh opencve-rebuild        # OpenCVE's images without the cache (upgrade auto: daily)
 ```
 
 See [Updates](docs/operations.md#updates) for what the output means.
