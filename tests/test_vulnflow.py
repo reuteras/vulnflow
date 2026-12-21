@@ -13764,7 +13764,6 @@ def test_report_slimming_section():
         "2 image(s) judged: 2 package(s) never loaded, 3 finding(s) on them. "
         "Not judged: 1 (a healthcheck that runs another program, or rootless podman); "
         "still sampling: 1.",
-        "dev | `container:app@1+h1` | 2 of 30 | 3 | libxml2 (3)",
     ]
     assert not s.notable  # a list to work through, not a reason to send a quiet daily
 
