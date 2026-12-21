@@ -27,8 +27,8 @@ Sections:
     context    weekly: accepted risks (eol/certified projects, their open P1/P2 and review
                dates; one past its date is flagged), vendor systems (open findings and
                the age of the oldest) and projects without context
-    slimming   (#225) per image, the packages its containers never loaded, those with
-               held-back findings first; one count line for the SOC
+    slimming   (#225) counts of sampled images, packages never seen loaded, and findings
+               on those packages
     machines   own hosts that stopped pushing SBOMs
 
 Order of the new findings (docs/exposure.md, step 6): internet-facing or exploited (KEV)
@@ -981,11 +981,8 @@ def machines_section(
 
 
 def slimming_section(images: dict[str, dict[str, Any]], today: date) -> Section:
-    """Per image (from the last dt2dojo round's held-back.json): the packages with a shared
-    library that no sample saw loaded for NOT_LOADED_DAYS, those with findings first:
-    candidates to remove from the image. Advice only: the findings stay forwarded. Its
-    first line is the count for the SOC."""
-    from .holdback import NOT_LOADED_DAYS, package_name, slimming
+    """Summarize image slimming candidates for the SOC digest."""
+    from .holdback import NOT_LOADED_DAYS, slimming
 
     s = Section(f"Slimming: packages the containers never loaded ({NOT_LOADED_DAYS}+ days)")
     slim = slimming(images, today)
@@ -996,20 +993,6 @@ def slimming_section(images: dict[str, dict[str, Any]], today: date) -> Section:
             f"runs another program, or rootless podman); still sampling: {slim.sampling}."
         )
     )
-    if slim.images:
-        rows = sorted(
-            (
-                (i.team, -i.findings, code(i.label)),
-                [i.team, code(i.label), f"{i.never} of {i.judged}", str(i.findings),
-                 ", ".join(f"{package_name(p)} ({n})" for p, n in i.packages) or "-"],
-            )
-            for i in slim.images
-        )  # fmt: skip
-        _table(
-            s,
-            ["Team", "Image", "Never loaded", "Findings", "Packages with findings"],
-            [r for _, r in rows],
-        )
     return s
 
 
