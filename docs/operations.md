@@ -225,13 +225,12 @@ doesn't look fixed. The tags come off when it is forwarded again. The reports co
 findings by reason. `priorities --all` and the TUI's `c` show them. The last round's list is
 in `data/held-back.json`.
 
-The daily report's **Slimming** section lists, per image, the packages its containers
-never loaded, those with findings first: candidates to remove from the image, for the team
-that owns it. Its first line counts them all (for the SOC): images judged, packages never
-loaded, the findings on them, and the images not judged (a healthcheck that
-runs another program, rootless podman) or still sampling.
+The daily report's **Slimming** section gives the SOC counts of images judged, packages
+never observed loaded, and findings on those packages. It also counts images still sampling
+and images the sampler couldn't judge (for example, because a healthcheck runs another
+program or the containers use rootless Podman).
 
-The same list is a fix of its own kind, "remove from image": `python3 -m vulnflow fixes`
+Image owners can review their candidates under "remove from image": `python3 -m vulnflow fixes`
 ends with a **Slim an image** block (per image, the packages with findings first, with
 their package URLs, then the never-loaded packages without findings; `--team` narrows
 it, `--json` has it as `slimming`), and the start page's `/fixes` shows it for your
