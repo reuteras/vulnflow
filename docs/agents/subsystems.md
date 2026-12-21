@@ -160,7 +160,7 @@ listed there apply; this file explains them.
   per image as `never_findings`). Debian's
   `end-of-life` is never held back for any reason: those findings are to be handled or
   accepted. The file's `images` feed the slimming (`holdback.slimming`): the report's daily
-  section, `vulnflow fixes`' "Slim an image" block and `fixes.json`'s `slimming` for `/fixes`. KEV
+  summary counts, `vulnflow fixes`' "Slim an image" block and `fixes.json`'s `slimming` for `/fixes`. KEV
   (id or alias) is never held back, and without a ranker nothing is. Every finding is
   ranked there once for the team, so finding-watch's record stays complete. The re-import
   then closes a held-back finding that was open in DefectDojo; `dojo_tiers.apply_tiers`
