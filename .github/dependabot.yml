@@ -111,6 +111,11 @@ updates:
     ignore:
       - dependency-name: "postgres"
         update-types: ["version-update:semver-major"]
+      # OpenCVE stays on upstream's postgres 15. Its image is written
+      # docker.io/library/postgres, which Dependabot names "library/postgres": the entry
+      # above doesn't match that (names match in full), and #310 bumped it to 18.
+      - dependency-name: "library/postgres"
+        versions: [">= 16"]
     groups:
       compose-deps:
         patterns:

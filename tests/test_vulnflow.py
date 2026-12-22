@@ -7734,6 +7734,16 @@ def test_upgrade_plan_images_refs_and_postgres_major(tmp_path: Path) -> None:
     assert upgrade_plan("opencve", {}, "", env, example) == []
 
 
+def test_opencve_postgres_stays_on_upstreams_major() -> None:
+    # Dependabot PR #310 moved it to 18, which can't read the existing data directory. Change
+    # this only together with a planned dump and restore.
+    text = (ROOT / "stacks" / "opencve" / "docker-compose.override.yaml").read_text()
+    assert re.findall(r"^\s*image:.*\bpostgres:(\d+)\S*-trixie@", text, re.M) == ["15"]
+    # the name Dependabot gives docker.io/library/postgres needs its own ignore entry
+    dependabot = (ROOT / ".github" / "dependabot.yml").read_text()
+    assert '- dependency-name: "library/postgres"\n        versions: [">= 16"]\n' in dependabot
+
+
 def test_upgrade_plan_cli(tmp_path: Path, capsys) -> None:
     from vulnflow.__main__ import main
 
