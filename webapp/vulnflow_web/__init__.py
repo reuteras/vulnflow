@@ -753,6 +753,7 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
     @app.get("/pqc")
     def pqc() -> Any:
         from vulnflow import pqcfile
+        from vulnflow.opencbom import short, version_label
         from vulnflow.pqc import attention_from_json
 
         u = need_role()
@@ -770,9 +771,26 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
             if isinstance(x, dict) and x.get("team") in teams
         ]
         age = pqcfile.age_hours(doc) if doc is not None else None
+        deps = (doc or {}).get("dependencies")  # only with VULNFLOW_OPENCBOM=1
+        packages = [
+            {
+                "team": p["team"],
+                "package": p["package"],
+                "version": version_label(p["version"], p["scanned"]),
+                "exposure": p["exposure"],
+                "vulnerable": short(p["vulnerable"]),
+                "pq": short(p["pq"]),
+                "projects": len(p["projects"]),
+            }
+            for p in (deps or {}).get("packages") or []
+            if p["team"] in teams
+        ]
         return render_template(
             "pqc.html",
             available=True,
+            deps=deps,
+            packages=packages[:PQC_ROWS_MAX],
+            more_packages=max(0, len(packages) - PQC_ROWS_MAX),
             problem=problem,
             at=(doc or {}).get("at", ""),
             age_hours=age,

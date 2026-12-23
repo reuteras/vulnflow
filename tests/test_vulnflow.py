@@ -14631,13 +14631,198 @@ def test_pqc_classifies_algorithm_names():
 
     for name in ("rsa", "rsaEncryption", "ecdsa-with-SHA256", "ed25519", "ECDH", "dh",
                  "secp256r1", "P-256", "id-ecPublicKey", "x25519", "curve25519-sha256",
-                 "ecdh-sha2-nistp256", "ecp384"):  # fmt: skip
+                 "ecdh-sha2-nistp256", "ecp384", "XDH", "SM2", "ECMQV", "ECIES-KEM", "BLS12-381",
+                 "GOSTR341012", "GOST R 34.10"):  # fmt: skip
         assert algorithm_class(name) == "vulnerable", name
     for name in ("ML-DSA-65", "ml-kem-768", "x25519mlkem768", "SLH-DSA-SHA2-128s",
-                 "sntrup761x25519-sha512"):  # fmt: skip
+                 "sntrup761x25519-sha512", "X-Wing", "Classic-McEliece-348864", "NTRU LPrime",
+                 "LMS"):  # fmt: skip
         assert algorithm_class(name) == "pq", name
-    for name in ("aes256-GCM", "sha-256", "sha256", "hmacWithSHA256", "chacha20-poly1305", "hkdf"):
+    for name in ("aes256-GCM", "sha-256", "sha256", "hmacWithSHA256", "chacha20-poly1305", "hkdf",
+                 "GOST R 34.11", "SM3", "SM4", "RIPEMD-160"):  # fmt: skip
         assert algorithm_class(name) == "other", name
+
+
+# ---- crypto in dependencies, from opencbom's bulk files (#226) -------------------------------
+def opencbom_record(purl, *names, status="ok", left_out=()):
+    def comp(name, kind="algorithm", props=()):
+        return {"name": name, "cryptoProperties": {"assetType": kind}, "properties": list(props)}
+
+    out = [{"name": "opencbom:left-out", "value": "guess"}]
+    comps = [comp(n) for n in names] + [comp(n, props=out) for n in left_out]
+    comps.append(comp("private-key@1", kind="related-crypto-material"))
+    return {"purl": purl, "status": status, "components": comps}
+
+
+class FakeOpencbom:
+    """opencbom.com's bulk directory; `calls` are the paths asked for."""
+
+    def __init__(self, files):
+        import gzip
+        import hashlib
+
+        self.files = {
+            eco: gzip.compress("".join(json.dumps(r) + "\n" for r in records).encode())
+            for eco, records in files.items()
+        }
+        self.sums = {eco: hashlib.sha256(body).hexdigest() for eco, body in self.files.items()}
+        self.calls: list[str] = []
+
+    def __call__(self, method, url, headers, body, timeout):
+        assert method == "GET" and body is None
+        path = url.removeprefix("https://opencbom.com/bulk/latest/")
+        self.calls.append(path)
+        if path == "manifest.json":
+            files = [{"ecosystem": e, "sha256": s} for e, s in self.sums.items()]
+            doc = {"generatedAt": "2026-12-23T00:54:49Z", "files": files}
+            return Response(200, json.dumps(doc).encode(), {})
+        return Response(200, self.files[path.removesuffix(".jsonl.gz")], {})
+
+    def http(self):
+        from vulnflow.net import Http
+
+        return Http("https://opencbom.com/bulk/latest", transport=self, retries=0)
+
+
+def test_opencbom_package_keys():
+    from vulnflow.opencbom import package_key
+
+    assert package_key("pkg:pypi/Zope.Interface@7.0?x=1#sub") == ("pypi", "zope-interface", "7.0")
+    assert package_key("pkg:npm/%40noble/curves@1.9.0") == ("npm", "@noble/curves", "1.9.0")
+    assert package_key("pkg:npm/@noble/curves@1.9.0") == ("npm", "@noble/curves", "1.9.0")
+    assert package_key("pkg:golang/golang.org/x/crypto@v0.62.0") == (
+        "go",
+        "golang.org/x/crypto",
+        "0.62.0",
+    )
+    assert package_key("pkg:maven/org.x/Y@1") == ("maven", "org.x/Y", "1")
+    for other in ("", "pkg:deb/debian/openssl@3", "pkg:npm/%40noble/curves", "pkg:npm/left-pad", "x"):
+        assert package_key(other) is None, other
+
+
+def test_opencbom_index_is_cached_verified_and_survives_a_failed_download(tmp_path):
+    import hashlib
+
+    from vulnflow import opencbom
+
+    fake = FakeOpencbom(
+        {
+            "pypi": [
+                opencbom_record("pkg:pypi/authlib@1.9.9", "RSA", "AES-128-CBC", left_out=["DSA"]),
+                opencbom_record("pkg:pypi/authlib@1.9.11", "RSA", "ECDH", "<b>RSA</b>"),
+                opencbom_record("pkg:pypi/flask@3.1.3", "SHA1"),
+                opencbom_record("pkg:pypi/broken@1", "RSA", status="error"),
+            ],
+            "npm": [opencbom_record("pkg:npm/jose@6.0.0", "RSA")],
+        }
+    )
+    day = 86400.0
+    reg = opencbom.load(tmp_path, ["pypi"], fake.http(), now=100 * day)
+    assert fake.calls == ["manifest.json", "pypi.jsonl.gz"]  # whole files, only the ones needed
+    assert (reg.as_of, reg.problem) == ("2026-12-23", "")
+    assert reg.lookup("pypi", "authlib", "1.9.11") == ("1.9.11", ["ECDH", "RSA"])
+    assert reg.lookup("pypi", "authlib", "1.9.10") == ("1.9.9", ["RSA"])  # nearest before
+    assert reg.lookup("pypi", "authlib", "1.0") == ("1.9.9", ["RSA"])  # else the first after
+    assert reg.lookup("pypi", "authlib", "odd") == ("1.9.11", ["ECDH", "RSA"])
+    assert reg.lookup("pypi", "flask", "3.1.3") == ("3.1.3", [])  # covered, nothing found
+    assert reg.lookup("pypi", "broken", "1") is None and reg.lookup("npm", "jose", "6.0.0") is None
+
+    fake.calls.clear()
+    assert opencbom.load(tmp_path, ["pypi"], fake.http(), now=106 * day).packages == reg.packages
+    assert fake.calls == []  # younger than a week
+    opencbom.load(tmp_path, ["pypi"], fake.http(), now=108 * day)
+    assert fake.calls == ["manifest.json"]  # the same sha256: not downloaded again
+
+    fake.sums["pypi"] = "0" * 64  # the file isn't what the manifest says
+    old = opencbom.load(tmp_path, ["pypi"], fake.http(), now=120 * day)
+    assert old.packages == reg.packages and "sha256 differs" in old.problem
+    fake.files["npm"] = b"not gzip"
+    fake.sums["npm"] = hashlib.sha256(b"not gzip").hexdigest()
+    none = opencbom.load(tmp_path, ["npm"], fake.http(), now=120 * day)
+    assert none.packages == {} and none.problem.startswith("could not update npm: ")
+
+
+def test_opencbom_limits_the_unpacked_size(monkeypatch):
+    import gzip
+
+    from vulnflow import opencbom
+
+    monkeypatch.setattr(opencbom, "MAX_LINE", 100)
+    with pytest.raises(ValueError, match="larger than expected"):
+        opencbom.build_index(gzip.compress(b"x" * 1000), "pypi")
+    monkeypatch.setattr(opencbom, "MAX_BYTES", 150)
+    with pytest.raises(ValueError, match="larger than expected"):
+        opencbom.build_index(gzip.compress((b"{}" + b" " * 60 + b"\n") * 9), "pypi")
+
+
+def test_pqc_lists_crypto_in_dependencies(tmp_path, monkeypatch, capsys):
+    import vulnflow.opencbom as opencbom
+    from vulnflow import pqcfile
+    from vulnflow.__main__ import main
+    from vulnflow.config import Machines
+    from vulnflow.report import pqc_dependencies_section
+
+    site = FakeOpencbom(
+        {
+            "pypi": [
+                opencbom_record("pkg:pypi/authlib@1.9.9", "RSA", "RSA-2048", "ML-KEM-768"),
+                opencbom_record("pkg:pypi/flask@3.1.3", "SHA1"),
+            ]
+        }
+    )
+    real_load = opencbom.load
+    monkeypatch.setattr(opencbom, "load", lambda d, e, h, n: real_load(d, e, site.http(), n))
+    tags = [{"name": "team-sysadm"}]
+    dt = FakePortfolio(
+        [
+            {"uuid": "a", "name": "app-a", "version": "1", "active": True, "tags": tags},
+            {"uuid": "b", "name": "app-b", "version": "2", "active": True, "tags": tags},
+        ],
+        {},
+    )
+    authlib = {"name": "authlib", "version": "1.9.11", "purl": "pkg:pypi/authlib@1.9.11"}
+    dt.components["a"] = [
+        authlib,
+        {"name": "flask", "version": "3.1.3", "purl": "pkg:pypi/flask@3.1.3"},
+        {"name": "secret", "version": "1", "purl": "pkg:pypi/our-secret-package@1"},
+    ]
+    dt.components["b"] = [authlib, {"name": "libc6", "version": "2", "purl": "pkg:deb/debian/libc6@2"}]
+    monkeypatch.setattr("vulnflow.net.urllib_transport", dt)
+    monkeypatch.setenv("DT_URL", "http://dt.test")
+    monkeypatch.setenv("DT_API_KEY", secrets.token_hex(8))
+    monkeypatch.delenv("VULNFLOW_OPENCBOM", raising=False)
+    (tmp_path / ".env").write_text("")
+    args = ["--env-file", str(tmp_path / ".env"), "--inventory", str(INV)]
+    args += ["--data-dir", str(tmp_path)]
+    assert main([*args, "pqc", "--json"]) == 0
+    assert "dependencies" not in json.loads(capsys.readouterr().out) and site.calls == []  # off
+
+    monkeypatch.setenv("VULNFLOW_OPENCBOM", "1")
+    assert main([*args, "pqc", "--json"]) == 0
+    deps = json.loads(capsys.readouterr().out)["dependencies"]
+    assert site.calls == ["manifest.json", "pypi.jsonl.gz"]  # no package name leaves
+    assert deps["coverage"] == {"sysadm": [3, 2, 1]} and "CC BY 4.0" in deps["source"]
+    (row,) = deps["packages"]
+    assert (row["package"], row["version"], row["scanned"]) == ("pypi/authlib", "1.9.11", "1.9.9")
+    assert row["vulnerable"] == ["RSA", "RSA-2048"] and row["pq"] == ["ML-KEM-768"]
+    assert row["projects"] == [["app-a", "1"], ["app-b", "2"]]
+    assert main([*args, "pqc"]) == 0
+    text = capsys.readouterr().out
+    assert "pypi/authlib 1.9.11 (scanned: 1.9.9)" in text
+    assert "    quantum-vulnerable  RSA\n" in text  # RSA-2048 beside RSA adds nothing
+    assert "sysadm: 2 of 3 language packages are in the data, 1 in this very version" in text
+    assert main([*args, "report", "pqc", "--no-save"]) == 0
+    assert "## Crypto in dependencies" in capsys.readouterr().out
+
+    inv = load_inventory(INV)
+    client = DependencyTrack("http://dt.test", secrets.token_hex(8), transport=dt)
+    assert pqcfile.update(inv, client, tmp_path, Machines(), opencbom=True) == (True, [])
+    doc = pqcfile.read(tmp_path / pqcfile.FILE)[0]
+    assert doc is not None and doc["dependencies"] == deps
+    # the site being down never fails the file: the problem is shown instead
+    down = opencbom.Dependencies(problem="could not update pypi: timed out")
+    assert "old or incomplete: could not update pypi" in pqc_dependencies_section(down).text()
+    assert not pqc_dependencies_section(down).notable
 
 
 def test_pqc_code_crypto_lists_algorithms_of_projects(tmp_path):

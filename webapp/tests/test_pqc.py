@@ -89,6 +89,31 @@ def test_page_lists_the_teams_inventory_most_exposed_first(tmp_path, monkeypatch
     assert "is dt2dojo running?" in old.get("/pqc").data.decode()
 
 
+def test_page_lists_crypto_in_the_teams_dependencies(tmp_path, monkeypatch):
+    d = doc(datetime.now(UTC))
+    c = make(tmp_path, monkeypatch, ["vulnflow-ops-viewer"], json.dumps(d))
+    assert "Crypto in dependencies" not in c.get("/pqc").data.decode()  # VULNFLOW_OPENCBOM off
+    row = {
+        "package": "pypi/authlib",
+        "version": "1.9.11",
+        "scanned": "1.9.9",
+        "vulnerable": ["RSA", "RSA-2048"],
+        "pq": [],
+        "projects": [["app", "1"]],
+        "exposure": "internet",
+    }
+    d["dependencies"] = {
+        "as_of": "2026-12-23",
+        "problem": "could not update npm: <b>x</b>",
+        "packages": [{**row, "team": "ops"}, {**row, "team": "dev", "package": "npm/jose"}],
+    }
+    c = make(tmp_path, monkeypatch, ["vulnflow-ops-viewer"], json.dumps(d))
+    page = c.get("/pqc").data.decode()
+    assert "Crypto in dependencies (1)" in page and "CC BY 4.0, 2026-12-23" in page
+    assert "<td>pypi/authlib</td><td>1.9.11 (scanned: 1.9.9)</td><td>internet</td><td>RSA</td>" in page
+    assert "npm/jose" not in page and "&lt;b&gt;x" in page
+
+
 def test_page_without_file_or_login(tmp_path, monkeypatch):
     c = make(tmp_path, monkeypatch, ["vulnflow-soc"], None)
     assert b'href="/pqc"' not in c.get("/").data

@@ -260,6 +260,16 @@ listed there apply; this file explains them.
   PQ first, then public-key algorithms Shor breaks, the rest "other"). A hint: JS/TS only in
   our tests of 13.10.0 (its Python and Go analysis needs atom, which the slim binary run
   didn't manage). `code_crypto` skips `host:` and `net:` projects.
+- Crypto in dependencies (#226; `opencbom.py`, only with `VULNFLOW_OPENCBOM=1`): which language
+  packages in the SBOMs have public-key crypto in their published source, from opencbom.com's
+  nightly bulk files (CC BY 4.0; name the source where the data is shown). `load` downloads
+  the files of the ecosystems in use whole, at most weekly, checks the manifest's sha256 and
+  keeps `data/opencbom/<ecosystem>.json` (package -> scanned version -> algorithms that
+  `pqc.algorithm_class` calls vulnerable or pq). `dependency_crypto` matches the component
+  lists `readiness` read; a version that wasn't scanned gets the nearest one, and the row
+  says which. A failed download keeps the old index and is shown as `problem`, never a failed
+  round. In `vulnflow pqc`, `report pqc`, `data/pqc.json` and `/pqc`; not in the TUI, not in
+  the hosts/code/devices list or its trends. dt2dojo and the host each keep their own copy.
 - Device crypto (#226 step 5; the device list's optional `crypto` column, `config._device_crypto`,
   `devices.crypto_component`, `pqc.device_crypto`, `vulnflow pqc`, `report pqc`'s "Device
   crypto"): `<use>=<algorithm>` entered by hand, nothing scans or looks up a device. Uploaded

@@ -11,7 +11,10 @@ show `pqc.attention_from_json`: the same classification and exposure order as
      "libraries": [{"team": "sysadm", "library": "openssl", "ready": 3, "not_yet": 1,
                     "unknown": 0}],
      "hosts": [HostCrypto.to_json() ...], "code": [CodeCrypto.to_json() ...],
-     "devices": [DeviceCrypto.to_json() ...], "errors": []}
+     "devices": [DeviceCrypto.to_json() ...], "errors": [],
+     "dependencies": opencbom.Dependencies.to_json()}
+
+`dependencies` is only there with VULNFLOW_OPENCBOM=1 (opencbom.py); an addition to format 1.
 
 Per team like the fixes file: the page shows each person their teams' rows only. Like
 `data/fixes.json` it is bind-mounted into dt2dojo (read-write) and the page (read-only),
@@ -37,11 +40,12 @@ STALE_HOURS = 2 * REFRESH_HOURS + 1  # older than this: dt2dojo isn't writing it
 
 
 def snapshot(
-    seen: list[Any], hosts: list[Any], code: list[Any], devices: list[Any], now: datetime | None = None
-) -> dict[str, Any]:
+    seen: list[Any], hosts: list[Any], code: list[Any], devices: list[Any], now: datetime | None = None,
+    dependencies: Any = None,
+) -> dict[str, Any]:  # fmt: skip
     from .pqc import summary
 
-    return {
+    doc: dict[str, Any] = {
         "format": FORMAT,
         "at": (now or datetime.now(UTC)).isoformat(timespec="seconds"),
         "libraries": [
@@ -53,6 +57,9 @@ def snapshot(
         "devices": [d.to_json() for d in devices],
         "errors": [],
     }
+    if dependencies is not None:
+        doc["dependencies"] = dependencies.to_json()
+    return doc
 
 
 def age_hours(doc: dict[str, Any], now: datetime | None = None) -> float | None:
@@ -93,9 +100,11 @@ def read(path: Path, sleep: Callable[[float], None] = time.sleep) -> tuple[dict[
 
 
 def update(
-    inv: Any, dt: Any, data_dir: Path, machines: Any, now: datetime | None = None, force: bool = False
-) -> tuple[bool, list[str]]:
-    """Write data/pqc.json when due; (written, errors). Errors leave the old file."""
+    inv: Any, dt: Any, data_dir: Path, machines: Any, now: datetime | None = None, force: bool = False,
+    opencbom: bool = False,
+) -> tuple[bool, list[str]]:  # fmt: skip
+    """Write data/pqc.json when due; (written, errors). Errors leave the old file.
+    `opencbom`: also the crypto in the dependencies (VULNFLOW_OPENCBOM)."""
     from .machines import agent_project
     from .pqc import code_crypto, device_crypto, host_crypto, readiness, weigh
 
@@ -110,10 +119,15 @@ def update(
         hosts, errors = host_crypto(inv, dt, agent_project(machines), cache=cache)
     if not errors:
         code, errors = code_crypto(inv, dt, cache=cache)
+    deps = None
+    if opencbom and not errors:
+        from .opencbom import dependency_crypto
+
+        deps, errors = dependency_crypto(inv, dt, data_dir, machines, cache=cache)
     if errors:
         return False, errors
     devices = device_crypto(machines.devices)
     weigh(machines, hosts, code, devices)
     data_dir.mkdir(parents=True, exist_ok=True)
-    fixfile.write(path, snapshot(seen, hosts, code, devices, now))
+    fixfile.write(path, snapshot(seen, hosts, code, devices, now, deps))
     return True, []
