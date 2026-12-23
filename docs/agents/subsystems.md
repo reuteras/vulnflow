@@ -267,7 +267,10 @@ listed there apply; this file explains them.
   keeps `data/opencbom/<ecosystem>.json` (package -> scanned version -> algorithms that
   `pqc.algorithm_class` calls vulnerable or pq). `dependency_crypto` matches the component
   lists `readiness` read; a version that wasn't scanned gets the nearest one, and the row
-  says which. A failed download keeps the old index and is shown as `problem`, never a failed
+  says which. One row per package and team: packages with nothing post-quantum first, then by
+  exposure (`context.context_for`: a container's is its `images` entry's, never its host's)
+  and number of projects. A changed row layout bumps `opencbom.FORMAT`: `pqcfile.update` then
+  rewrites the file at once and the page skips an old one. A failed download keeps the old index and is shown as `problem`, never a failed
   round. In `vulnflow pqc`, `report pqc`, `data/pqc.json` and `/pqc`; not in the TUI, not in
   the hosts/code/devices list or its trends. dt2dojo and the host each keep their own copy.
 - Device crypto (#226 step 5; the device list's optional `crypto` column, `config._device_crypto`,

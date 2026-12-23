@@ -1246,8 +1246,17 @@ def pqc_code_section(projects: list[PqcCode], previous: dict[str, Any] | None = 
 
 def pqc_dependencies_section(deps: PqcDependencies) -> Section:
     """`report pqc`'s crypto in dependencies (opencbom.py, only with VULNFLOW_OPENCBOM=1):
-    per package version the public-key algorithms its source refers to. Never notable."""
-    from .opencbom import ATTRIBUTION, SITE, coverage_line, short, version_label
+    per package the public-key algorithms its source refers to, those with nothing
+    post-quantum first. Never notable."""
+    from .opencbom import (
+        ATTRIBUTION,
+        SITE,
+        counts_line,
+        coverage_line,
+        pq_label,
+        short,
+        versions_label,
+    )
 
     s = Section("Crypto in dependencies")
     s.blocks.append(
@@ -1261,16 +1270,29 @@ def pqc_dependencies_section(deps: PqcDependencies) -> Section:
     if deps.problem:
         s.blocks.append(Para(f"The data may be old or incomplete: {deps.problem}."))
     if deps.coverage:
-        s.blocks.append(Items([coverage_line(t, n) for t, n in sorted(deps.coverage.items())]))
+        s.blocks.append(
+            Items(
+                [
+                    f"{coverage_line(t, n)}. {counts_line([d for d in deps.packages if d.team == t])}."
+                    for t, n in sorted(deps.coverage.items())
+                ]
+            )
+        )
     if not deps.packages:
         s.blocks.append(Para("No package with public-key crypto found."))
         return s
+    s.blocks.append(
+        Para(
+            "First the packages with nothing post-quantum: they need a replacement or an upstream "
+            "change. Then those that have it, where an upgrade or a setting may be enough."
+        )
+    )
     rows = [
-        [d.team, code(f"{d.package}"), version_label(d.version, d.scanned), d.exposure or "-",
-         short(d.vulnerable) or "-", short(d.pq) or "-", str(len(d.projects))]
+        [d.team, code(d.package), versions_label(d.versions), d.exposure or "-",
+         short(d.vulnerable) or "-", pq_label(d.pq, d.without_pq) or "-", str(len(d.projects))]
         for d in deps.packages
     ]  # fmt: skip
-    head = ["Team", "Package", "Version", "Exposure", "Quantum-vulnerable", "Post-quantum", "Projects"]
+    head = ["Team", "Package", "Versions", "Exposure", "Quantum-vulnerable", "Post-quantum", "Projects"]
     _table(s, head, rows, PQC_LIST_MAX)
     return s
 

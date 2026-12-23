@@ -15,6 +15,7 @@ show `pqc.attention_from_json`: the same classification and exposure order as
      "dependencies": opencbom.Dependencies.to_json()}
 
 `dependencies` is only there with VULNFLOW_OPENCBOM=1 (opencbom.py); an addition to format 1.
+It has a format of its own: when it is missing or another one, the file is due at once.
 
 Per team like the fixes file: the page shows each person their teams' rows only. Like
 `data/fixes.json` it is bind-mounted into dt2dojo (read-write) and the page (read-only),
@@ -109,6 +110,11 @@ def update(
     from .pqc import code_crypto, device_crypto, host_crypto, readiness, weigh
 
     path = data_dir / FILE
+    if opencbom and not force:
+        from .opencbom import FORMAT as DEPENDENCIES_FORMAT
+
+        doc, _ = read(path, sleep=lambda _s: None)
+        force = ((doc or {}).get("dependencies") or {}).get("format") != DEPENDENCIES_FORMAT
     if not force and not due(path, now):
         return False, []
     cache: dict[str, list[dict[str, Any]]] = {}

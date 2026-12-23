@@ -1925,7 +1925,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pq.add_argument("--team", default=None, help="only this team (default: all)")
     pq.add_argument(
-        "--all", action="store_true", help="list every project, not only those not yet ready"
+        "--all",
+        action="store_true",
+        help="list every project, not only those not yet ready, "
+        "and every dependency with crypto, not only the first 20 per team",
     )
     pq.add_argument("--json", action="store_true")
 
@@ -2815,7 +2818,7 @@ def main(argv: list[str] | None = None) -> int:
                 "",
                 *code_lines(code),
                 "",
-                *([*opencbom.text_lines(deps), ""] if deps is not None else []),
+                *([*opencbom.text_lines(deps, everything=a.all), ""] if deps is not None else []),
                 *device_lines(devices),
             ]
             for line in lines:
