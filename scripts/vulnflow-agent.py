@@ -2033,22 +2033,29 @@ def cert_facts(dirs: list[str]) -> tuple[list[Doc], list[str]]:
 
 
 # TLS listeners on this host (`tls_ports`, off by default): one handshake per port to
-# 127.0.0.1, never another address, offering the hybrid group first. The server picks it
+# 127.0.0.1, never another address, offering the hybrid groups first. The server picks one
 # when it can (OpenSSL 3.5 and later do by default), so the negotiated group answers "does
-# it offer a PQ key exchange". No request is sent: stdin is empty, s_client closes after
-# the handshake. OpenSSL before 3.5 can't offer the group; then the handshake runs without
-# it and the answer is "unknown".
+# it offer a PQ key exchange". All three standard hybrids are offered: a listener kept to the
+# NIST curves has only the last two. No request is sent: stdin is empty, s_client closes
+# after the handshake. A client that doesn't know every hybrid offers X25519MLKEM768 alone;
+# OpenSSL before 3.5 can't offer that either, then the handshake runs without it and the
+# answer is "unknown".
 TLS_PQ_GROUP = "X25519MLKEM768"
-TLS_GROUPS = (TLS_PQ_GROUP, "X25519", "P-256", "P-384")
+TLS_CLASSICAL = ("X25519", "P-256", "P-384")
+TLS_OFFERS = (  # tried in order until this host's openssl accepts one
+    (TLS_PQ_GROUP, "SecP256r1MLKEM768", "SecP384r1MLKEM1024", *TLS_CLASSICAL),
+    (TLS_PQ_GROUP, *TLS_CLASSICAL),
+    TLS_CLASSICAL,
+)
 TLS_HOST = "127.0.0.1"
 TLS_PORTS_MAX = 20
 TLS_LINES = {  # s_client -brief (stderr) -> our key
     "Protocol version": "protocol",
     "Ciphersuite": "cipher",
     "Signature type": "signature",
-    "Negotiated TLS1.3 group": "group",  # OpenSSL 3.2+ (assumed for KEM groups; see docs)
-    "Server Temp Key": "temp-key",  # classical ECDHE: "X25519, 253 bits"
-    "Peer Temp Key": "temp-key",
+    "Negotiated TLS1.3 group": "group",  # a KEM group (OpenSSL 3.5)
+    "Server Temp Key": "temp-key",  # classical: "X25519, 253 bits", "ECDH, secp384r1, 384 bits"
+    "Peer Temp Key": "temp-key",  # the same line in OpenSSL 3.5
 }
 
 
@@ -2061,7 +2068,8 @@ def parse_s_client(text: str) -> Doc:
         if sep and key and key not in out:
             out[key] = v.strip()
     if not out.get("group") and out.get("temp-key"):
-        out["group"] = out["temp-key"].split(",")[0].strip()
+        parts = [p.strip() for p in out["temp-key"].split(",")]
+        out["group"] = parts[1] if parts[0] == "ECDH" and len(parts) > 2 else parts[0]
     out.pop("temp-key", None)
     return out
 
@@ -2083,22 +2091,22 @@ def tls_facts(ports: list[int]) -> tuple[list[Doc], list[str]]:
         return [], ["tls: openssl not found"]
     comps: list[Doc] = []
     notes: list[str] = []
-    can_offer = True
+    offer = 0  # index into TLS_OFFERS, kept for the next ports
     for port in ports[:TLS_PORTS_MAX]:
-        groups = TLS_GROUPS if can_offer else TLS_GROUPS[1:]
-        code, text = tls_handshake(openssl, port, groups)
-        if can_offer and "SSL_CONF_cmd" in text and TLS_PQ_GROUP in text:
-            can_offer, groups = False, TLS_GROUPS[1:]  # this openssl doesn't know the group
-            notes.append(f"tls: this host's openssl can't offer {TLS_PQ_GROUP} (needs OpenSSL 3.5)")
-            code, text = tls_handshake(openssl, port, groups)
+        code, text = tls_handshake(openssl, port, TLS_OFFERS[offer])
+        while "SSL_CONF_cmd" in text and TLS_PQ_GROUP in text and offer + 1 < len(TLS_OFFERS):
+            offer += 1  # this openssl doesn't know one of the groups
+            if TLS_PQ_GROUP not in TLS_OFFERS[offer]:
+                notes.append(f"tls: this host's openssl can't offer {TLS_PQ_GROUP} (needs OpenSSL 3.5)")
+            code, text = tls_handshake(openssl, port, TLS_OFFERS[offer])
         info = parse_s_client(text)
         if code != 0 or not info.get("protocol"):
             last = (text.strip().splitlines() or [""])[-1]
             notes.append(f"tls: no handshake on {TLS_HOST}:{port}: {last[:160]}")
             continue
         group = info.get("group", "")
-        pq = "yes" if TLS_PQ_GROUP.lower() in group.lower() or "mlkem" in group.lower() else "no"
-        if pq == "no" and not can_offer:
+        pq = "yes" if "mlkem" in group.lower() else "no"
+        if pq == "no" and TLS_PQ_GROUP not in TLS_OFFERS[offer]:
             pq = "unknown"
         comps.append(
             {
@@ -2122,7 +2130,8 @@ def tls_facts(ports: list[int]) -> tuple[list[Doc], list[str]]:
                         ("cipher", info.get("cipher", "")),
                         ("signature", info.get("signature", "")),
                         ("pq", pq),
-                        ("family", cdx_family(group)),
+                        # a curve negotiated as the group is always ECDH here
+                        ("family", cdx_family(group) or ("ECDH" if cdx_curve(group) else "")),
                         ("curve", cdx_curve(group)),
                         ("source", "openssl s_client"),
                     ]
