@@ -1,3 +1,4 @@
 [codespell]
-# CNA = CVE Numbering Authority; DNE = Ubuntu's "does not exist" CVE status
-ignore-words-list = cna,dne
+# CNA = CVE Numbering Authority; DNE = Ubuntu's "does not exist" CVE status;
+# GOST = the Russian crypto standards (GOST R 34.10)
+ignore-words-list = cna,dne,gost

@@ -96,6 +96,9 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
     cdxgen (crypto in code): only in the Forgejo workflow, exact version and sha256, never
     with the DT key in its step, never with installs on. Device crypto (`devices.csv`'s
     `crypto` column): by hand only, nothing scans or connects to a device.
+  - Crypto in dependencies (`vulnflow/opencbom.py`): opencbom's bulk data files only, whole
+    and matched locally; never run their code (`npx opencbom`), never their per-package
+    lookup or API. A hint, never a finding.
   - Triage rules (`vulnflow/rules.py`): dt2dojo writes the host's bind-mounted
     `data/ignored.jsonl`; don't give the container its own ledger again.
 - The operator's hosts and groups, and the detailed OpenCVE subscriptions

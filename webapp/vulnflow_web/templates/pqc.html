@@ -36,5 +36,16 @@
 <tr><th>Team</th><th>Library</th><th>Ready</th><th>Not yet</th><th>Unknown version</th></tr>
 {% for x in libraries %}<tr><td>{{ x.team }}</td><td>{{ x.library }}</td><td>{{ x.ready }}</td><td>{{ x.not_yet }}</td><td>{{ x.unknown }}</td></tr>{% else %}<tr><td colspan="5">None found.</td></tr>{% endfor %}
 </table>
+
+{% if deps %}
+<h3>Crypto in dependencies ({{ packages|length + more_packages }})</h3>
+<p class="url">Packages whose published source refers to public-key crypto. A hint: it doesn't mean your code uses it. Data: <a href="https://opencbom.com">opencbom.com</a>, CC BY 4.0{% if deps.as_of %}, {{ deps.as_of }}{% endif %}.</p>
+{% if deps.problem %}<p class="err">{{ deps.problem }}</p>{% endif %}
+<table>
+<tr><th>Team</th><th>Package</th><th>Version</th><th>Exposure</th><th>Quantum-vulnerable</th><th>Post-quantum</th><th>Projects</th></tr>
+{% for p in packages %}<tr><td>{{ p.team }}</td><td>{{ p.package }}</td><td>{{ p.version }}</td><td>{{ p.exposure or "-" }}</td><td>{{ p.vulnerable or "-" }}</td><td>{{ p.pq or "-" }}</td><td>{{ p.projects }}</td></tr>{% else %}<tr><td colspan="7">None found.</td></tr>{% endfor %}
+</table>
+{% if more_packages %}<p>… and {{ more_packages }} more (<code>vulnflow pqc</code> lists all).</p>{% endif %}
+{% endif %}
 {% endif %}
 {% endblock %}

@@ -70,6 +70,7 @@ from .fixes import NO_FIX, UPSTREAM, Fix, Fixes
 from .holdback import summary
 from .intel import kev_id
 from .machines import host_scans, project_name
+from .opencbom import Dependencies as PqcDependencies
 from .patches import open_findings
 from .pqc import CodeCrypto as PqcCode
 from .pqc import DeviceCrypto as PqcDevice
@@ -1239,6 +1240,37 @@ def pqc_code_section(projects: list[PqcCode], previous: dict[str, Any] | None = 
         for c in projects
     ]  # fmt: skip
     head = ["Team", "Project", "Exposure", "Quantum-vulnerable", "Post-quantum", "Other"]
+    _table(s, head, rows, PQC_LIST_MAX)
+    return s
+
+
+def pqc_dependencies_section(deps: PqcDependencies) -> Section:
+    """`report pqc`'s crypto in dependencies (opencbom.py, only with VULNFLOW_OPENCBOM=1):
+    per package version the public-key algorithms its source refers to. Never notable."""
+    from .opencbom import ATTRIBUTION, SITE, coverage_line, short, version_label
+
+    s = Section("Crypto in dependencies")
+    s.blocks.append(
+        Para(
+            f"From opencbom's scans of published packages ({ATTRIBUTION}, {SITE}; data of "
+            f"{deps.as_of or '?'}), matched here against the SBOMs. A hint of where to look: the "
+            "package's source refers to the algorithm, not that your code uses it, and a package "
+            "that isn't listed can still use crypto."
+        )
+    )
+    if deps.problem:
+        s.blocks.append(Para(f"The data may be old or incomplete: {deps.problem}."))
+    if deps.coverage:
+        s.blocks.append(Items([coverage_line(t, n) for t, n in sorted(deps.coverage.items())]))
+    if not deps.packages:
+        s.blocks.append(Para("No package with public-key crypto found."))
+        return s
+    rows = [
+        [d.team, code(f"{d.package}"), version_label(d.version, d.scanned), d.exposure or "-",
+         short(d.vulnerable) or "-", short(d.pq) or "-", str(len(d.projects))]
+        for d in deps.packages
+    ]  # fmt: skip
+    head = ["Team", "Package", "Version", "Exposure", "Quantum-vulnerable", "Post-quantum", "Projects"]
     _table(s, head, rows, PQC_LIST_MAX)
     return s
 

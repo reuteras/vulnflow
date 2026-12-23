@@ -503,14 +503,17 @@ def host_lines(hosts: list[HostCrypto]) -> list[str]:
 # parameter set. A hint, not an inventory: cdxgen 13.10.0 found them in JS/TS sources only in our tests.
 # Only names are read (no property call per component). The classification is by name:
 PQ_ALGORITHMS = ("ml-kem", "mlkem", "kyber", "ml-dsa", "mldsa", "dilithium", "slh-dsa",
-                 "slhdsa", "sphincs", "fn-dsa", "falcon", "sntrup", "frodo", "hqc")  # fmt: skip
+                 "slhdsa", "sphincs", "fn-dsa", "falcon", "sntrup", "frodo", "hqc",
+                 "x-wing", "xwing", "mceliece", "ntru")  # fmt: skip
+_PQ_TOKENS = {"bike", "saber", "picnic", "hss", "lms", "xmss"}  # as a word of their own
 # public-key algorithms that Shor's algorithm breaks (factoring, discrete logarithms)
 QUANTUM_VULNERABLE = ("rsa", "dsa", "ecdsa", "ecdh", "eddsa", "ed25519", "ed448", "x25519",
                       "x448", "curve25519", "curve448", "nistp", "secp", "prime256", "elgamal",
                       "diffie-hellman", "ffdh")  # fmt: skip
 _TOKENS = re.compile(r"[a-z0-9]+")
-_VULNERABLE_TOKENS = {"dh", "dhe", "ec", "ecc"}
-_VULNERABLE_COMPACT = ("p256", "p384", "p521", "ecpublickey")
+_VULNERABLE_TOKENS = {"dh", "dhe", "ec", "ecc", "xdh", "ies", "ecies", "mqv", "ecmqv", "sm2",
+                      "bls12", "bn254", "bn256", "ristretto255", "schnorr", "dstu"}  # fmt: skip
+_VULNERABLE_COMPACT = ("p256", "p384", "p521", "ecpublickey", "gost3410", "gostr3410")
 
 
 def algorithm_class(name: str) -> str:
@@ -518,7 +521,7 @@ def algorithm_class(name: str) -> str:
     algorithm breaks) or "other" (symmetric ciphers, hashes, MACs, KDFs: not broken by it).
     PQ first: ml-dsa contains dsa, x25519mlkem768 contains x25519."""
     low = name.lower()
-    if any(p in low for p in PQ_ALGORITHMS):
+    if any(p in low for p in PQ_ALGORITHMS) or set(_TOKENS.findall(low)) & _PQ_TOKENS:
         return "pq"
     compact = "".join(_TOKENS.findall(low))  # P-256 -> p256, id-ecPublicKey -> idecpublickey
     if (

@@ -1665,6 +1665,7 @@ def _pqc_report(a: argparse.Namespace, inv: Inventory) -> int:
 
     from . import report as rp
     from .machines import agent_project
+    from .opencbom import dependency_crypto
     from .pqc import code_crypto, device_crypto, host_crypto, readiness, weigh
 
     title = "Post-quantum readiness"
@@ -1676,6 +1677,7 @@ def _pqc_report(a: argparse.Namespace, inv: Inventory) -> int:
     previous = state.get("pqc") if isinstance(state.get("pqc"), dict) else None
     hosts: list[Any] = []
     code: list[Any] = []
+    deps = None
     machines = load_machines(a.machines, inv.teams)
     try:
         cache: dict[str, list[dict[str, Any]]] = {}
@@ -1685,6 +1687,8 @@ def _pqc_report(a: argparse.Namespace, inv: Inventory) -> int:
             hosts, errors = host_crypto(inv, dt, trusted, cache=cache)
         if not errors:
             code, errors = code_crypto(inv, dt, cache=cache)
+        if env_flag("VULNFLOW_OPENCBOM", False) and not errors:
+            deps, errors = dependency_crypto(inv, dt, Path(a.data_dir), machines, cache=cache)
     except Exception as e:  # a report must still go out
         seen, errors = [], [str(e)]
     if errors:  # a partial count would look like progress
@@ -1695,6 +1699,7 @@ def _pqc_report(a: argparse.Namespace, inv: Inventory) -> int:
         rp.pqc_section(seen, full=True, previous=previous),
         rp.pqc_hosts_section(hosts, previous),
         rp.pqc_code_section(code, previous),
+        *([rp.pqc_dependencies_section(deps)] if deps is not None else []),
         rp.pqc_devices_section(devices, previous),
     ]
     if not a.no_save:
@@ -2456,7 +2461,9 @@ def main(argv: list[str] | None = None) -> int:
                 from . import pqcfile
 
                 try:
-                    written, pqc_errors = pqcfile.update(inv, dt, data_dir, machines)
+                    written, pqc_errors = pqcfile.update(
+                        inv, dt, data_dir, machines, opencbom=env_flag("VULNFLOW_OPENCBOM", False)
+                    )
                     if written:
                         rep.done.append(f"pqc: {pqcfile.FILE} written for the start page and TUI")
                 except Exception as err:  # the round's other work is done
@@ -2758,6 +2765,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if errors else 0
 
     if a.cmd == "pqc":
+        from . import opencbom
         from .machines import agent_project
         from .pqc import (
             code_crypto,
@@ -2785,13 +2793,19 @@ def main(argv: list[str] | None = None) -> int:
         devices = device_crypto(machines.devices, a.team)
         weigh(machines, hosts, code, devices)
         errors += host_errors + code_errors
+        deps = None
+        if env_flag("VULNFLOW_OPENCBOM", False):
+            deps, dep_errors = opencbom.dependency_crypto(inv, dt, data_dir, machines, a.team, cache)
+            errors += [e for e in dep_errors if e not in errors]
         if a.json:
-            out = {
+            out: dict[str, Any] = {
                 "libraries": [r.to_json() for r in pq_rows],
                 "hosts": [h.to_json() for h in hosts],
                 "code": [c.to_json() for c in code],
                 "devices": [d.to_json() for d in devices],
             }
+            if deps is not None:
+                out["dependencies"] = deps.to_json()
             print(json.dumps(out, indent=2))
         else:
             lines = [
@@ -2801,6 +2815,7 @@ def main(argv: list[str] | None = None) -> int:
                 "",
                 *code_lines(code),
                 "",
+                *([*opencbom.text_lines(deps), ""] if deps is not None else []),
                 *device_lines(devices),
             ]
             for line in lines:
