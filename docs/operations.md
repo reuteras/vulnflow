@@ -760,11 +760,12 @@ CVE-2025-0001: P4 Watch | KEV=no EPSS=0.0056 (p47) sightings={'published-proof-o
 ## Updates
 
 `./vulnflow.sh check-updates` (also part of the daily [email report](#email-reports)) compares, for
-DefectDojo, OpenCVE, Dependency-Track and DefectDojo's Valkey, the newest upstream GitHub
+DefectDojo, OpenCVE, Dependency-Track, DefectDojo's Valkey, syft and cdxgen, the newest upstream GitHub
 release that is at least 7 days old, the version pinned in the repository
 (`DD_REF`/`OPENCVE_REF` in `.env.example`, the image tags in
 `stacks/dependency-track/docker-compose.yml`, the valkey image in
-`stacks/defectdojo/override.yml`) and the running one:
+`stacks/defectdojo/override.yml`, `SYFT_VERSION`/`CDXGEN_VERSION` in
+`deploy/forgejo/sbom.yml`) and the running one:
 
 ```text
 DefectDojo: running 3.5.200, pinned 3.5.201
@@ -778,6 +779,10 @@ DefectDojo: running 3.5.200, pinned 3.5.201
   and digest; Dependabot doesn't read that file). Its release notes say `Upgrade urgency
   SECURITY` when the cooldown is worth skipping. READY means `./vulnflow.sh dojo-up`: Valkey
   only holds DefectDojo's Celery queue and cache.
+- **syft and cdxgen** only run in the CI of the repositories that copied
+  `deploy/forgejo/sbom.yml`, so they have no running version. Dependabot doesn't read their
+  pins: bump them by hand (cdxgen with both sha256), then update the copies, which
+  `check-updates` can't see.
 - **READY**: on the server, `git pull` and `./vulnflow.sh upgrade dojo|opencve|dtrack`. It dumps
   that stack's databases to `data/backups/` (newest 5 kept), sets the version in `.env` and
   reruns the stack's setup steps (clone/checkout, build, migrations on start, bootstrap).

@@ -194,7 +194,8 @@ Things that keep CI and the hooks in agreement. Don't undo them without a reason
   Dependabot). `DD_REF` and `OPENCVE_REF` in `.env.example`, and the valkey and postgres
   images pinned ahead of `DD_REF` in `stacks/defectdojo/override.yml`, are bumped by hand
   (keep postgres at the same tag as the Dependency-Track and Mattermost stacks, which
-  Dependabot bumps). `vulnflow check-updates`
+  Dependabot bumps). So are syft and cdxgen (with both sha256) in `deploy/forgejo/sbom.yml`,
+  which repositories copy. `vulnflow check-updates`
   (`vulnflow/upstreams.py`, from the daily email report) reports when one is due;
   `./vulnflow.sh upgrade` deploys a merged pin after a database dump; `upgrade auto`
   (the server's update script, after `git pull` and `glue-up`) does that for every stack

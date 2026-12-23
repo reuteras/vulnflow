@@ -75,7 +75,8 @@ jobs:
         if: vars.CBOM == 'true'
         env:
           # bump by hand, the version and both sha256 together (the release's
-          # cdxgen-linux-<arch>-slim.sha256 files), after the 7-day cooldown
+          # cdxgen-linux-<arch>-slim.sha256 files), after the 7-day cooldown;
+          # vulnflow's check-updates says when
           CDXGEN_VERSION: v13.10.0
         run: |
           set -eu

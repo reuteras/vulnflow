@@ -7,7 +7,8 @@ Each component has three versions:
     pinned    the reviewed version in the repository: DD_REF / OPENCVE_REF in .env.example,
               the image tag in stacks/dependency-track/docker-compose.yml, the valkey image
               in stacks/defectdojo/override.yml (pinned ahead of DD_REF; image variant and
-              digest are not part of the version)
+              digest are not part of the version), SYFT_VERSION and CDXGEN_VERSION in
+              deploy/forgejo/sbom.yml
     upstream  the newest GitHub release (no drafts or prereleases) that is at least
               COOLDOWN_DAYS old, the same wait as Dependabot (AGENTS.md "Cooldown")
 
@@ -18,13 +19,17 @@ and two possible actions:
                         as a Dependabot PR.
     pinned > running    ./vulnflow.sh upgrade <component> (dump of its database, then deploy).
 
+syft and cdxgen have no running version: they run in the CI of the repositories that copied
+the workflow, so a bump has to be copied there too (Dependabot reads neither).
+
 Releases younger than the cooldown are listed as information only. Upstream behaviour relied
 on (checked 2026-11-24): GET https://api.github.com/repos/<repo>/releases returns
 `tag_name`, `draft`, `prerelease`, `published_at` (ISO 8601, Z); DefectDojo tags `3.5.201`,
 OpenCVE `v3.1.0`, Dependency-Track 5.x is released from DependencyTrack/dependency-track
 next to a 4.x line (so only the pinned major is compared), Valkey tags `9.1.4` with parallel
 8.x/9.0 lines and says "Upgrade urgency SECURITY" in the notes of security releases.
-Anonymous API use allows 60 requests an hour, four per run.
+syft and cdxgen tag `v1.57.2` / `v13.10.0` (the workflow downloads from those tags).
+Anonymous API use allows 60 requests an hour, six per run.
 """
 
 from __future__ import annotations
@@ -43,6 +48,7 @@ DT_COMPOSE = "stacks/dependency-track/docker-compose.yml"
 DT_PROJECT = "vulnflow-dtrack"
 DD_PROJECT = "defectdojo"
 DD_OVERRIDE = "stacks/defectdojo/override.yml"
+SBOM_WORKFLOW = "deploy/forgejo/sbom.yml"
 
 
 @dataclass(frozen=True)
@@ -53,6 +59,7 @@ class Component:
     same_major: bool  # compare only within the pinned major (parallel release lines)
     bump: str  # how a newer upstream release gets pinned
     deploy: str = ""  # how a pinned version reaches the server (default ./vulnflow.sh upgrade)
+    workflow_key: str = ""  # pinned in SBOM_WORKFLOW under this key; nothing runs on the server
 
     @property
     def deploy_cmd(self) -> str:
@@ -78,6 +85,23 @@ COMPONENTS = (
         f"bump the valkey image (tag and digest) in {DD_OVERRIDE} by hand",
         deploy="./vulnflow.sh dojo-up",
     ),
+    Component(
+        "syft",
+        "syft (Forgejo workflow)",
+        "anchore/syft",
+        False,
+        f"bump SYFT_VERSION in {SBOM_WORKFLOW} by hand, then update the repositories' copies",
+        workflow_key="SYFT_VERSION",
+    ),
+    Component(
+        "cdxgen",
+        "cdxgen (Forgejo workflow)",
+        "cdxgen/cdxgen",
+        False,
+        f"bump CDXGEN_VERSION and both sha256 in {SBOM_WORKFLOW} by hand, then update the "
+        "repositories' copies",
+        workflow_key="CDXGEN_VERSION",
+    ),
 )
 
 
@@ -98,7 +122,8 @@ class Status:
 
     def lines(self) -> list[str]:
         c = self.component
-        out = [f"{c.title}: running {self.running or '?'}, pinned {self.pinned or '?'}"]
+        running = "" if c.workflow_key else f"running {self.running or '?'}, "
+        out = [f"{c.title}: {running}pinned {self.pinned or '?'}"]
         if self.error:
             out.append(f"  ERROR  release check failed: {self.error}")
         if self.upstream and _newer(self.upstream.tag, self.pinned):
@@ -146,6 +171,14 @@ def compose_image_tag(path: Path, image: str) -> str:
     if not path.is_file():
         return ""
     m = re.search(rf"^\s*image:\s*{re.escape(image)}:([^@\s]+)\S*\s*$", path.read_text(), re.M)
+    return m.group(1) if m else ""
+
+
+def workflow_version(path: Path, key: str) -> str:
+    """The value of `KEY: <version>` in a workflow's env ("" if not found)."""
+    if not path.is_file():
+        return ""
+    m = re.search(rf"^\s*{re.escape(key)}:\s*(v?\d[^\s#]*)", path.read_text(), re.M)
     return m.group(1) if m else ""
 
 
@@ -257,9 +290,16 @@ def check(
             image_version(compose_image_tag(root / DD_OVERRIDE, "valkey/valkey")),
         ),
     }
+    for c in COMPONENTS:
+        if c.workflow_key:
+            versions[c.name] = ("", workflow_version(root / SBOM_WORKFLOW, c.workflow_key))
     out = []
     for c in COMPONENTS:
         running, pinned = versions[c.name]
+        if c.workflow_key and not pinned:  # else a renamed key would hide every update
+            error = f"no {c.workflow_key} in {SBOM_WORKFLOW}"
+            out.append(Status(c, running, pinned, None, None, error=error))
+            continue
         try:
             ready, waiting = pick(releases(c.repo, transport), pinned, c.same_major, now)
         except (HttpError, OSError, ValueError) as e:

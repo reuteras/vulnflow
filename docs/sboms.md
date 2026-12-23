@@ -114,7 +114,7 @@ on every push to `main`, on tags and once a day. Per repository:
    `git describe --tags --always`, tags `team-<team>`, `kind-app` and `ci-forgejo`.
 4. Optional: the repository variable `CBOM=true` also inventories the crypto the code calls
    for the post-quantum plan (#226), with cdxgen 13.10.0's single-file binary (exact version
-   and sha256 in the workflow, bumped by hand). It runs in its own step without the DT key,
+   and sha256 in the workflow, bumped by hand; `check-updates` says when, for syft too). It runs in its own step without the DT key,
    with installs off (`--no-install-deps`) and in cdxgen's secure mode unless the job runs
    as root, which secure mode refuses. Its `cryptographic-asset` components are added to
    syft's SBOM (an upload replaces the project's components, so it is one upload), each
