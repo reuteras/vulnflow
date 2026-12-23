@@ -7574,6 +7574,8 @@ UPSTREAM_ROUTES: dict[str, object] = {
         _rel("8.1.12", "2026-11-18"),
         _rel("9.1.3", "2026-10-26"),
     ],
+    "GET anchore/syft/releases": [_rel("v1.57.2", "2026-11-01")],
+    "GET cdxgen/cdxgen/releases": [_rel("v13.10.0", "2026-11-01")],
 }
 
 
@@ -7587,6 +7589,11 @@ def _upstream_root(tmp_path: Path, running_dd: str) -> tuple[Path, Path]:
     (tmp_path / "stacks/defectdojo/override.yml").write_text(
         "services:\n  valkey:\n    <<: *restart\n"
         "    image: valkey/valkey:9.1.4-alpine@sha256:" + "a" * 64 + "\n"
+    )
+    (tmp_path / "deploy/forgejo").mkdir(parents=True)
+    (tmp_path / "deploy/forgejo/sbom.yml").write_text(
+        "env:\n  SYFT_VERSION: v1.57.2\n  CDXGEN_VERSION: v13.10.0  # by hand\n"
+        "run: echo ${CDXGEN_VERSION}\n"
     )
     env_file = tmp_path / ".env"
     env_file.write_text(f"DD_REF='{running_dd}'\nOPENCVE_REF=v3.1.0\n")
@@ -7663,6 +7670,41 @@ def test_check_updates_cooldown_ready_and_major_line(tmp_path: Path) -> None:
         "  new    9.2.0 (cooldown until 2026-11-26)",
     ]
     assert "Nothing to do." not in report(list(st.values()))
+
+
+def test_check_updates_covers_the_forgejo_workflows_tools(tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+
+    from vulnflow.upstreams import SBOM_WORKFLOW, check, report, workflow_version
+
+    root, env_file = _upstream_root(tmp_path, running_dd="3.5.201")
+    now = datetime(2026, 12, 23, 18, 0, tzinfo=UTC)
+    routes = {
+        **UPSTREAM_ROUTES,
+        "GET cdxgen/cdxgen/releases": [
+            _rel("v13.11.0", "2026-12-20"),
+            _rel("v13.10.1", "2026-12-16"),
+            _rel("v13.10.0", "2026-12-15"),
+        ],
+    }
+    st = {s.component.name: s for s in check(root, env_file, FakeTransport(routes), now, "", "")}
+    assert st["cdxgen"].actionable and st["cdxgen"].lines() == [
+        "cdxgen (Forgejo workflow): pinned v13.10.0",  # nothing runs on the server
+        "  UPDATE v13.10.1 released 2026-12-16: bump CDXGEN_VERSION and both sha256 in "
+        "deploy/forgejo/sbom.yml by hand, then update the repositories' copies",
+        "  new    v13.11.0 (cooldown until 2026-12-27)",
+    ]
+    assert not st["syft"].actionable
+    assert st["syft"].lines() == ["syft (Forgejo workflow): pinned v1.57.2"]
+
+    (root / SBOM_WORKFLOW).write_text("env: {}\n")  # a renamed key is an error, not silence
+    out = report(check(root, env_file, FakeTransport(routes), now, "", ""))
+    assert "ERROR  release check failed: no SYFT_VERSION in deploy/forgejo/sbom.yml" in out
+
+    # the keys as the real workflow writes them
+    real = Path(__file__).resolve().parent.parent / SBOM_WORKFLOW
+    for key in ("SYFT_VERSION", "CDXGEN_VERSION"):
+        assert re.fullmatch(r"v\d+\.\d+\.\d+", workflow_version(real, key)), key
 
 
 def test_check_updates_nothing_to_do_and_errors(tmp_path: Path) -> None:

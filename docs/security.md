@@ -97,7 +97,7 @@ connects in.
 | `registry.defectdojo.com` | DefectDojo `django` and `nginx` images | `setup`, `upgrade` |
 | Docker Hub | `postgres`, `valkey`, `nginx`, `redis/redis-stack`, the Airflow base image, `python` (glue and OpenCVE web images), `mattermost/mattermost-team-edition` (local chat) | `setup`, `upgrade`, `chat-up` |
 | PyPI | Python packages for OpenCVE's locally built images (vulnflow itself has no runtime dependencies) | OpenCVE build |
-| `api.github.com` | Newest releases of DefectDojo, OpenCVE, Dependency-Track and Valkey (anonymous, four requests per run; sends nothing about you) | `./vulnflow.sh check-updates`, the email reports |
+| `api.github.com` | Newest releases of DefectDojo, OpenCVE, Dependency-Track, Valkey, syft and cdxgen (anonymous, six requests per run; sends nothing about you) | `./vulnflow.sh check-updates`, the email reports |
 
 ### Vulnerability data, while running
 
