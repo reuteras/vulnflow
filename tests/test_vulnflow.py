@@ -14836,16 +14836,20 @@ Verification error: self-signed certificate
 Server Temp Key: X25519, 253 bits
 DONE
 """  # OpenSSL 3.0.13, checked against `openssl s_server` on 2026-12-16
-S_CLIENT_35 = """CONNECTION ESTABLISHED
+S_CLIENT_35 = """Connecting to 127.0.0.1
+depth=0 CN=localhost
+verify error:num=18:self-signed certificate
+CONNECTION ESTABLISHED
 Protocol version: TLSv1.3
 Ciphersuite: TLS_AES_256_GCM_SHA384
-Peer certificate: CN = localhost
+Peer certificate: CN=localhost
 Hash used: SHA256
 Signature type: ecdsa_secp256r1_sha256
 Verification error: self-signed certificate
 Negotiated TLS1.3 group: X25519MLKEM768
 DONE
-"""  # assumed OpenSSL 3.5 output (not checked live; docs/development.md)
+"""  # OpenSSL 3.5.9 (Debian 13), checked against `openssl s_server` on 2026-12-23
+HYBRIDS = "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024"
 NO_GROUP = (
     "Call to SSL_CONF_cmd(-groups, X25519MLKEM768:X25519:P-256:P-384) failed\n"
     "4067391FA77F0000:error:0A080106:SSL routines:gid_cb:passed invalid argument:"
@@ -14862,6 +14866,15 @@ def test_agent_tls_listeners_are_checked_on_localhost_only(monkeypatch):
         "group": "X25519",
     }
     assert agent.parse_s_client(S_CLIENT_35)["group"] == "X25519MLKEM768"
+    # a NIST curve is named second (3.5 says Peer, 3.0 says Server)
+    for line, group, curve in (
+        ("Peer Temp Key: ECDH, secp384r1, 384 bits", "secp384r1", "P-384"),
+        ("Server Temp Key: ECDH, prime256v1, 256 bits", "prime256v1", "P-256"),
+        ("Peer Temp Key: X25519, 253 bits", "X25519", "Curve25519"),
+        ("Server Temp Key: DH, 2048 bits", "DH", ""),
+    ):
+        assert agent.parse_s_client(line) == {"group": group}
+        assert agent.cdx_curve(group) == curve
 
     ran: list = []
     answers = {443: (0, S_CLIENT_35), 8443: (0, S_CLIENT_30), 9443: (1, "connect:errno=111\n")}
@@ -14877,7 +14890,7 @@ def test_agent_tls_listeners_are_checked_on_localhost_only(monkeypatch):
     monkeypatch.setattr(agent, "run", fake_run)
     comps, notes = agent.tls_facts([443, 8443, 9443])
     assert all(a[3].startswith("127.0.0.1:") for a in ran)  # never another address
-    assert ran[0][-2:] == ["-groups", "X25519MLKEM768:X25519:P-256:P-384"]
+    assert ran[0][-2:] == ["-groups", f"{HYBRIDS}:X25519:P-256:P-384"]
     props = [
         {p["name"].removeprefix("vulnflow:crypto:"): p["value"] for p in c["properties"]} for c in comps
     ]
@@ -14894,7 +14907,34 @@ def test_agent_tls_listeners_are_checked_on_localhost_only(monkeypatch):
     )
     assert notes == ["tls: no handshake on 127.0.0.1:9443: connect:errno=111"]
 
-    # an openssl without the hybrid group: one retry without it, and the answer is "unknown"
+    # a listener kept to the NIST curves negotiates another hybrid: also post-quantum
+    answers[443] = (0, S_CLIENT_35.replace("X25519MLKEM768", "SecP256r1MLKEM768"))
+    comps, _ = agent.tls_facts([443])
+    nist = {p["name"].removeprefix("vulnflow:crypto:"): p["value"] for p in comps[0]["properties"]}
+    assert (nist["pq"], nist["group"], nist["family"]) == ("yes", "SecP256r1MLKEM768", "ML-KEM")
+
+    answers[443] = (0, S_CLIENT_30.replace("X25519, 253", "ECDH, secp384r1, 384"))
+    comps, _ = agent.tls_facts([443])
+    p384 = {p["name"].removeprefix("vulnflow:crypto:"): p["value"] for p in comps[0]["properties"]}
+    assert (p384["pq"], p384["curve"], p384["family"]) == ("no", "P-384", "ECDH")
+
+    # an openssl that knows only X25519MLKEM768 offers that one, and its "no" stands
+    ran.clear()
+
+    def one_hybrid(argv, timeout=0, **kw):
+        ran.append(argv)
+        return (1, "", NO_GROUP) if "SecP256r1MLKEM768" in argv[-1] else (0, "", S_CLIENT_30)
+
+    monkeypatch.setattr(agent, "run", one_hybrid)
+    comps, notes = agent.tls_facts([443, 8443])
+    assert [a[-1] for a in ran] == [
+        f"{HYBRIDS}:X25519:P-256:P-384",
+        "X25519MLKEM768:X25519:P-256:P-384",
+        "X25519MLKEM768:X25519:P-256:P-384",
+    ]
+    assert notes == [] and "no" in [p["value"] for p in comps[0]["properties"]]
+
+    # an openssl without any hybrid group: retried without them, and the answer is "unknown"
     ran.clear()
 
     def old_openssl(argv, timeout=0, **kw):
@@ -14906,6 +14946,7 @@ def test_agent_tls_listeners_are_checked_on_localhost_only(monkeypatch):
     monkeypatch.setattr(agent, "run", old_openssl)
     comps, notes = agent.tls_facts([443, 8443])
     assert [a[-1] for a in ran] == [
+        f"{HYBRIDS}:X25519:P-256:P-384",
         "X25519MLKEM768:X25519:P-256:P-384",
         "X25519:P-256:P-384",
         "X25519:P-256:P-384",  # not offered again

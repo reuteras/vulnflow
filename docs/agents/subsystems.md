@@ -234,9 +234,10 @@ listed there apply; this file explains them.
   "default" and the `+`/`-`/`^` forms), ML-DSA/SLH-DSA certificate keys as PQ, the rest
   classical. Inventory, never findings or alarms. With `tls_ports` (off by default, at most
   20) `tls_facts` makes one `openssl s_client -brief` handshake per port to 127.0.0.1 only,
-  stdin empty, offering X25519MLKEM768 first: the negotiated group says whether the listener
-  does PQ (`pq` yes/no; "unknown" when the host's openssl can't offer the group, then the
-  handshake is retried without it). Never in the root instance, never another address.
+  stdin empty, offering the three standard hybrids first (`TLS_OFFERS`: X25519MLKEM768,
+  SecP256r1MLKEM768, SecP384r1MLKEM1024): the negotiated group says whether the listener
+  does PQ (`pq` yes/no). A client that doesn't know them all offers X25519MLKEM768 alone, and
+  one without that offers the classical groups, which makes the answer "unknown". Never in the root instance, never another address.
   Curves and algorithm families use CycloneDX 1.7's registry names (`cdx_curve`,
   `cdx_family`) in `vulnflow:crypto:curve`/`family`; the BOM stays 1.6 (DT validates it).
 - Exposure and the shared view (#226 step 4; `pqc.weigh`, `pqc.attention_from_json`,
