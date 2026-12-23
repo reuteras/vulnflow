@@ -753,7 +753,8 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
     @app.get("/pqc")
     def pqc() -> Any:
         from vulnflow import pqcfile
-        from vulnflow.opencbom import short, version_label
+        from vulnflow.opencbom import FORMAT as DEPENDENCIES_FORMAT
+        from vulnflow.opencbom import pq_label, short, versions_label
         from vulnflow.pqc import attention_from_json
 
         u = need_role()
@@ -772,14 +773,16 @@ def create_app(env: dict[str, str] | None = None) -> Flask:
         ]
         age = pqcfile.age_hours(doc) if doc is not None else None
         deps = (doc or {}).get("dependencies")  # only with VULNFLOW_OPENCBOM=1
+        if deps and deps.get("format") != DEPENDENCIES_FORMAT:
+            deps = None  # an older vulnflow's: dt2dojo's next round rewrites it
         packages = [
             {
                 "team": p["team"],
                 "package": p["package"],
-                "version": version_label(p["version"], p["scanned"]),
+                "versions": versions_label(p["versions"]),
                 "exposure": p["exposure"],
                 "vulnerable": short(p["vulnerable"]),
-                "pq": short(p["pq"]),
+                "pq": pq_label(p["pq"], p["without_pq"]),
                 "projects": len(p["projects"]),
             }
             for p in (deps or {}).get("packages") or []

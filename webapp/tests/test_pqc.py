@@ -95,14 +95,15 @@ def test_page_lists_crypto_in_the_teams_dependencies(tmp_path, monkeypatch):
     assert "Crypto in dependencies" not in c.get("/pqc").data.decode()  # VULNFLOW_OPENCBOM off
     row = {
         "package": "pypi/authlib",
-        "version": "1.9.11",
-        "scanned": "1.9.9",
+        "versions": [["1.9.11", "1.9.9"], ["1.9.0", "1.9.0"]],
         "vulnerable": ["RSA", "RSA-2048"],
-        "pq": [],
+        "pq": ["ML-KEM-768"],
+        "without_pq": ["1.9.0"],
         "projects": [["app", "1"]],
         "exposure": "internet",
     }
     d["dependencies"] = {
+        "format": 2,
         "as_of": "2026-12-23",
         "problem": "could not update npm: <b>x</b>",
         "packages": [{**row, "team": "ops"}, {**row, "team": "dev", "package": "npm/jose"}],
@@ -110,8 +111,17 @@ def test_page_lists_crypto_in_the_teams_dependencies(tmp_path, monkeypatch):
     c = make(tmp_path, monkeypatch, ["vulnflow-ops-viewer"], json.dumps(d))
     page = c.get("/pqc").data.decode()
     assert "Crypto in dependencies (1)" in page and "CC BY 4.0, 2026-12-23" in page
-    assert "<td>pypi/authlib</td><td>1.9.11 (scanned: 1.9.9)</td><td>internet</td><td>RSA</td>" in page
+    assert "<td>pypi/authlib</td><td>1.9.11 (scanned: 1.9.9), 1.9.0</td><td>internet</td>" in page
+    assert "<td>RSA</td><td>ML-KEM-768 (not in 1.9.0)</td>" in page
     assert "npm/jose" not in page and "&lt;b&gt;x" in page
+
+
+def test_page_skips_dependencies_of_another_format(tmp_path, monkeypatch):
+    d = doc(datetime.now(UTC))
+    d["dependencies"] = {"as_of": "", "problem": "", "packages": [{"team": "ops", "version": "1"}]}
+    c = make(tmp_path, monkeypatch, ["vulnflow-ops-viewer"], json.dumps(d))
+    r = c.get("/pqc")
+    assert r.status_code == 200 and "Crypto in dependencies" not in r.data.decode()
 
 
 def test_page_without_file_or_login(tmp_path, monkeypatch):

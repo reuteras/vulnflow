@@ -25,6 +25,13 @@ miss it). So it is a hint of where to look, never a finding. A version that wasn
 is compared with the nearest scanned one, and the row names that version. Kept: algorithms
 `pqc.algorithm_class` calls quantum-vulnerable or post-quantum, without the ones opencbom
 itself leaves out of its counts (`opencbom:left-out`: guesses, tests, examples, docs).
+
+The list has one row per package and team, all its versions together. First the packages
+with nothing post-quantum in any version in use (they need a replacement or an upstream
+change), then those that have it (an upgrade or a setting may be enough; `without_pq` names
+the versions that lack it). Within both: most exposed first, then the most projects. The
+exposure is machines.toml's by the rules of context.py, so a container has the one of its
+`[hosts.<h>.images]` entry and never its host's.
 """
 
 from __future__ import annotations
@@ -44,8 +51,9 @@ from urllib.parse import unquote
 
 from .clients import DependencyTrack, project_label
 from .config import Inventory, Machines
+from .context import context_for
 from .net import Http
-from .pqc import algorithm_class, exposure_of, exposure_rank, parse_version
+from .pqc import algorithm_class, exposure_rank, parse_version
 
 BASE_URL = "https://opencbom.com/bulk/latest"
 SITE = "https://opencbom.com"
@@ -68,6 +76,9 @@ SCANNED = ("ok", "empty")  # not `error` or `skipped`: those say nothing about t
 _ALGORITHM = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._+/-]{0,63}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 NAMES_SHOWN = 8  # algorithms per package in the lists
+VERSIONS_SHOWN = 3
+TEXT_ROWS = 20  # packages per team in `vulnflow pqc` without --all
+FORMAT = 2  # of Dependencies.to_json; pqcfile rewrites a file that has another one
 
 
 def package_key(purl: str) -> tuple[str, str, str] | None:
@@ -231,14 +242,15 @@ def load(data_dir: Path, ecosystems: Iterable[str], http: Http | None = None,
 
 @dataclass
 class Package:
-    """One package version of a team whose source refers to public-key crypto."""
+    """A package of a team whose source refers to public-key crypto, all versions in use."""
 
     team: str
     package: str  # "pypi/authlib"
-    version: str
-    scanned: str  # the version opencbom scanned; another than `version` when that one wasn't
-    vulnerable: list[str]
-    pq: list[str]
+    # (version in use, version opencbom scanned: another one when ours wasn't), newest first
+    versions: list[tuple[str, str]]
+    vulnerable: list[str]  # in any of the versions
+    pq: list[str]  # in any of the versions
+    without_pq: list[str]  # with `pq`: the versions in use that have none of it
     projects: list[tuple[str, str]]  # (name, version)
     exposure: str = ""  # the most exposed project's
 
@@ -255,7 +267,7 @@ class Dependencies:
     problem: str = ""
 
     def to_json(self) -> dict[str, Any]:
-        return {**asdict(self), "source": ATTRIBUTION}
+        return {"format": FORMAT, **asdict(self), "source": ATTRIBUTION}
 
 
 def dependency_crypto(
@@ -268,10 +280,11 @@ def dependency_crypto(
     http: Http | None = None,
     now: float | None = None,
 ) -> tuple[Dependencies, list[str]]:
-    """The teams' language packages with public-key crypto in their source, most exposed
-    first, from the component lists `pqc.readiness` read. Errors are Dependency-Track's;
+    """The teams' language packages with public-key crypto in their source, in the order
+    above, from the component lists `pqc.readiness` read. Errors are Dependency-Track's;
     opencbom's go to `problem`."""
     used: dict[tuple[str, tuple[str, str, str]], set[tuple[str, str]]] = {}
+    exposures: dict[tuple[str, str], str] = {}
     errors: list[str] = []
     cache = {} if cache is None else cache
     for key, t in sorted(inv.teams.items()):
@@ -289,6 +302,8 @@ def dependency_crypto(
             except Exception as e:
                 errors.append(f"components of {p.name}: {e}")
                 continue
+            ctx = context_for(machines, p)
+            exposures[p.name, p.version] = ctx.exposure if ctx else ""
             for c in cache[p.uuid]:
                 pkg = package_key(str(c.get("purl") or ""))
                 if pkg:
@@ -298,6 +313,7 @@ def dependency_crypto(
         return out, errors
     reg = load(data_dir, {pkg[0] for _, pkg in used}, http, now)
     out.as_of, out.problem = reg.as_of, reg.problem
+    found: dict[tuple[str, str], list[tuple[str, str, list[str], set[tuple[str, str]]]]] = {}
     for (key, (eco, name, version)), where in used.items():
         n = out.coverage.setdefault(key, [0, 0, 0])
         n[0] += 1
@@ -308,14 +324,27 @@ def dependency_crypto(
         n[1] += 1
         n[2] += scanned == version
         if algorithms:
-            by = {c: [a for a in algorithms if algorithm_class(a) == c] for c in ("vulnerable", "pq")}
-            exposure = min((exposure_of(machines, p) for p, _ in sorted(where)), key=exposure_rank)
-            out.packages.append(
-                Package(key, f"{eco}/{name}", version, scanned, by["vulnerable"], by["pq"],
-                        sorted(where), exposure)
-            )  # fmt: skip
+            found.setdefault((key, f"{eco}/{name}"), []).append((version, scanned, algorithms, where))
+    for (key, package), uses in found.items():
+        uses.sort(key=lambda u: (parse_version(u[0]) or (), u[0]), reverse=True)
+        every = sorted({a for u in uses for a in u[2]})
+        pq = [a for a in every if algorithm_class(a) == "pq"]
+        places = sorted({p for u in uses for p in u[3]})
+        out.packages.append(
+            Package(
+                key,
+                package,
+                versions=[(u[0], u[1]) for u in uses],
+                vulnerable=[a for a in every if algorithm_class(a) == "vulnerable"],
+                pq=pq,
+                without_pq=[u[0] for u in uses if not set(u[2]) & set(pq)] if pq else [],
+                projects=places,
+                # a known exposure before an unknown one of the same rank
+                exposure=min((exposures[p] for p in places), key=lambda e: (exposure_rank(e), not e)),
+            )
+        )
     out.packages.sort(
-        key=lambda d: (exposure_rank(d.exposure), not d.vulnerable, d.team, d.package, d.version)
+        key=lambda d: (bool(d.pq), exposure_rank(d.exposure), -len(d.projects), d.package, d.team)
     )
     return out, errors
 
@@ -328,32 +357,59 @@ def short(names: list[str]) -> str:
     return ", ".join(keep[:NAMES_SHOWN]) + more
 
 
-def version_label(version: str, scanned: str) -> str:
-    return version if scanned == version else f"{version} (scanned: {scanned})"
+def versions_label(versions: Iterable[Iterable[str]]) -> str:
+    """ "1.19.0, 1.18.0 (scanned: 1.17.2) +2"."""
+    names = [v if v == s else f"{v} (scanned: {s})" for v, s in versions]
+    more = f" +{len(names) - VERSIONS_SHOWN}" if len(names) > VERSIONS_SHOWN else ""
+    return ", ".join(names[:VERSIONS_SHOWN]) + more
+
+
+def pq_label(pq: list[str], without: list[str]) -> str:
+    """The post-quantum algorithms, and which versions in use don't have them."""
+    if not pq or not without:
+        return short(pq)
+    more = f" +{len(without) - VERSIONS_SHOWN}" if len(without) > VERSIONS_SHOWN else ""
+    return f"{short(pq)} (not in {', '.join(without[:VERSIONS_SHOWN])}{more})"
+
+
+def counts_line(packages: list[Package]) -> str:
+    pq = sum(1 for d in packages if d.pq)
+    return (
+        f"{len(packages)} packages with public-key crypto: {len(packages) - pq} with nothing "
+        f"post-quantum, {pq} with it"
+    )
 
 
 def coverage_line(name: str, n: list[int]) -> str:
     return f"{name}: {n[1]} of {n[0]} language packages are in the data, {n[2]} in this very version"
 
 
-def text_lines(deps: Dependencies) -> list[str]:
-    """`vulnflow pqc`'s dependency part."""
+def text_lines(deps: Dependencies, everything: bool = False) -> list[str]:
+    """`vulnflow pqc`'s dependency part: per team the first TEXT_ROWS packages, or all."""
     out = [
         f"Crypto in dependencies ({ATTRIBUTION}; data of {deps.as_of or '?'}). A hint: the "
         "package's source refers to it, not that your code uses it:"
     ]
     if deps.problem:
         out.append(f"  opencbom: {deps.problem}")
-    out += [f"  {coverage_line(t, n)}" for t, n in sorted(deps.coverage.items())]
-    for d in deps.packages:
-        exposure = f"  [{d.exposure}]" if d.exposure else ""
-        out.append(f"  {d.team:<14} {d.package} {version_label(d.version, d.scanned)}{exposure}")
-        for label, names in (("quantum-vulnerable", d.vulnerable), ("post-quantum", d.pq)):
-            if names:
-                out.append(f"    {label:<19} {short(names)}")
-        first = ", ".join(project_label(p, v) for p, v in d.projects[:3])
-        more = f" +{len(d.projects) - 3}" if len(d.projects) > 3 else ""
-        out.append(f"    {'in':<19} {first}{more}")
-    if not deps.packages:
-        out.append("  no package with public-key crypto found")
+    for team, n in sorted(deps.coverage.items()):
+        mine = [d for d in deps.packages if d.team == team]
+        out += ["", f"  {coverage_line(team, n)}", f"  {counts_line(mine)}"]
+        shown = mine if everything else mine[:TEXT_ROWS]
+        for d in shown:
+            exposure = f"  [{d.exposure}]" if d.exposure else ""
+            out.append(f"  {d.package} {versions_label(d.versions)}{exposure}")
+            for label, text in (
+                ("quantum-vulnerable", short(d.vulnerable)),
+                ("post-quantum", pq_label(d.pq, d.without_pq)),
+            ):
+                if text:
+                    out.append(f"    {label:<19} {text}")
+            first = ", ".join(project_label(p, v) for p, v in d.projects[:3])
+            more = f" +{len(d.projects) - 3}" if len(d.projects) > 3 else ""
+            out.append(f"    {'in':<19} {first}{more}")
+        if len(mine) > len(shown):
+            out.append(f"  ... and {len(mine) - len(shown)} more; --all lists them")
+    if not deps.coverage:
+        out.append("  no language packages in the SBOMs")
     return out

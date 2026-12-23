@@ -14803,7 +14803,7 @@ def test_pqc_lists_crypto_in_dependencies(tmp_path, monkeypatch, capsys):
     assert site.calls == ["manifest.json", "pypi.jsonl.gz"]  # no package name leaves
     assert deps["coverage"] == {"sysadm": [3, 2, 1]} and "CC BY 4.0" in deps["source"]
     (row,) = deps["packages"]
-    assert (row["package"], row["version"], row["scanned"]) == ("pypi/authlib", "1.9.11", "1.9.9")
+    assert (row["package"], row["versions"]) == ("pypi/authlib", [["1.9.11", "1.9.9"]])
     assert row["vulnerable"] == ["RSA", "RSA-2048"] and row["pq"] == ["ML-KEM-768"]
     assert row["projects"] == [["app-a", "1"], ["app-b", "2"]]
     assert main([*args, "pqc"]) == 0
@@ -14819,10 +14819,82 @@ def test_pqc_lists_crypto_in_dependencies(tmp_path, monkeypatch, capsys):
     assert pqcfile.update(inv, client, tmp_path, Machines(), opencbom=True) == (True, [])
     doc = pqcfile.read(tmp_path / pqcfile.FILE)[0]
     assert doc is not None and doc["dependencies"] == deps
+    # written just now, so not due; but at once when the dependencies are of another format
+    # or missing (the setting is new)
+    assert pqcfile.update(inv, client, tmp_path, Machines(), opencbom=True) == (False, [])
+    for old in ({**deps, "format": 1}, None):
+        (tmp_path / pqcfile.FILE).write_text(json.dumps({**doc, "dependencies": old}))
+        assert pqcfile.update(inv, client, tmp_path, Machines()) == (False, [])
+        assert pqcfile.update(inv, client, tmp_path, Machines(), opencbom=True) == (True, [])
     # the site being down never fails the file: the problem is shown instead
     down = opencbom.Dependencies(problem="could not update pypi: timed out")
     assert "old or incomplete: could not update pypi" in pqc_dependencies_section(down).text()
     assert not pqc_dependencies_section(down).notable
+
+
+def test_opencbom_groups_versions_and_lists_packages_without_pq_first(tmp_path, monkeypatch):
+    import vulnflow.opencbom as opencbom
+    from vulnflow.report import pqc_dependencies_section
+
+    site = FakeOpencbom(
+        {
+            "cargo": [
+                opencbom_record("pkg:cargo/rustls@0.21.0", "X25519"),
+                opencbom_record("pkg:cargo/rustls@0.23.0", "X25519", "ML-KEM-768"),
+                opencbom_record("pkg:cargo/rsa@0.9.10", "RSA"),
+                opencbom_record("pkg:cargo/ring@0.17.8", "ECDSA"),
+                opencbom_record("pkg:cargo/edge@1.0.0", "Ed25519"),
+            ]
+        }
+    )
+    text = (
+        MACHINES_TOML
+        + """
+[hosts.web1]
+exposure = "internet"
+[hosts.web1.images]
+"proxy" = { exposure = "external-auth" }
+"""
+    )
+    inv, machines = load_estate(tmp_path, text)
+    tags = [{"name": "team-dev"}, {"name": "host-web1"}]
+    names = ("container:app", "container:job", "container:proxy")
+    dt = FakePortfolio(
+        [{"uuid": n, "name": n, "version": "1+web1", "active": True, "tags": tags} for n in names], {}
+    )
+
+    def crates(*purls):
+        return [{"name": p, "version": "", "purl": f"pkg:cargo/{p}"} for p in purls]
+
+    dt.components["container:app"] = crates("rustls@0.21.0", "rsa@0.9.10", "ring@0.17.8")
+    dt.components["container:job"] = crates("rustls@0.23.0", "rsa@0.9.9")
+    dt.components["container:proxy"] = crates("edge@1.0.0", "rustls@0.23.0")
+    client = DependencyTrack("http://dt.test", secrets.token_hex(8), transport=dt)
+    deps, errors = opencbom.dependency_crypto(inv, client, tmp_path, machines, http=site.http())
+    assert errors == []
+    # nothing post-quantum first; there the exposed one, then by the number of projects.
+    # The images without an entry stay unknown: a container doesn't get its host's exposure.
+    assert [(d.package, d.exposure, len(d.projects)) for d in deps.packages] == [
+        ("cargo/edge", "external-auth", 1),
+        ("cargo/rsa", "", 2),
+        ("cargo/ring", "", 1),
+        ("cargo/rustls", "external-auth", 3),
+    ]
+    rsa, rustls = deps.packages[1], deps.packages[3]
+    assert rsa.versions == [("0.9.10", "0.9.10"), ("0.9.9", "0.9.10")]  # newest first
+    assert rustls.pq == ["ML-KEM-768"] and rustls.without_pq == ["0.21.0"]
+    lines = opencbom.text_lines(deps)
+    assert "  cargo/rsa 0.9.10, 0.9.9 (scanned: 0.9.10)" in lines
+    assert "    post-quantum        ML-KEM-768 (not in 0.21.0)" in lines
+    assert "  4 packages with public-key crypto: 3 with nothing post-quantum, 1 with it" in lines
+    assert "ML-KEM-768 (not in 0.21.0)" in pqc_dependencies_section(deps).text()
+
+    monkeypatch.setattr(opencbom, "TEXT_ROWS", 2)
+    short = opencbom.text_lines(deps)
+    assert "  ... and 2 more; --all lists them" in short and not any("rustls" in x for x in short)
+    assert opencbom.text_lines(deps, everything=True) == lines
+    many = [(str(n), str(n)) for n in range(5)]
+    assert opencbom.versions_label(many) == "0, 1, 2 +2"
 
 
 def test_pqc_code_crypto_lists_algorithms_of_projects(tmp_path):
