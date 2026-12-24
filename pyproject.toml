@@ -11,7 +11,7 @@ dependencies = []
 [dependency-groups]
 # Exact pins; uv.lock is the source of truth and Dependabot (7-day cooldown) bumps them.
 dev = [
-    "mypy==2.4.1",
+    "mypy==2.5.0",
     "pytest==9.2.0",
     "ruff==0.17.7",
 ]
