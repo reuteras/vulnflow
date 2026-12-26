@@ -13484,7 +13484,7 @@ def test_agent_record_sample_history_trigger_and_pruning():
 
 
 def _loaded_state(image: str, samples: int, paths: list[str], **extra: Any) -> dict[str, Any]:
-    entry = {"first": 1764547200, "last": 1765152000, "samples": samples}
+    entry: dict[str, Any] = {"first": 1764547200, "last": 1765152000, "samples": samples}
     entry |= {"paths": {p: 1 for p in paths}} | extra
     return {"format": 1, "images": {image: entry}}
 
