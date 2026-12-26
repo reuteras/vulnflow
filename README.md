@@ -156,3 +156,8 @@ In a terminal on the server, `./vulnflow.sh tui` shows findings, alerts, hosts a
 can mark findings as false positives or accepted risks.
 
 Details, commands and the monthly routine: [Daily usage](docs/operations.md).
+
+## Licence
+
+vulnflow is under the [MIT licence](LICENSE). The tools it installs have their own, see
+[Licences to be aware of](docs/security.md#licences-to-be-aware-of).

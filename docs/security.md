@@ -80,7 +80,11 @@ OpenCVE's self-hosted edition is under the **Business Source License**, which is
 OSI open source. Internal use by an authority is normally fine, but have the licence text
 reviewed before you rely on it long term. Dependency-Track is Apache-2.0, DefectDojo BSD-3,
 Vulnerability-Lookup AGPL-3.0, Mattermost Team Edition MIT (the compiled release; its
-source is AGPL-3.0), and vulnflow is yours.
+source is AGPL-3.0).
+
+vulnflow itself is under the [MIT licence](../LICENSE), except
+`stacks/dependency-track/docker-compose.yml`: it is based on Dependency-Track's quickstart
+compose file and stays under Apache-2.0, with the changes listed at its top.
 
 ## External servers
 
