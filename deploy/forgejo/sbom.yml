@@ -51,7 +51,7 @@ jobs:
       - name: Install syft
         env:
           # renovate: datasource=github-releases depName=anchore/syft
-          SYFT_VERSION: v1.57.2
+          SYFT_VERSION: v1.58.0
         run: |
           set -eu
           case "$(uname -m)" in
