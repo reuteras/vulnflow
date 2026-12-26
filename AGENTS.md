@@ -147,6 +147,10 @@ that no upstream release fixes yet and that don't apply to how vulnflow uses the
 (today: two in the cosign binary). Each needs a reason and an `effectiveUntil` date; adding
 one is the owner's call. Remove the entry when a bump brings the fix.
 
+Required on `main` (ruleset `required-checks`, matched by job name; Dependabot auto-merge
+waits for them): `Checks passed` (all of `tests.yml`), `mypy` and `super-linter` (both in
+`linter.yml`). Renaming one of these jobs means changing the ruleset too.
+
 Things that keep CI and the hooks in agreement. Don't undo them without a reason:
 
 - `linter.yml` sets `LINTER_RULES_PATH: .`, `PYTHON_RUFF_CONFIG_FILE: pyproject.toml` and

@@ -17,8 +17,10 @@ permissions:
 # A workflow run is made up of one or more jobs that can run sequentially
 # or in parallel
 jobs:
-  # This workflow contains a single job called "build"
+  # Both jobs are required checks (ruleset required-checks), matched by name: renaming one
+  # means changing the ruleset too. No path filters here, or PRs wait forever.
   build:
+    name: super-linter
     permissions:
       contents: read
       statuses: write
