@@ -110,7 +110,10 @@ jobs:
             echo "::notice::the job runs as root: cdxgen without secure mode (installs stay off)"
           fi
           # outside the checkout, so syft doesn't read it as one of the repository's SBOMs
-          cdxgen --include-crypto --no-install-deps --spec-version 1.6 \
+          # without the job's tokens, and without the formulation section CI=true turns on
+          # (it can hold emails and secrets; the merge below never took it)
+          env -u ACTIONS_RUNTIME_TOKEN -u FORGEJO_TOKEN -u GITHUB_TOKEN \
+            cdxgen --include-crypto --no-install-deps --no-include-formulation --spec-version 1.6 \
             -o "${HOME}/cbom.cdx.json" "${PWD}"
 
       - name: Build the SBOM and upload it
