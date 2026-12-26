@@ -6745,16 +6745,14 @@ def test_agent_reports_itself_and_machines_shows_old_agents(tmp_path, capsys):
 
     def check(web, db):
         def named(uuid):
-            return (
-                f"GET /api/v1/component/identity?name={AGENT}&project={uuid}&pageSize=100&pageNumber=1"
-            )
+            return f"GET /api/v1/component/identity?name={AGENT}&project={uuid}&"
 
         t = FakeTransport(
             {
                 "GET /api/v1/project/tag/kind-host": hosts,
                 "GET /api/v1/project/tag/kind-laptop": [],
-                named("new").split("&pageSize")[0]: web,
-                named("db").split("&pageSize")[0]: db,
+                named("new"): web,
+                named("db"): db,
             }
         )
         dt = DependencyTrack("http://dt:8180", "odt_key", transport=t)
@@ -7077,7 +7075,8 @@ def test_agent_pushes_host_containers_and_code(tmp_path, monkeypatch, capsys):
         "host:web1": (
             "debian-13",
             ["team-sysadm", "kind-host", "group-servers"],
-            ["libc6", "linux_kernel"],  # the running kernel isn't a package in this SBOM
+            # the running kernel isn't a package in this SBOM; the agent reports itself
+            ["libc6", "linux_kernel", "vulnflow-agent"],
         ),
         "container:nginx": ("1.27+web1", ["team-dev", "kind-container", "host-web1"], ["openssl"]),
         "container:docker.io/library/redis": (
