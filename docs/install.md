@@ -236,7 +236,7 @@ On the vulnflow host and on every server you want to inventory. Pinned version, 
 verified (use `linux_arm64` on ARM):
 
 ```bash
-V=1.57.2
+V=1.58.0
 cd "$(mktemp -d)"
 curl -fsSLO "https://github.com/anchore/syft/releases/download/v$V/syft_${V}_linux_amd64.deb"
 curl -fsSLO "https://github.com/anchore/syft/releases/download/v$V/syft_${V}_checksums.txt"
