@@ -251,8 +251,9 @@ listed there apply; this file explains them.
 - Crypto in code (#226 step 3; `deploy/forgejo/sbom.yml` with `CBOM=true`, `pqc.code_crypto`,
   `vulnflow pqc`, `report pqc`'s "Crypto in code"): cdxgen 13.12.0 (`-slim` binary, version
   and both sha256 pinned in the workflow, bumped by hand after the cooldown) with
-  `--include-crypto --no-install-deps`, in a step without the DT key, secure mode unless
-  root; a node script merges its `cryptographic-asset` components into syft's SBOM (version
+  `--include-crypto --no-install-deps --no-include-formulation`, in a step without the DT key
+  and with the job's tokens unset for cdxgen, secure mode unless root; a node
+  script merges its `cryptographic-asset` components into syft's SBOM (version
   = OID and parameter set from the bom-ref, one per name and version, algorithms only
   (13.10's key entries named after source lines are dropped), `internal:*` properties
   dropped, values cut at 1000 characters). The server reads only component names from the lists `readiness`

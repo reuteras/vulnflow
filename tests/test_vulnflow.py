@@ -14703,6 +14703,9 @@ def test_forgejo_workflow_pins_cdxgen_and_keeps_the_key_out_of_its_step():
         assert digest in text
     scan = text.split("- name: Find crypto in the code", 1)[1].split("- name:", 1)[0]
     assert "DT_API_KEY" not in scan and "--no-install-deps" in scan
+    assert "--no-include-formulation" in scan
+    for token in ("ACTIONS_RUNTIME_TOKEN", "FORGEJO_TOKEN", "GITHUB_TOKEN"):
+        assert f"-u {token}" in scan
     assert "if: vars.CBOM == 'true'" in scan and "continue-on-error: true" in scan
     assert '-o "${HOME}/cbom.cdx.json"' in scan  # outside the checkout syft scans
 
