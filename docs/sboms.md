@@ -113,13 +113,13 @@ on every push to `main`, on tags and once a day. Per repository:
    preset), scans the checkout and uploads the SBOM as project `<repository>`, version
    `git describe --tags --always`, tags `team-<team>`, `kind-app` and `ci-forgejo`.
 4. Optional: the repository variable `CBOM=true` also inventories the crypto the code calls
-   for the post-quantum plan (#226), with cdxgen 13.10.0's single-file binary (exact version
+   for the post-quantum plan (#226), with cdxgen 13.12.0's single-file binary (exact version
    and sha256 in the workflow, bumped by hand; `check-updates` says when, for syft too). It runs in its own step without the DT key,
    with installs off (`--no-install-deps`) and in cdxgen's secure mode unless the job runs
    as root, which secure mode refuses. Its `cryptographic-asset` components are added to
    syft's SBOM (an upload replaces the project's components, so it is one upload), each
    with its OID and parameter set as version so Dependency-Track doesn't merge them. If
-   cdxgen fails, the SBOM goes up without them. It is a hint, not an inventory: in our tests 13.10.0
+   cdxgen fails, the SBOM goes up without them. It is a hint, not an inventory: in our tests 13.12.0
    found crypto in JS/TS sources only (Python and Go came out empty). `python3 -m vulnflow pqc`
    and `report pqc` list the algorithms per project, quantum-vulnerable first.
 

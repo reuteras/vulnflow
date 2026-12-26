@@ -8,7 +8,7 @@
 #   variable  DT_URL      https://<vulnflow-host>.<tailnet>.ts.net:8180 (printed by ci-key)
 #   variable  DT_TEAM     owning team: sysadm, users or dev (default dev)
 #   variable  CBOM        true: also inventory the code's crypto with cdxgen (#226; in our
-#                         tests of 13.10.0 only JS/TS), added to the same SBOM. A hint.
+#                         tests of 13.12.0 only JS/TS), added to the same SBOM. A hint.
 #
 # The project is <repository name> in Dependency-Track, version `git describe --tags
 # --always`, tags team-<team>, kind-app and ci-forgejo. The daily run keeps the newest
@@ -77,12 +77,12 @@ jobs:
           # bump by hand, the version and both sha256 together (the release's
           # cdxgen-linux-<arch>-slim.sha256 files), after the 7-day cooldown;
           # vulnflow's check-updates says when
-          CDXGEN_VERSION: v13.10.0
+          CDXGEN_VERSION: v13.12.0
         run: |
           set -eu
           case "$(uname -m)" in
-            x86_64) arch=amd64 sum=0f2ff148d33a978058b202bd21ea467ce3aaf5a8ba662b86599b6967e8da954f ;;
-            aarch64 | arm64) arch=arm64 sum=89c8c1906a253b7d6292227113a63127480556f294205b51e5f203c1a26b4ebe ;;
+            x86_64) arch=amd64 sum=6abd8b665cb73e1b2bcefd5344bd9d8777fc3a67c236313ce53593cf9c488f5a ;;
+            aarch64 | arm64) arch=arm64 sum=2beacddc60fb66d02e904a34bb604bafa448b5374754226c19569b666628862b ;;
             *) echo "::error::no cdxgen build for $(uname -m)"; exit 1 ;;
           esac
           tmp="$(mktemp -d)"
