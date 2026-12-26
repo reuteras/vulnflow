@@ -4,4 +4,4 @@ No runtime dependencies today (Python 3.11+): vulnflow.sh runs it with the serve
 system python3, without a venv. See AGENTS.md "Versions and dependencies".
 """
 
-__version__ = "0.1.0"
+__version__ = "2026.12.0"

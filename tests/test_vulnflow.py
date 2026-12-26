@@ -1679,6 +1679,19 @@ def test_sync_env_adds_new_keys_in_place_and_keeps_values(tmp_path, capsys):
     assert main(["--env-file", str(env), "env-sync", "--example", str(tmp_path / "nope")]) == 2
 
 
+def test_version_is_the_same_everywhere():
+    import tomllib
+
+    import vulnflow
+
+    root = Path(__file__).resolve().parent.parent
+    project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    lock = tomllib.loads((root / "uv.lock").read_text(encoding="utf-8"))
+    locked = next(p["version"] for p in lock["package"] if p["name"] == "vulnflow")
+    assert project["version"] == vulnflow.__version__ == locked
+    assert re.fullmatch(r"20\d\d\.(1[0-2]|[1-9])\.\d+", locked)
+
+
 def test_env_example_has_every_key_the_tailscale_setup_writes():
     """Otherwise env-sync reports vulnflow's own keys as unknown on a working server."""
     from vulnflow.bootstrap import _env_key
