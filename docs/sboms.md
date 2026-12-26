@@ -330,6 +330,12 @@ shows each host's last upload and marks hosts as `STALE` when they haven't pushe
 `--stale-days` (default 2) or never did; the exit code is 1 then. With push, a machine that
 has gone quiet is the failure you would otherwise not notice. `./vulnflow.sh status` runs it.
 
+A host whose agent isn't the one in the server's checkout gets `agent outdated` on its line
+(the agent puts a hash of its own file in the host's SBOM), and `agent unknown` when it was
+installed before agents reported that. Rerun the installer on that host
+([Rolling out the agents](#rolling-out-the-agents)); the line is clean after its next upload.
+It doesn't change the exit code.
+
 ### Rolling out the agents
 
 On the server, after a change to `machines.toml`:

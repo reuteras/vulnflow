@@ -1169,14 +1169,16 @@ def _ci_revoke(a: argparse.Namespace) -> int:
 
 
 def _machines(a: argparse.Namespace, inv: Inventory) -> int:
-    from .machines import last_pushes, report
+    from .machines import agent_hash, agent_notes, last_pushes, report
 
     machines = load_machines(a.machines, inv.teams)
     if not machines.hosts:
         print(f"  no hosts: copy machines.example.toml to {a.machines}")
         return 0
     dt = _dtrack()
-    stale = report(machines, last_pushes(dt) if dt else None, stale_days=a.stale_days)
+    want = agent_hash()
+    agents = agent_notes(dt, machines, want) if dt and want else None
+    stale = report(machines, last_pushes(dt) if dt else None, stale_days=a.stale_days, agents=agents)
     return 1 if stale else 0
 
 
