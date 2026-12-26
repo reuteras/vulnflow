@@ -827,8 +827,9 @@ way back.
 `.env.example` to `.env`, each with its comment lines and default value, after the key
 that comes before it in the example. Values already in `.env` are never changed, and keys
 the example doesn't know are only listed (the `VULNFLOW_CHAT_WEBHOOK_<NAME>` keys
-`mm-bootstrap` writes are expected). `--dry-run` shows what it would add. `./vulnflow.sh init`,
-and so `setup`, runs it too, before it fills in empty secrets.
+`mm-bootstrap` writes are expected). No output means there is nothing to do. `--dry-run` shows
+what it would add. `./vulnflow.sh init`, and so `setup`, runs it too, before it fills in empty
+secrets.
 
 **`poc.sh` is now `vulnflow.sh`.** The old name still works for now: `poc.sh` is a shim
 that prints a warning and runs `vulnflow.sh`, so cron entries, shell history and timers

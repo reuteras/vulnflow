@@ -739,7 +739,8 @@ def _env_set(env_file: str) -> int:
 
 
 def _env_sync(env_file: str, example: str, dry_run: bool) -> int:
-    """`env-sync`: new keys from .env.example into .env (bootstrap.sync_env)."""
+    """`env-sync`: new keys from .env.example into .env (bootstrap.sync_env). Silent when
+    there is nothing to add and nothing unknown."""
     from .bootstrap import sync_env
 
     try:
@@ -752,8 +753,6 @@ def _env_sync(env_file: str, example: str, dry_run: bool) -> int:
         print(f"  {'new ' if not dry_run else 'plan'}  {key} {verb} to {env_file} from {example}")
     for key in unknown:
         print(f"  note  {key} is in {env_file} but not in {example} (left as is)")
-    if not added:
-        print(f"  ok    {env_file} has every key in {example}")
     return 0
 
 
