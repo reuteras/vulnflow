@@ -1,0 +1,13 @@
+# Groups of GitHub's generated release notes; see "Releasing" in docs/development.md.
+# A PR goes into the first category that takes it.
+changelog:
+  categories:
+    - title: Changes
+      labels:
+        - "*"
+      exclude:
+        labels:
+          - dependencies
+    - title: Dependencies
+      labels:
+        - dependencies

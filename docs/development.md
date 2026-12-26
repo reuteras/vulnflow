@@ -15,6 +15,54 @@ CI (`.github/workflows`); see [AGENTS.md](../AGENTS.md). Dependabot (7-day coold
 GitHub Actions, pre-commit, the Dockerfile base image and the Dependency-Track compose
 images; `DD_REF`/`OPENCVE_REF` in `.env` are bumped by hand.
 
+## Releasing
+
+A release tells an operator what changed and what to do on the server. It is a signed tag and
+a GitHub release: no packages or images (the server builds from its checkout), no release
+branches, no backports. Our server follows `main`, so dependency and security bumps don't
+wait for a release; anyone else running vulnflow should follow the releases.
+
+Versions are dates, `YYYY.M.N` (`N` counts from 0 within the month), and tags `vYYYY.M.N`.
+Release when there is something to tell an operator (a feature, a new setting, a stack
+upgrade, an agent change), not for every merge.
+
+1. In a PR, set the version in `pyproject.toml` and `vulnflow/__init__.py` and run `uv lock`
+   (a test compares them). `webapp` has no version of its own to keep up.
+2. When it is merged and CI on `main` is green, tag that commit:
+
+   ```bash
+   git switch main && git pull --ff-only
+   git tag -s v2026.12.0 -m "vulnflow 2026.12.0"
+   git push origin v2026.12.0
+   ```
+
+3. Create a draft, write the part below above the generated list of PRs
+   (`.github/release.yml` groups it), and publish it when it has been read:
+
+   ```bash
+   gh release create v2026.12.0 --verify-tag --draft --generate-notes --title "vulnflow 2026.12.0"
+   ```
+
+The part written by hand; write "None" rather than leaving a heading out:
+
+```markdown
+## Server steps
+Anything beyond git pull, env-sync, glue-up and upgrade auto.
+
+## New settings
+Keys env-sync adds, their defaults and what they do.
+
+## Stack upgrades
+Versions from and to, and which ones run migrations.
+
+## Agents
+Whether to rerun install-linux.sh or install-macos.sh, and why.
+```
+
+A published tag is never moved or deleted: a mistake gets a new release. Checking out an
+older tag rolls back the code only; a stack that has run its migrations also needs the
+database dump taken before the upgrade ([Updates](operations.md#updates)).
+
 ## Verified vs assumed
 
 | Item | Status |
