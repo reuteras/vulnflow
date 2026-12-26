@@ -1,8 +1,10 @@
 [project]
 name = "vulnflow"
-version = "2026.12.0"
+version = "2026.12.1"
 description = "Glue between OpenCVE, Dependency-Track and DefectDojo: routing, enrichment, prioritisation"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.11"
 # No runtime dependencies today: vulnflow.sh runs the CLI with the host's python3 (no venv).
 # Only the client agent must stay stdlib-only; see AGENTS.md "Versions and dependencies".
