@@ -6716,6 +6716,63 @@ def test_last_pushes_and_stale_report(tmp_path, capsys):
     assert report(m, None, stale_days=2) == 0  # DT not asked: list only
 
 
+def test_agent_reports_itself_and_machines_shows_old_agents(tmp_path, capsys):
+    from vulnflow.machines import AGENT, agent_hash, agent_notes, report
+
+    a = load_agent()
+    comp = a.agent_component()
+    # the agent and the server hash the same file the same way
+    assert comp == {"type": "data", "bom-ref": AGENT, "name": AGENT, "version": agent_hash()}
+    assert re.fullmatch(r"[0-9a-f]{12}", agent_hash())
+    assert a.agent_component(tmp_path / "gone") is None and agent_hash(tmp_path / "gone") == ""
+    a.HOST_SCANS["fake"] = lambda cfg: a.parse_docs(syft_doc(("curl", "8")))
+    r = a.collect_host(
+        {"host_project": {"name": "host:x", "version": "1", "scans": ["fake"], "tags": []}}
+    )
+    assert [c for c in r.sbom["components"] if c["name"] == AGENT] == [comp]
+
+    _, m = load_estate(tmp_path)
+    now = 1_800_000_000.0
+
+    def project(uuid, name, version, age):
+        return {"uuid": uuid, "name": name, "version": version, "lastBomImport": (now - age) * 1000}
+
+    hosts = [
+        project("old", "host:web1", "debian-12", 900),
+        project("new", "host:web1", "debian-13", 60),  # only the newest version is asked
+        project("db", "host:db1", "1", 60),
+    ]
+
+    def check(web, db):
+        def named(uuid):
+            return (
+                f"GET /api/v1/component/identity?name={AGENT}&project={uuid}&pageSize=100&pageNumber=1"
+            )
+
+        t = FakeTransport(
+            {
+                "GET /api/v1/project/tag/kind-host": hosts,
+                "GET /api/v1/project/tag/kind-laptop": [],
+                named("new").split("&pageSize")[0]: web,
+                named("db").split("&pageSize")[0]: db,
+            }
+        )
+        dt = DependencyTrack("http://dt:8180", "odt_key", transport=t)
+        return agent_notes(dt, m, agent_hash())
+
+    current = {"name": AGENT, "version": agent_hash()}
+    assert check([current], [current]) == {}  # nothing to say
+    notes = check([{"name": AGENT, "version": "0" * 12}], [{"name": f"{AGENT}-x", "version": "1"}])
+    assert notes["host:web1"].startswith("agent outdated")
+    assert notes["host:db1"].startswith("agent unknown")  # DT matches a substring
+    pushes = {"host:web1": now - 60, "host:db1": now - 60}
+    stale = report(m, pushes, stale_days=2, now=now)
+    capsys.readouterr()
+    assert report(m, pushes, stale_days=2, now=now, agents=notes) == stale  # not a stale host
+    out = capsys.readouterr().out
+    assert "ok last push 0.0 days ago; agent outdated (reinstall)" in out
+
+
 def test_agent_merge_keeps_every_file_location():
     a = load_agent()
 

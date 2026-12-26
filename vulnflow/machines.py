@@ -28,14 +28,16 @@ project, so a later group/team change needs the tag fixed in the DT UI):
 
 from __future__ import annotations
 
+import hashlib
 import json
+import sys
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from .bootstrap import DT_AGENT_TEAM_PREFIX, DT_CI_TEAM_PREFIX
-from .clients import DependencyTrack
+from .clients import DependencyTrack, DTProject
 from .config import Inventory, Machine, Machines
 
 AGENT_CONFIG_FORMAT = 1  # must match CONFIG_FORMAT in scripts/vulnflow-agent.py
@@ -223,15 +225,58 @@ def last_pushes(dt: DependencyTrack) -> dict[str, float]:
     return out
 
 
+AGENT = "vulnflow-agent"  # the agent's data component (agent_component); version = its hash
+AGENT_FILE = Path(__file__).resolve().parent.parent / "scripts" / "vulnflow-agent.py"
+
+
+def agent_hash(path: Path = AGENT_FILE) -> str:
+    """This checkout's agent, as an agent reports itself (its agent_component); "" when the
+    file isn't here (in a container)."""
+    try:
+        return hashlib.sha256(path.read_bytes()).hexdigest()[:12]
+    except OSError:
+        return ""
+
+
+def agent_notes(dt: DependencyTrack, machines: Machines, want: str) -> dict[str, str]:
+    """host project name -> what is wrong with the host's agent; hosts whose agent is this
+    checkout's are left out. One request per host. The hash is only compared, never shown:
+    it is the uploader's claim."""
+    newest: dict[str, DTProject] = {}
+    for kind in HOST_KINDS.values():
+        for p in dt.projects_by_tag(f"kind-{kind}"):
+            old = newest.get(p.name)
+            if p.last_bom_import and (old is None or p.last_bom_import > (old.last_bom_import or 0)):
+                newest[p.name] = p
+    out: dict[str, str] = {}
+    for m in machines.hosts.values():
+        name = project_name(m)
+        project = newest.get(name)
+        if project is None or not host_scans(m):
+            continue
+        try:
+            found = dt.components_named(project.uuid, AGENT)
+        except Exception as e:  # one host's lookup never hides the others
+            print(f"  agent of {m.name}: {e}", file=sys.stderr)
+            continue
+        if not found:
+            out[name] = "agent unknown (from before it reported itself: reinstall)"
+        elif all(str(c.get("version") or "") != want for c in found):
+            out[name] = "agent outdated (reinstall)"
+    return out
+
+
 def report(
     machines: Machines,
     pushes: dict[str, float] | None,
     *,
     stale_days: float,
     now: float | None = None,
+    agents: dict[str, str] | None = None,
 ) -> int:
-    """Print hosts by group with their last push; returns how many are stale or never pushed
-    (0 when pushes is None, i.e. Dependency-Track was not asked)."""
+    """Print hosts by group with their last push and what is wrong with their agent
+    (`agent_notes`); returns how many are stale or never pushed (0 when pushes is None, i.e.
+    Dependency-Track was not asked). An old agent doesn't count as stale."""
     now = time.time() if now is None else now
     stale = 0
     order = [*machines.groups, ""]
@@ -254,7 +299,8 @@ def report(
             age = (now - seen) / 86400
             flag = "STALE" if age > stale_days else "ok"
             stale += flag == "STALE"
-            print(f"{line}  {flag} last push {age:.1f} days ago")
+            note = (agents or {}).get(project_name(m), "")
+            print(f"{line}  {flag} last push {age:.1f} days ago{'; ' + note if note else ''}")
     for c in machines.code.values():
         print(f"  code:{c.name:<15} {c.team:<8} on {c.host}: {c.path}")
     return stale

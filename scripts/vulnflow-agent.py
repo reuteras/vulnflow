@@ -882,6 +882,20 @@ CLIENT_STATUS = "vulnflow-client-status"  # the DATA component with what is out 
 OUTDATED_MAX = 1000  # characters of the list; DT 5.2.2 keeps 1024 per property value
 
 
+AGENT = "vulnflow-agent"  # the DATA component that says which agent made the SBOM
+
+
+def agent_component(path: Path | None = None) -> Doc | None:
+    """A CycloneDX `data` component whose version is a hash of this file, so the server can
+    tell which hosts run another agent than its checkout has (machines.agent_hash, the same
+    rule). No package URL or CPE, so no findings. None when the file can't be read."""
+    try:
+        digest = hashlib.sha256((path or Path(__file__)).read_bytes()).hexdigest()[:12]
+    except OSError:
+        return None
+    return {"type": "data", "bom-ref": AGENT, "name": AGENT, "version": digest}
+
+
 def brew_status(info: Doc, index: str = "") -> Doc | None:
     """A CycloneDX `data` component with what Homebrew says is out of date: its own
     `outdated` flags and newest versions from `brew info` (the local index as of the last
@@ -2245,6 +2259,9 @@ def collect_host(cfg: Doc) -> Result | None:
         notes.append(f"carriers: {e}")
     if isinstance(cfg.get("crypto"), dict):
         notes += add_crypto(sbom, cfg["crypto"])
+    agent = agent_component()
+    if agent is not None:
+        sbom["components"].append(agent)
     r = Result(hp["name"], hp.get("version") or os_version(), sbom, hp["tags"], done)
     r.notes = notes
     return r

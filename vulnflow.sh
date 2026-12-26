@@ -1068,6 +1068,8 @@ cmd_tailscale() {
 
 cmd_status() {
   load_env
+  log "vulnflow $(python3 -c 'import vulnflow; print(vulnflow.__version__)')" \
+    "($(git describe --tags --always --dirty 2>/dev/null || echo 'no git checkout'))"
   docker ps --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}' \
     | grep -Ei 'NAMES|opencve|airflow|dtrack|defectdojo|django|nginx|vulnflow|postgres|redis|mattermost' || true
   local u urls=("http://localhost:${DT_API_PORT:-8180}/health"
