@@ -1672,8 +1672,24 @@ def test_sync_env_adds_new_keys_in_place_and_keeps_values(tmp_path, capsys):
 
     assert main(["--env-file", str(env), "env-sync", "--example", str(example)]) == 0
     out = capsys.readouterr().out
-    assert "has every key" in out and "OLD_SETTING is in" in out and key not in out
+    assert out.count("\n") == 1 and "OLD_SETTING is in" in out and key not in out
+    env.write_text(env.read_text().replace("OLD_SETTING=1\n", ""))
+    assert main(["--env-file", str(env), "env-sync", "--example", str(example)]) == 0
+    assert capsys.readouterr().out == ""  # nothing to do: silent
     assert main(["--env-file", str(env), "env-sync", "--example", str(tmp_path / "nope")]) == 2
+
+
+def test_env_example_has_every_key_the_tailscale_setup_writes():
+    """Otherwise env-sync reports vulnflow's own keys as unknown on a working server."""
+    from vulnflow.bootstrap import _env_key
+
+    root = Path(__file__).resolve().parent.parent
+    script = (root / "vulnflow.sh").read_text(encoding="utf-8")
+    body = script.split("\nts_env_values() {", 1)[1].split("\n}\n", 1)[0]
+    written = set(re.findall(r'"([A-Z][A-Z0-9_]+)=', body))
+    example = (root / ".env.example").read_text(encoding="utf-8").splitlines()
+    assert "DT_PUBLIC_UI_URL" in written
+    assert written <= {_env_key(line) for line in example}
 
 
 def test_dd_bootstrap_waits_for_admin_then_returns_token():
