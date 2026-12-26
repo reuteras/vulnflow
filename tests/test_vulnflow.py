@@ -14694,11 +14694,11 @@ def _workflow_merge_script() -> str:
 
 def test_forgejo_workflow_pins_cdxgen_and_keeps_the_key_out_of_its_step():
     text = (ROOT / "deploy" / "forgejo" / "sbom.yml").read_text()
-    assert "CDXGEN_VERSION: v13.10.0" in text
+    assert "CDXGEN_VERSION: v13.12.0" in text
     assert "cdxgen-linux-${arch}-slim" in text and "sha256sum --strict -c -" in text
     for digest in (
-        "0f2ff148d33a978058b202bd21ea467ce3aaf5a8ba662b86599b6967e8da954f",  # amd64-slim
-        "89c8c1906a253b7d6292227113a63127480556f294205b51e5f203c1a26b4ebe",  # arm64-slim
+        "6abd8b665cb73e1b2bcefd5344bd9d8777fc3a67c236313ce53593cf9c488f5a",  # amd64-slim
+        "2beacddc60fb66d02e904a34bb604bafa448b5374754226c19569b666628862b",  # arm64-slim
     ):
         assert digest in text
     scan = text.split("- name: Find crypto in the code", 1)[1].split("- name:", 1)[0]
