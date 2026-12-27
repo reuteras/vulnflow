@@ -163,6 +163,7 @@ class OpenFinding:
     attributed: float = 0.0  # when DT first matched it (epoch s; earliest over versions); 0 = ?
     project_uuid: str = ""  # for the image's labels (fixfile,)
     kev: bool = False  # a KEV catalog lists its id or an alias (set when ranked)
+    data_error: bool = False  # NVD's record made the match (ranking.py): never shown as KEV
 
     @property
     def key(self) -> str:
@@ -370,10 +371,12 @@ def collect_findings(
     for team, p, f in open_findings(inv, dt, None, errors):
         comp, vuln = f.get("component") or {}, f.get("vulnerability") or {}
         tier, reasons, exposure, criticality, listed = 0, [], "", "", False
+        data_error = False
         if kev is not None:
             listed = bool(kev_id(kev, vuln))
             verdict, _, _ = rank_finding(p, f, inv.rules, kev, vectors, machines)
             tier, reasons = verdict.tier, verdict.reasons
+            data_error = verdict.data_error
             exposure, criticality = verdict.exposure, verdict.criticality
         of = OpenFinding(
             team=team,
@@ -392,7 +395,8 @@ def collect_findings(
             criticality=criticality,
             attributed=_attributed(f),
             project_uuid=p.uuid,
-            kev=listed,
+            kev=listed and not data_error,
+            data_error=data_error,
         )
         old = out.get(of.key)
         if old is None or 0 < of.tier < (old.tier or 9):
@@ -438,8 +442,9 @@ def _sev_rank(sev: str) -> int:
 
 
 def is_kev(f: OpenFinding, kev: Collection[str]) -> bool:
-    """Whether a KEV catalog lists the finding: by an alias too (`kev`, set when ranked)."""
-    return f.kev or f.vuln_id.upper() in kev
+    """Whether a KEV catalog lists the finding: by an alias too (`kev`, set when ranked);
+    never one that only NVD's data error matched."""
+    return not f.data_error and (f.kev or f.vuln_id.upper() in kev)
 
 
 def report_group(f: OpenFinding, kev: Collection[str]) -> int:

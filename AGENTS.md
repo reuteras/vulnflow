@@ -77,6 +77,10 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
     VEX per image or package.
   - Needs action (`fixes.ACTION_TIER`) and unmapped Go advisories (`vulnflow/gomap.py`: KEV is
     never capped, nothing is suppressed).
+  - NVD data errors (`disputed.old_macos_reason`): the only cap that applies to KEV (owner's
+    decision 2026-12-27). Only for a CVE over 2 years old that NVD lists for every version
+    but only on exact macOS versions, on an agent's host project with a newer macOS.
+    Don't widen it to plain ANY-VERSION (`rsa` CVE-2023-49092 is real); nothing is suppressed.
   - Clients (`vulnflow/compliance.py`): never ask Apple or Homebrew per package or per host.
   - Held back (`vulnflow/holdback.py`): never hold back KEV, never write to DT or suppress
     for it; tag what the re-import closes in DefectDojo in the same round;

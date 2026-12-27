@@ -95,7 +95,7 @@ def load_findings(
                 source=str(v.get("source", "")),
                 description=" ".join(str(v.get("description") or "").split()),
                 purl=str(c.get("purl", "")),
-                kev=bool(listed) or dt_kev,
+                kev=(bool(listed) or dt_kev) and not verdict.data_error,
                 kev_source=kev_source(kev, listed) if listed else "",
                 tier=verdict.tier,
                 reasons=verdict.reasons,

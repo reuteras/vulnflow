@@ -537,6 +537,15 @@ python3 -m vulnflow disputed --json > disputed.json
 python3 -m vulnflow ignore --from disputed.json --state FALSE_POSITIVE            # dry run, then --apply
 ```
 
+Some of these records also name the operating system: CVE-2007-6166 (a QuickTime bug, in
+VulnCheck KEV) lists every Safari version, but only on Mac OS X 10.3.9-10.5.8.
+Dependency-Track ignores that condition. On a Mac whose macOS is newer than every version
+listed, vulnflow ranks such a finding P4 with the reason `check: NVD data error: …`, even when
+it is in KEV, and leaves it out of the KEV and needs-action lists. It isn't suppressed:
+`priorities --all` and `disputed` list it. This uses the NVD data `disputed` keeps in
+`data/nvd/`, so run `python3 -m vulnflow disputed` once after upgrading, and now and then
+after that; without it the finding keeps its normal tier.
+
 `UNMAPPED-GO`: a Go advisory the Go vulnerability database couldn't map to the product's
 releases. Its report says so ("could not be automatically mapped to standard Go module
 versions"), and its ranges are left open, so every version matches. This happens for products

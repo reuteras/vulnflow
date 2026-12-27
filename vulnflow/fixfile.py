@@ -275,6 +275,7 @@ def update(
     from .holdback import FILE as HELD_FILE
     from .holdback import HeldRecord, slimming
     from .report import collect_findings
+    from .report import is_kev as finding_kev
 
     errors: list[str] = []
     kev = ranker.kev
@@ -286,12 +287,12 @@ def update(
     rows = [
         f
         for f in current.values()
-        if not is_hidden(f.project, f.tier, f.kev or f.vuln_id.upper() in kev, clients)
-        and not held.reason(f.component_uuid, f.vuln_id, f.kev or f.vuln_id.upper() in kev)
+        if not is_hidden(f.project, f.tier, finding_kev(f, kev), clients)
+        and not held.reason(f.component_uuid, f.vuln_id, finding_kev(f, kev))
     ]
 
     def is_kev(r: Any) -> bool:
-        return bool(getattr(r, "kev", False)) or str(r.vuln_id).upper() in kev
+        return finding_kev(r, kev)
 
     fx = group_fixes(rows, FixLookup(dt, tracker, records=ranker.vectors), is_kev)
     if ranker.vectors is not None:

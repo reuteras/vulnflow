@@ -25,6 +25,11 @@ Two refinements:
   products whose releases aren't Go module versions) is capped at P4 with the reason when
   the aliased GitHub advisory's ranges don't include the installed version, or there are
   none to check. Its ranges come through the same cache. KEV entries are never capped.
+- An old CVE that NVD lists for every version of a product, but only on old macOS versions
+  (disputed.old_macos_reason: CVE-2007-6166 on today's Safari), is capped at P4 on an
+  agent's host project with a newer macOS. The one cap that also applies to KEV (owner's
+  decision 2026-12-27); such a finding doesn't count as KEV in the lists either. Reads the
+  NVD indexes `disputed` cached in data/nvd, never a download; without one nothing changes.
 """
 
 from __future__ import annotations
@@ -34,6 +39,7 @@ import json
 import time
 from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +53,7 @@ from .config import (
     Machines,
     PriorityRules,
 )
+from .disputed import NvdFeeds, old_macos_reason
 from .duplicates import vulnerability_ids
 from .gomap import compact_ranges, is_unmapped, unmapped_reason
 from .intel import Signals, kev_id, kev_source
@@ -57,6 +64,7 @@ VECTOR_FILE = "cvss-vectors.json"
 VECTOR_TTL = 30 * 86400
 # a record without a fix for the package is read again after a day: fixes arrive later
 NO_FIX_TTL = 86400.0
+ANY_VERSION_YEARS = 2  # as `disputed`: a recent "every version" can be true
 # a stand-in score when a finding has no CVSS v3 score (only HIGH and up can change a tier)
 SEVERITY_SCORES = {"CRITICAL": 9.0, "HIGH": 7.5}
 
@@ -115,10 +123,12 @@ def context_from_tags(tags: list[str]) -> tuple[AssetContext | None, bool]:
 class VectorCache:
     """Per vulnerability (source, id), from Dependency-Track and cached on disk: the CVSS v3
     vector, and the PURL ranges of its affected packages (gomap.py checks unmapped Go
-    advisories against the aliased GitHub record's). One DT read gives both."""
+    advisories against the aliased GitHub record's). One DT read gives both. `nvd`: the NVD
+    indexes cached in the same data directory (old_macos_reason)."""
 
     def __init__(self, dt: DependencyTrack | None, path: Path, now: Callable[[], float] = time.time):
         self.dt, self.path, self.now = dt, path, now
+        self.nvd = NvdFeeds(path.parent, offline=True)
         self.errors: list[str] = []
         self._dirty = False
         try:
@@ -250,6 +260,18 @@ def rank_finding(
         if why:
             verdict.tier = 4
             verdict.reasons.append(why)
+    if vectors is not None and p.version.startswith("macos-"):
+        from .machines import agent_project
+
+        c = f.get("component") or {}
+        cutoff = date.today() - timedelta(days=round(ANY_VERSION_YEARS * 365.25))
+        why = old_macos_reason(
+            vectors.nvd, vid, str(c.get("cpe") or ""), str(c.get("version") or ""), p.version, cutoff
+        )
+        # the macOS version is the uploader's claim, except on an agent's own project
+        if why and p.name.startswith("host:") and agent_project(machines)(p.name, p.version):
+            verdict.tier, verdict.data_error = 4, True
+            verdict.reasons.append(why)
     return verdict, (None if label else cvss), epss
 
 
@@ -314,7 +336,7 @@ def to_ranked(
         reasons=verdict.reasons,
         cvss=cvss,
         epss=epss,
-        kev=bool(listed),
+        kev=bool(listed) and not verdict.data_error,
         criticality=verdict.criticality,
         title=finding_title(v, str((entry or {}).get("vulnerabilityName", ""))),
         cpe=str(c.get("cpe") or ""),

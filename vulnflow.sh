@@ -622,6 +622,8 @@ glue_compose() {
     die "data/held-back.json is a directory (left by an old bind mount?); remove it if empty"
   [[ -e data/held-back.json ]] || : >data/held-back.json
   chmod 660 data/held-back.json
+  # the NVD indexes `disputed` caches on the host: dt2dojo only reads them
+  mkdir -p data/nvd && chmod 755 data/nvd
   VULNFLOW_UID="$(id -u)" VULNFLOW_GID="$(id -g)"
   export VULNFLOW_UID VULNFLOW_GID
   local files=(-f deploy/docker-compose.glue.yml)

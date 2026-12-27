@@ -22,6 +22,9 @@ component's CPE) as vulnerable with version `*` and no version range, so every v
 made matches; for a CVE older than `any_version_years` (2) that is almost always an NVD data
 error (seen: cpe:2.3:a:apple:safari:* on 72 Safari CVEs from 2005-2012, matching Safari 27.2).
 Recent ones are not flagged: "every version, no fix yet" can be true.
+When the record also ties the product to old macOS versions ("safari:* AND running on
+mac_os_x:10.5.8", CVE-2007-6166), which Dependency-Track's matching ignores, ranking caps the
+finding at P4 on a Mac with a newer macOS, KEV or not (`old_macos_reason`).
 
 UNMAPPED-GO: a Go advisory the Go database couldn't map to the product's releases (gomap.py,
 e.g. Grafana), whose aliased GitHub advisory ranges in Dependency-Track don't include the
@@ -70,7 +73,10 @@ MAX_FEED_BYTES = 256 * 1024 * 1024
 NVD_TAGS = {"disputed": "DISPUTED", "unsupported-when-assigned": "UNSUPPORTED"}
 _CVE = re.compile(r"CVE-(\d{4})-\d+$")
 _ORDER = {"REJECT": 0, "DISPUTED": 1, "UNSUPPORTED": 2, "ANY-VERSION": 3, "UNMAPPED-GO": 4}
-INDEX_FORMAT = 2  # bump when the cached per-year index gains fields; old ones are rebuilt
+INDEX_FORMAT = 3  # bump when the cached per-year index gains fields; old ones are rebuilt
+# still read offline, where nothing can rebuild them (2: no macOS conditions)
+OFFLINE_FORMATS = (2, INDEX_FORMAT)
+MACOS_PRODUCTS = {"apple:mac_os_x", "apple:mac_os_x_server", "apple:macos", "apple:mac_os"}
 
 
 @dataclass
@@ -131,13 +137,63 @@ def unbounded_products(cve: dict[str, Any]) -> list[str]:
     return sorted(out)
 
 
+def _macos_pins(node: dict[str, Any]) -> list[str]:
+    """The macOS versions of a "running on" node: only operating systems that are not
+    themselves vulnerable, at least one of them macOS and every macOS one an exact version;
+    [] for any other node."""
+    if node.get("negate") or node.get("operator") != "OR":
+        return []
+    pins = []
+    for m in node.get("cpeMatch") or []:
+        parts = str(m.get("criteria", "")).split(":")
+        if m.get("vulnerable") or len(parts) <= 5 or parts[2] != "o":
+            return []
+        if f"{parts[3]}:{parts[4]}" in MACOS_PRODUCTS:
+            if _version(parts[5]) is None:  # "*", "-": any version
+                return []
+            pins.append(parts[5])
+    return pins
+
+
+def macos_conditions(cve: dict[str, Any]) -> dict[str, list[str]]:
+    """{vendor:product: [macOS versions]} for the unbounded products that every
+    configuration listing them ties to exact macOS versions. One configuration without
+    such a condition, or with a form not understood here, leaves the product out."""
+    pins: dict[str, set[str]] = {}
+    free: set[str] = set()
+    for conf in cve.get("configurations") or []:
+        nodes = conf.get("nodes") or []
+        listed = {
+            ":".join(str(m.get("criteria", "")).split(":")[3:5])
+            for node in nodes
+            for m in node.get("cpeMatch") or []
+            if m.get("vulnerable")
+        }
+        found = {v for node in nodes for v in _macos_pins(node)}
+        if found and conf.get("operator") == "AND" and not conf.get("negate"):
+            for product in listed:
+                pins.setdefault(product, set()).update(found)
+        else:
+            free |= listed
+    return {
+        p: sorted(pins[p], key=lambda v: _version(v) or ())
+        for p in unbounded_products(cve)
+        if p in pins and p not in free
+    }
+
+
+def _version(v: str) -> tuple[int, ...] | None:
+    parts = v.split(".")
+    return tuple(int(x) for x in parts) if all(x.isascii() and x.isdigit() for x in parts) else None
+
+
 def scan_feed(
     gz_body: bytes, chunk: int = 1 << 20
 ) -> tuple[list[str], dict[str, list[str]], str, dict[str, list[Any]]]:
     """(every CVE id in the feed, {id: [marker, explanation]} for the flagged ones, sha256 of
     the uncompressed JSON, {id: [published, [vendor:product, ...]]} for the CVEs that list a
-    product for every version). Reads one record at a time: json.load of a year needs
-    gigabytes."""
+    product for every version, with macos_conditions as a third item when there are any).
+    Reads one record at a time: json.load of a year needs gigabytes."""
     dec = json.JSONDecoder()
     text = codecs.getincrementaldecoder("utf-8")()
     digest = hashlib.sha256()
@@ -194,6 +250,9 @@ def scan_feed(
                 products = unbounded_products(cve)
                 if products:
                     anyver[cid] = [str(cve.get("published") or "")[:10], products]
+                    macos = macos_conditions(cve)
+                    if macos:
+                        anyver[cid].append(macos)
         while not eof:  # the rest only for the checksum
             more()
             buf, pos = "", 0
@@ -249,7 +308,8 @@ class NvdFeeds:
         current = bool(cached) and (cached or {}).get("format") == INDEX_FORMAT
         loaded: _YearIndex | None = None
         if self.offline:
-            self._years[year] = _YearIndex.of(cached) if current and cached else None
+            usable = cached if cached and cached.get("format") in OFFLINE_FORMATS else None
+            self._years[year] = _YearIndex.of(usable) if usable else None
             return self._years[year]
         try:
             if current and cached and time.time() - index.stat().st_mtime < self.ttl:
@@ -302,6 +362,13 @@ class NvdFeeds:
         got = data.anyver.get(cve_id.upper()) if data else None
         return (str(got[0]), set(got[1])) if got else None
 
+    def macos_versions(self, cve_id: str, product: str) -> list[str]:
+        """The only macOS versions NVD lists the product on (macos_conditions), or []."""
+        year = self.feed_year(cve_id)
+        data = self._year(year) if year else None
+        got = data.anyver.get(cve_id.upper()) if data else None
+        return list(got[2].get(product) or []) if got and len(got) > 2 else []
+
 
 @dataclass
 class _YearIndex:
@@ -346,6 +413,30 @@ def any_version_reason(nvd: NvdFeeds, vuln_id: str, cpe: str, version: str, cuto
             f"published {av[0]}, installed {version or '?'}"
         )
     return None
+
+
+def old_macos_reason(
+    nvd: NvdFeeds, vuln_id: str, cpe: str, version: str, host_version: str, cutoff: date
+) -> str:
+    """Why an ANY-VERSION finding can't apply to this Mac: NVD lists the product only on
+    macOS versions of older release lines than the host's (`host_version`, the host
+    project's version, `macos-27.2.1`). "" when it may apply or can't be told."""
+    from .compliance import _line
+
+    host = _version(host_version.removeprefix("macos-"))
+    if not host_version.startswith("macos-") or host is None:
+        return ""
+    if any_version_reason(nvd, vuln_id, cpe, version, cutoff) is None:
+        return ""
+    product = _cpe_product(cpe)
+    pins = nvd.macos_versions(vuln_id, product)
+    if not pins or any(_line(_version(v) or host) >= _line(host) for v in pins):
+        return ""
+    span = pins[0] if len(pins) == 1 else f"{pins[0]}-{pins[-1]}"
+    return (
+        f"check: NVD data error: every {product} version listed, but only on macOS {span}; "
+        f"this host runs {'.'.join(map(str, host))}"
+    )
 
 
 def disputed_findings(
