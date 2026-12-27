@@ -2534,6 +2534,139 @@ def test_nvd_any_version_rules_and_the_index_format_upgrade(tmp_path):
     assert json.loads(index.read_text())["format"] == INDEX_FORMAT
 
 
+def _quicktime_2007(pins=("10.3.9", "10.4.9", "10.5.8"), extra=None) -> dict:
+    """NVD's CVE-2007-6166, shortened: QuickTime on Windows, or any Safari on old Mac OS X."""
+
+    def node(*matches):
+        return {"operator": "OR", "negate": False, "cpeMatch": list(matches)}
+
+    def running_on(name, version):
+        return {"vulnerable": False, "criteria": f"cpe:2.3:o:{name}:{version}:*:*:*:*:*:*:*"}
+
+    rec = _nvd_cve("CVE-2007-6166", "QuickTime before 7.3.1", published="2007-11-29T01:46:00.000")
+    rec["cve"]["configurations"] = [
+        {"operator": "AND", "nodes": [node(_cpe("apple:quicktime", versionEndIncluding="7.3")),
+                                      node(running_on("microsoft:windows_xp", "*"))]},
+        {"operator": "AND", "nodes": [node(_cpe("apple:safari")),
+                                      node(*(running_on("apple:mac_os_x", v) for v in pins))]},
+        *([extra] if extra else []),
+    ]  # fmt: skip
+    return rec
+
+
+def test_nvd_macos_conditions():
+    from vulnflow.disputed import macos_conditions
+
+    def conditions(**kw):
+        return macos_conditions(_quicktime_2007(**kw)["cve"])
+
+    assert conditions() == {"apple:safari": ["10.3.9", "10.4.9", "10.5.8"]}
+    assert conditions(pins=("10.5.8", "*")) == {}  # any macOS
+    assert conditions(pins=("10.5.8", "-")) == {}
+    # another configuration lists Safari without the condition
+    free = {"nodes": [{"operator": "OR", "negate": False, "cpeMatch": [_cpe("apple:safari")]}]}
+    assert conditions(extra=free) == {}
+    negated = _quicktime_2007()["cve"]
+    negated["configurations"][1]["nodes"][1]["negate"] = True
+    assert macos_conditions(negated) == {}
+    either = _quicktime_2007()["cve"]
+    either["configurations"][1]["operator"] = "OR"
+    assert macos_conditions(either) == {}
+
+
+def _nvd_index(data_dir, records) -> None:
+    from vulnflow.disputed import INDEX_FORMAT, scan_feed
+
+    ids, flags, sha, anyver = scan_feed(_nvd_feed(records)[0])
+    (data_dir / "nvd").mkdir(exist_ok=True)
+    (data_dir / "nvd" / "nvdcve-2.0-2007.flags.json").write_text(
+        json.dumps({"format": INDEX_FORMAT, "sha256": sha, "ids": ids, "flags": flags, "anyver": anyver})
+    )
+
+
+def test_ranking_caps_nvd_data_errors_on_a_newer_macos_even_in_kev(inv, tmp_path):
+    """CVE-2007-6166 (VulnCheck KEV) was P1 on Safari 27.3.1: NVD lists every Safari version,
+    but only on Mac OS X 10.3.9-10.5.8, and Dependency-Track ignores that condition."""
+    from vulnflow import report
+    from vulnflow.clients import DTProject
+    from vulnflow.findrows import load_findings
+    from vulnflow.ranking import VectorCache, rank_finding, to_ranked
+
+    f = tmp_path / "machines.toml"
+    f.write_text('[hosts.mbp]\nkind = "macos"\nteam = "dev"\n')
+    machines = load_machines(f, inv.teams)
+    kev = {"CVE-2007-6166": {"cveID": "CVE-2007-6166"}}
+    finding = {
+        "component": {"name": "Safari", "version": "27.3.1", "uuid": "c1",
+                      "cpe": "cpe:2.3:a:apple:safari:27.3.1:*:*:*:*:*:*:*"},
+        "vulnerability": {"vulnId": "CVE-2007-6166", "source": "NVD", "severity": "HIGH",
+                          "uuid": "v1"},
+        "analysis": {},
+    }  # fmt: skip
+
+    def rank(name="host:mbp", version="macos-27.3.1", m=machines):
+        p = DTProject("p1", name, version, True, ["team-dev"])
+        # a new cache each time: the index is read once per cache
+        return p, rank_finding(p, finding, inv.rules, kev, VectorCache(None, tmp_path / "v.json"), m)[0]
+
+    assert rank()[1].tier == 1  # no NVD index: nothing changes
+    _nvd_index(tmp_path, [_quicktime_2007()])
+    p, verdict = rank()
+    assert verdict.tier == 4 and verdict.data_error
+    assert verdict.reasons[-1] == (
+        "check: NVD data error: every apple:safari version listed, but only on macOS "
+        "10.3.9-10.5.8; this host runs 27.3.1"
+    )
+    assert to_ranked("dev", p, finding, verdict, None, None, kev).kev is False
+    assert rank(version="macos-10.5.8")[1].tier == 1  # a Mac it is about
+    assert rank(version="macos-10.4.11")[1].tier == 1
+    assert rank(version="debian-13")[1].tier == 1
+    assert rank(name="host:other")[1].tier == 1  # not an agent's: the version is only a claim
+    assert rank(name="container:x")[1].tier == 1
+    assert rank(m=None)[1].tier == 1
+
+    # the views: neither KEV nor urgent any more
+    portfolio = FakePortfolio(
+        [{"uuid": "p1", "name": "host:mbp", "version": "macos-27.3.1", "active": True,
+          "tags": [{"name": "team-dev"}]}],
+        {"p1": [finding]},
+    )  # fmt: skip
+    dt = DependencyTrack("http://dt", "k", transport=portfolio)
+    errors: list[str] = []
+    vectors = VectorCache(None, tmp_path / "v.json")
+    [row] = load_findings(inv, dt, kev, errors, vectors, machines)
+    assert (row.tier, row.kev) == (4, False)
+    [of] = report.collect_findings(inv, dt, errors, kev, vectors, machines).values()
+    assert of.tier == 4 and not report.is_kev(of, kev) and not errors
+
+    # an exact version NVD lists on a current macOS line: it may be real
+    _nvd_index(tmp_path, [_quicktime_2007(pins=("10.5.8", "27.1"))])
+    assert rank()[1].tier == 1
+    # not for every version of the product: a real range
+    _nvd_index(tmp_path, [_nvd_cve("CVE-2007-6166", "x", matches=[_cpe("apple:quicktime")])])
+    assert rank()[1].tier == 1
+
+
+def test_an_older_nvd_index_still_serves_offline(tmp_path):
+    from vulnflow.disputed import NvdFeeds
+
+    index = tmp_path / "nvd" / "nvdcve-2.0-2010.flags.json"
+    index.parent.mkdir()
+    doc = {"format": 2, "sha256": "x", "ids": ["CVE-2010-1179"], "flags": {},
+           "anyver": {"CVE-2010-1179": ["2010-04-05", ["apple:safari"]]}}  # fmt: skip
+    index.write_text(json.dumps(doc))
+    nvd = NvdFeeds(tmp_path, offline=True)
+    assert nvd.any_version("CVE-2010-1179") == ("2010-04-05", {"apple:safari"})
+    assert nvd.macos_versions("CVE-2010-1179", "apple:safari") == []
+
+
+def test_dt2dojo_reads_the_hosts_nvd_indexes():
+    text = (ROOT / "deploy" / "docker-compose.glue.yml").read_text(encoding="utf-8")
+    dt2dojo = text[text.index("\n  dt2dojo:") : text.index("\nvolumes:")]
+    assert "      - ../data/nvd:/app/data/nvd:ro\n" in dt2dojo
+    assert "mkdir -p data/nvd" in (ROOT / "vulnflow.sh").read_text(encoding="utf-8")
+
+
 def test_disputed_lists_unmapped_go_advisories(inv):
     from vulnflow.disputed import disputed_findings
 

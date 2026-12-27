@@ -59,6 +59,7 @@ class Verdict:
     reasons: list[str]
     criticality: str = ""  # the asset's, when ranked with context (paging: P1 on critical)
     exposure: str = ""  # the asset's, when ranked with context (the report's order)
+    data_error: bool = False  # NVD's record, not the component, made the match: no KEV urgency
 
     @property
     def name(self) -> str:

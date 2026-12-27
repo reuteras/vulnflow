@@ -139,6 +139,16 @@ listed there apply; this file explains them.
   next to its vector). Outside them, or none to check: P4 at most with the reason, and
   `disputed` lists it as UNMAPPED-GO. Unorderable versions count as affected; KEV is never
   capped; nothing is suppressed.
+- NVD data errors on Macs (`disputed.old_macos_reason`, called by `ranking.rank_finding`):
+  NVD's CVE-2007-6166 (QuickTime, in VulnCheck KEV) lists `safari:*` AND-ed with Mac OS X
+  10.3.9-10.5.8; Dependency-Track ignores the AND, so every Safari was P1 KEV. The yearly
+  index keeps those macOS versions (`macos_conditions`, `INDEX_FORMAT` 3). When all are of
+  older release lines than the agent's host project (`macos-27.3.1`): P4, `Verdict.data_error`,
+  and the lists don't count it as KEV. DefectDojo's `known_exploited` still follows the
+  catalog and hold-back still never holds it back. Needs `VectorCache` (its `nvd`, offline:
+  never a download in a round) and `machines` (`agent_project`); `/triage` on the start page
+  has neither, so it still shows the threat tier. dt2dojo reads the host's `data/nvd`
+  through a read-only mount.
 - Clients (#213, `vulnflow/compliance.py`): a host with `client = true` (default for
   `kind = "macos"`) gets patch compliance in the weekly report (macOS against Apple's newest
   release of its line from `gdmf.apple.com/v2/pmv`, fetched by the server only, trusting
