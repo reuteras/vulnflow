@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>vulnflow</title>
+  <rect width="512" height="512" fill="#12303f"/>
+  <g transform="translate(32 32) scale(7)" fill="none" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><path stroke="#e3eef2" d="M32 5 54 13V30C54 45 44 54 32 59 20 54 10 45 10 30V13Z"/>
+  <path stroke="#5cc3d4" d="M15 34H23L27.5 22 33.5 44 38 30H49"/>
+  </g><circle cx="224.5" cy="179" r="31.5" fill="#f0a24a"/>
+</svg>
