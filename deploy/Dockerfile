@@ -44,7 +44,7 @@ RUN /venv/bin/python /tmp/install-cosign.py && rm /tmp/install-cosign.py \
 # Runtime: Chainguard's Wolfi-based glibc-dynamic (glibc, libgcc, CA certificates, tzdata;
 # no shell, package manager or coreutils), so there are no Debian packages to wait on. Free
 # tier images only have `latest`, so the digest is the pin; Dependabot proposes new digests.
-FROM cgr.dev/chainguard/glibc-dynamic:latest@sha256:0030f5220c09b0a47231272acc7ecf03420603cba76bc586228e2f15ea064551
+FROM cgr.dev/chainguard/glibc-dynamic:latest@sha256:ec0f05adaabc2f25e9c7c762d168a95bc9b5d094cabd524dd56f034279cf1a77
 # The venv's python is a symlink to the interpreter, so both keep their paths.
 COPY --from=build /python /python
 COPY --from=build /venv /venv
