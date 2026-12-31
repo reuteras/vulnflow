@@ -11,14 +11,14 @@
 x-restart: &restart
   restart: unless-stopped
 services:
-  # Upstream 3.6.200 still pins postgres 18.6; pinned here ahead of it at 18.7 (2026-11-12),
+  # Upstream 3.6.201 still pins postgres 18.6; pinned here ahead of it at 18.7 (2026-11-12),
   # which fixes 53 CVEs and index-corruption bugs (release notes: REINDEX the indexes its
   # changelog names). A minor update: same data directory, no dump. Bumped by hand like
   # valkey; when bumping DD_REF, drop this if upstream's pin is as new.
   postgres:
     <<: *restart
     image: postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
-  # Upstream pins valkey with DD_REF (3.6.200: 9.1.2); pinned here ahead of it (9.2.2,
+  # Upstream pins valkey with DD_REF (3.6.201: 9.1.2); pinned here ahead of it (9.2.2,
   # released 2026-12-09, taken inside the cooldown at the owner's request; 9.1.4 fixed
   # CVE-2026-130822).
   # Bumped by hand: Dependabot does not watch this file (the name is not a compose file
