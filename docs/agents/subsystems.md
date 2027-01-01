@@ -207,7 +207,9 @@ listed there apply; this file explains them.
   component, so the round marks `fixed` rows NOT_AFFECTED and carries a person's accepted
   `no-fix` risk (an EXPLOITABLE "Debian tracker:" ledger entry) to the new version only
   while package, release, urgency (not higher) and review date still hold. It never
-  accepts a risk nobody accepted. The tracker is parsed only when a Debian component has a
+  accepts a risk nobody accepted, with one exception (owner's decision 2027-01-01), only with
+  `VULNFLOW_DEBIAN_ACCEPT=1`: P3/P4, not KEV, no fix, and Debian calls it minor (`is_minor`),
+  without any analysis state and never reverted (`reverted`). The tracker is parsed only when a Debian component has a
   CVE finding (~2 s, a few hundred MB per round).
 - Triage rules (`[triage.<name>]` in `machines.toml`, `config.TriageRule`, `vulnflow/rules.py`,
   every `dt2dojo` round between `prune` and duplicates): reviewed decisions applied

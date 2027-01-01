@@ -320,6 +320,13 @@ accepted `no-fix` risk to the new version of the package while Debian still has 
 source package and release are the same, the urgency hasn't gone up and the review date
 hasn't passed (it keeps that date). A `no-fix` row nobody accepted stays open for you.
 
+With `VULNFLOW_DEBIAN_ACCEPT=1` in `.env` the round also accepts, for 90 days, the `no-fix` rows
+Debian itself calls minor: urgency `unimportant`, or "no DSA" (minor, postponed or ignored).
+It leaves out P1/P2 and KEV findings, what Debian hasn't assessed, anything with a decision
+(also one shown again after its review date) and anything you took back with `unignore`. The
+daily report says how many were accepted. `python3 -m vulnflow debian-auto --accept-minor` shows
+what it would do.
+
 ### A host stopped uploading
 
 The report or `python3 -m vulnflow machines` says `STALE` or `never pushed`. On the host:

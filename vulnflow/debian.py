@@ -51,7 +51,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote
 
 from . import debver
-from .clients import DependencyTrack
+from .clients import DependencyTrack, DTProject
 from .config import Inventory
 from .net import Http, Transport
 from .patches import cve_id, open_findings
@@ -250,9 +250,11 @@ def debian_findings(
     team: str | None = None,
     release: str | None = None,
     ignorable_only: bool = False,
+    raw: dict[tuple[str, str, str], tuple[DTProject, dict[str, Any]]] | None = None,
 ) -> tuple[list[DebianFinding], int, list[str]]:
     """(findings the tracker has an entry for, CVE findings on Debian components it has none
-    for, errors). CVE findings on non-Debian components are not counted."""
+    for, errors). CVE findings on non-Debian components are not counted. `raw` is filled with
+    each row's project and DT finding, by (project, component, vulnerability) uuid."""
     rows: list[DebianFinding] = []
     errors: list[str] = []
     unmatched = 0
@@ -279,6 +281,8 @@ def debian_findings(
         if ignorable_only and info.urgency not in IGNORABLE:
             continue
         installed = installed_version(str(c.get("purl") or ""), str(c.get("version") or ""))
+        if raw is not None:
+            raw[(proj.uuid, str(c.get("uuid") or ""), str(v.get("uuid") or ""))] = (proj, f)
         rows.append(
             DebianFinding(
                 team=key,

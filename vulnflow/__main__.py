@@ -1625,7 +1625,7 @@ def _report(a: argparse.Namespace, inv: Inventory) -> int:
             if weekly:
                 sections += _context_sections(inv, a, dt, current)
 
-    if machines.triage_rules:
+    if machines.triage_rules or env_flag("VULNFLOW_DEBIAN_ACCEPT", False):
         expired = sorted(n for n, r in machines.triage_rules.items() if r.review_by < date.today())
         try:
             text = (Path(a.data_dir) / "ignored.jsonl").read_text(encoding="utf-8")
@@ -2037,6 +2037,12 @@ def build_parser() -> argparse.ArgumentParser:
         "unless --apply",
     )
     da.add_argument("--apply", action="store_true", help="write (DT_MAINTENANCE_API_KEY)")
+    da.add_argument(
+        "--accept-minor",
+        action="store_true",
+        help="also accept, for 90 days, P3/P4 findings without a fix that Debian calls minor "
+        "(what the rounds do with VULNFLOW_DEBIAN_ACCEPT=1)",
+    )
 
     bb = sub.add_parser(
         "brew-backports",
@@ -2470,6 +2476,7 @@ def main(argv: list[str] | None = None) -> int:
                 ranker=ranker,
                 data_dir=data_dir,
                 go_reach=env_flag("VULNFLOW_GO_REACH"),
+                debian_accept=env_flag("VULNFLOW_DEBIAN_ACCEPT", False),
                 tracker=tracker,
             )
             if not a.dry_run and not a.no_fixes_file:
@@ -2850,7 +2857,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if errors else 0
 
     if a.cmd == "debian-auto":
-        from .debauto import auto_triage
+        from .debauto import auto_triage, minor_policy
         from .debian import DebianTracker
 
         maint = _maintenance_dt()
@@ -2861,8 +2868,19 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 2
+        policy = None
+        if a.accept_minor or env_flag("VULNFLOW_DEBIAN_ACCEPT", False):
+            rk = _ranker(inv, maint, data_dir, load_machines(a.machines, inv.teams))
+            policy = minor_policy(inv, rk.kev, rk.vectors, rk.machines)
+            if policy is None:
+                print("  error no KEV catalog: nothing accepted as minor", file=sys.stderr)
         dr = auto_triage(
-            inv, maint, DebianTracker(data_dir), apply=a.apply, ledger=data_dir / "ignored.jsonl"
+            inv,
+            maint,
+            DebianTracker(data_dir),
+            apply=a.apply,
+            ledger=data_dir / "ignored.jsonl",
+            policy=policy,
         )
         for line in dr.written:
             print(f"  {'write' if a.apply else 'would'}  {line}")

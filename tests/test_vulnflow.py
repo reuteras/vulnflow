@@ -4321,6 +4321,96 @@ def test_debian_auto_marks_fixed_and_carries_acceptances(inv, tmp_path):
     assert again.written == [] and again.errors == []  # suppressed now: not listed as open
 
 
+def test_debian_auto_accepts_what_debian_calls_minor(tmp_path, inv):
+    """Only with a policy (VULNFLOW_DEBIAN_ACCEPT=1), and never P1/P2, KEV, unassessed,
+    triaged or reverted findings."""
+    from datetime import date
+
+    from vulnflow.debauto import auto_triage, minor_policy
+    from vulnflow.debian import DebianTracker
+    from vulnflow.report import rule_closures_section
+
+    version = "5.40.1-6+deb13u2"
+
+    def finding(cve, state="", **vuln):
+        purl = f"pkg:deb/debian/perl@{version}?distro=debian-13"
+        return {
+            "component": {"name": "perl", "version": version, "purl": purl, "uuid": "c-new"},
+            "vulnerability": {
+                "source": "NVD", "vulnId": cve, "severity": "LOW", "uuid": f"v-{cve}", **vuln,
+            },
+            "analysis": {"state": state} if state else {},
+        }  # fmt: skip
+
+    def rel(urgency="not yet assigned", nodsa="", status="open", fixed=""):
+        r = {"status": status, "urgency": urgency, "fixed_version": fixed}
+        if nodsa:
+            r |= {"nodsa": nodsa, "nodsa_reason": "postponed"}
+        return {"releases": {"trixie": r}}
+
+    doc = {
+        "perl": {
+            "CVE-2026-1": rel(nodsa="Minor issue"),  # accepted
+            "CVE-2026-2": rel("unimportant"),  # accepted
+            "CVE-2026-3": rel(),  # Debian hasn't assessed it
+            "CVE-2026-4": rel("medium", nodsa="Minor issue"),  # not minor to Debian's raters
+            "CVE-2026-5": rel(nodsa="Minor issue"),  # P2
+            "CVE-2026-6": rel(nodsa="Minor issue"),  # KEV in vulnflow's catalog
+            "CVE-2026-7": rel(nodsa="Minor issue"),  # KEV says DT
+            "CVE-2026-8": rel(nodsa="Minor issue"),  # shown again after its review date
+            "CVE-2026-9": rel(nodsa="Minor issue"),  # taken back with unignore
+            "CVE-2026-10": rel(nodsa="Minor", status="resolved", fixed="5.40.1-6+deb13u3"),  # update
+        }
+    }
+    findings = [finding(f"CVE-2026-{i}") for i in (1, 2, 3, 4, 6, 9, 10)] + [
+        finding("CVE-2026-5", severity="CRITICAL", cvssV3BaseScore=9.8, epssScore=0.5),
+        finding("CVE-2026-7", isKev=True),
+        finding("CVE-2026-8", state="EXPLOITABLE"),
+    ]
+    projects = [
+        {"uuid": "p1", "name": "host:a", "version": "debian-13", "active": True,
+         "tags": [{"name": "team-dev"}]},
+    ]  # fmt: skip
+    fake = FakePortfolio(projects, {"p1": findings})
+    dt = DependencyTrack("http://dt", "k", transport=fake)
+    tracker = DebianTracker(
+        tmp_path, transport=FakeTransport({"GET /tracker/data/json": doc}), min_packages=0
+    )
+    ledger = tmp_path / "ignored.jsonl"
+    # the decision taken back was on an older package version
+    key = {"project_uuid": "p1", "component_uuid": "c-old", "vuln_uuid": "v-CVE-2026-9"}
+    entries = [
+        {"op": "ignore", **key, "project": "host:a", "component": "perl", "vuln_id": "CVE-2026-9"},
+        {"op": "revert", **key},
+    ]
+    ledger.write_text("".join(json.dumps(e) + "\n" for e in entries), encoding="utf-8")
+    today = date(2027, 1, 1)
+
+    assert minor_policy(inv, {}) is None  # no KEV catalog: nothing can be ruled out
+    assert auto_triage(inv, dt, tracker, ledger=ledger, today=today).written == []  # off
+    policy = minor_policy(inv, {"CVE-2026-6": {}})
+    want = [
+        "dev/host:a@debian-13: perl CVE-2026-1 <- EXPLOITABLE (Debian calls it minor)",
+        "dev/host:a@debian-13: perl CVE-2026-2 <- EXPLOITABLE (Debian calls it minor)",
+    ]
+    dry = auto_triage(inv, dt, tracker, ledger=ledger, today=today, policy=policy)
+    assert dry.written == want and [c for c in fake.calls if c[0] == "PUT"] == []
+    rep = auto_triage(inv, dt, tracker, apply=True, ledger=ledger, today=today, policy=policy)
+    assert rep.errors == [] and rep.written == want
+    a = fake.analyses[("p1", "c-new", "v-CVE-2026-1")]
+    assert (a["analysisState"], a["analysisResponse"], a["isSuppressed"]) == (
+        "EXPLOITABLE",
+        "CAN_NOT_FIX",
+        True,
+    )
+    assert a["analysisComments"][0]["comment"] == (
+        "Debian tracker: not yet assigned (open) in trixie, source package perl; accepted "
+        "automatically, Debian calls it minor; review by 2027-04-01; reviewed 2027-01-01 via vulnflow"
+    )
+    sec, newest = rule_closures_section(ledger.read_text().splitlines(), "")
+    assert "**2** P3/P4 finding(s) accepted" in sec.text() and newest and not sec.notable
+
+
 def test_recommend_picks_the_fix_for_the_installed_branch():
     from vulnflow.versions import recommend
 

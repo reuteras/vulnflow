@@ -184,6 +184,7 @@ def dt_to_dojo(
     ranker: Ranker | None = None,
     data_dir: Path | None = None,
     go_reach: bool = False,
+    debian_accept: bool = False,
     tracker: Any = None,
 ) -> Report:
     """Copy findings per DT project into DefectDojo, routed to the owning team's product type.
@@ -193,7 +194,8 @@ def dt_to_dojo(
     With a `maintenance` client (DT_MAINTENANCE_API_KEY) each round starts with `prune`:
     decisions carried to new versions, stale versions deactivated and closed in DefectDojo,
     then the Debian tracker's verdicts on new package versions (`debauto.auto_triage`, with
-    `data_dir`) and the fixes Homebrew backported (`brewfix.backports`), with `go_reach`
+    `data_dir`; with `debian_accept` also what Debian calls minor) and the fixes Homebrew
+    backported (`brewfix.backports`), with `go_reach`
     the Go findings govulncheck says aren't reachable (`goreach.reach`), then machines.toml's
     [triage.*] rules (`apply_rules`, ledger in `data_dir`), then the decisions queued on
     the start page (`triagequeue.apply_requests`, `data_dir`/triage-requests.jsonl), then
@@ -220,9 +222,14 @@ def dt_to_dojo(
         ]
         rep.errors += [f"prune: {e}" for e in pr.errors]
         # Debian tracker verdicts on new package versions (#182), before the rules
-        from .debauto import auto_triage
+        from .debauto import ACCEPT_ENV, auto_triage, minor_policy
         from .debian import DebianTracker
 
+        policy = None
+        if debian_accept and ranker is not None:
+            policy = minor_policy(inv, ranker.kev, ranker.vectors, ranker.machines)
+            if policy is None:
+                rep.errors.append(f"debian: no KEV catalog, nothing accepted for {ACCEPT_ENV}")
         deb_writes: list[str] = []
         if data_dir is not None:
             da = auto_triage(
@@ -231,6 +238,7 @@ def dt_to_dojo(
                 tracker if tracker is not None else DebianTracker(data_dir),
                 apply=not dry_run,
                 ledger=data_dir / "ignored.jsonl",
+                policy=policy,
             )
             deb_writes = da.written
             rep.done += [f"{tag}debian: {line}" for line in da.written]

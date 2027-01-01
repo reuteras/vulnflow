@@ -66,6 +66,7 @@ from urllib.parse import quote
 from .clients import DependencyTrack, DTProject, project_label
 from .compliance import AppleReleases, ClientStatus
 from .config import AssetContext, Inventory, Machines
+from .debauto import MINOR
 from .fixes import NO_FIX, UPSTREAM, Fix, Fixes
 from .holdback import summary
 from .intel import kev_id
@@ -275,11 +276,13 @@ def rule_closures_section(
     lines: Iterable[str], since: str, expired: list[str] | None = None
 ) -> tuple[Section, str]:
     """Findings the [triage.*] rules closed after `since`, from the ignore ledger
-    (data/ignored.jsonl, entries whose comment names `rule triage.<name>`), and rules past
+    (data/ignored.jsonl, entries whose comment names `rule triage.<name>`), how many findings
+    the round accepted because Debian calls them minor (debauto.MINOR), and rules past
     their review date (notable: they no longer apply and their findings come back)."""
     s = Section("Closed by triage rules")
     newest = since
     count: Counter[tuple[str, str]] = Counter()
+    minor = 0
     for raw in lines:
         try:
             e = json.loads(raw)
@@ -287,10 +290,14 @@ def rule_closures_section(
             continue
         at = str(e.get("at", ""))
         m = RULE_RE.search(str(e.get("comment") or ""))
-        if e.get("op") != "ignore" or m is None:
+        is_minor = MINOR in str(e.get("comment") or "")
+        if e.get("op") != "ignore" or (m is None and not is_minor):
             continue
         newest = max(newest, at)
         if since and at <= since:
+            continue
+        if m is None:
+            minor += 1
             continue
         count[(m.group(1), f"{e.get('component', '')} {e.get('vuln_id', '')}")] += 1
     if expired:
@@ -304,7 +311,9 @@ def rule_closures_section(
     if count:
         rows = [[code(rule), what, str(n)] for (rule, what), n in sorted(count.items())]
         _table(s, ["Rule", "Finding", "Projects"], rows)
-    elif not expired:
+    if minor:
+        s.blocks.append(Para(f"**{minor}** P3/P4 finding(s) accepted because Debian calls them minor."))
+    if not (count or minor or expired):
         s.blocks.append(Para("None."))
     return s, newest
 
