@@ -89,7 +89,9 @@ Guidance for AI coding agents working in this repository. Human-facing docs are 
     call `triage.refresh_touched_metrics`.
   - Package CPEs: `drop_pkg_cpe` (agent) and `clients.drop_pkg_cpes` (`NO_CPE_PURLS`) stay in step.
   - Homebrew backports (`vulnflow/brewfix.py`): never fetch formulae per package.
-  - Debian tracker (`vulnflow/debauto.py`): never accepts a risk nobody accepted.
+  - Debian tracker (`vulnflow/debauto.py`): never accepts a risk nobody accepted, except
+    with `VULNFLOW_DEBIAN_ACCEPT=1` what Debian itself calls minor (owner's decision
+    2027-01-01): never P1/P2, KEV, unassessed, already triaged or reverted findings.
   - Post-quantum readiness (`vulnflow/pqc.py`): versions from the SBOMs only, no lookup per
     product or host; a new rule in `LIBRARIES` names the release notes it was checked against.
     Host crypto facts (agent `add_crypto`, `crypto = true`): read as the agent's user, nothing
