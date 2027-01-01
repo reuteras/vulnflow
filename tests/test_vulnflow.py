@@ -3109,6 +3109,86 @@ def test_stats_counts_findings_and_merges_aliases(tmp_path, monkeypatch, capsys)
     assert main([*args, "stats", "--team", "nope"]) == 2
 
 
+def test_stats_starts_with_what_to_do_and_counts_repeated_containers_once(tmp_path):
+    from vulnflow.stats import Stats, collect, headline, render
+
+    def finding(vuln_id):
+        return {
+            "component": {"name": "openssl", "version": "3.0", "purl": "pkg:deb/debian/openssl@3.0"},
+            "vulnerability": {"vulnId": vuln_id, "source": "NVD", "severity": "HIGH"},
+        }
+
+    names = {
+        "p1": ("container:airflow-scheduler", "latest+web1"),
+        "p2": ("container:airflow-worker", "latest+web1"),  # the same findings: a repeat
+        "p3": ("container:airflow-worker", "latest+web2"),  # another host: not one
+        "p4": ("container:other", "latest+web1"),  # other findings: not one
+        "p5": ("host:web1", "debian-13"),
+    }
+    both = [finding("CVE-2026-1"), finding("CVE-2026-2")]
+    findings = {"p1": both, "p2": both[::-1], "p3": both, "p4": both[:1], "p5": both}
+
+    def route(m, url, h, b):
+        path = url.split("http://dt.test/")[1].split("?")[0]
+        if path == "api/v1/project/tag/team-dev":
+            rows = [{"uuid": u, "name": n, "version": v, "active": True} for u, (n, v) in names.items()]
+            return Response(200, json.dumps(rows).encode(), {})
+        if path.startswith("api/v1/project/tag/"):
+            return Response(200, b"[]", {})
+        return Response(200, json.dumps(findings[path.rsplit("/", 1)[1]]).encode(), {})
+
+    dt = DependencyTrack("http://dt.test", "k", transport=FakeTransport({"GET ": route}))
+    stats = collect(load_inventory(INV), dt)
+    assert (stats.issues, stats.repeats) == (9, 2)
+    assert "7 issues without repeats" in render(stats)
+    assert "without repeats" not in render(Stats())
+
+    path = tmp_path / "fixes.json"
+    assert headline(path) == []  # no round yet
+    places = {"findings": 3, "projects": ["host:web1"], "components": {}}
+    path.write_text(
+        json.dumps(
+            {
+                "format": 1,
+                "at": "2027-01-01T12:13:35+00:00",
+                "fixes": [
+                    {"needs_action": True, "teams": {"dev": places, "sysadm": places}},
+                    {"needs_action": False, "teams": {"sysadm": places}},
+                ],
+                "without_fix": [{"teams": {"dev": ["host:web1"]}}],
+            }
+        )
+    )
+    head = headline(path)
+    assert head[0].startswith("Needs action: 1 fix(es)") and "; 1 P1/P2 or KEV" in head[0]
+    assert "2 fix(es) close 9 finding(s)" in head[1] and "2027-01-01 12:13 UTC" in head[1]
+    assert "1 fix(es) close 3 finding(s)" in headline(path, "dev")[1]
+    assert render(stats, 5, head).splitlines()[0] == head[0]
+
+
+def test_looped_round_waits_for_dependency_track(monkeypatch):
+    """After a reboot DT resets connections until its API server listens (2027-01-01)."""
+    from vulnflow.__main__ import _wait_for_dt
+
+    clock = [0.0]
+    monkeypatch.setattr("time.monotonic", lambda: clock[0])
+    monkeypatch.setattr("time.sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    up_at = 40.0
+
+    def transport(method, url, headers, body, timeout):
+        assert (method, url) == ("GET", "http://dt.test/api/version")
+        if clock[0] < up_at:
+            raise ConnectionResetError(104, "Connection reset by peer")
+        return Response(200, b"{}", {})
+
+    dt = DependencyTrack("http://dt.test", "k", transport=transport)
+    assert _wait_for_dt(dt) is True
+    assert up_at <= clock[0] < up_at + 15
+    clock[0], up_at = 0.0, 10_000.0
+    assert _wait_for_dt(dt, limit=60) is False  # gives up: the round runs and reports it
+    assert 60 <= clock[0] < 80
+
+
 class FakePortfolio:
     """Stateful fake of the DT endpoints `prune` uses: projects by tag, findings (with and
     without suppressed), analysis GET/PUT, project PATCH, the FPF export and the metrics

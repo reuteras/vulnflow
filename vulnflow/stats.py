@@ -7,6 +7,11 @@ their aliases (the finding's `vulnerability.aliases`, filled by alias sync), tho
 are counted once, as one *issue*; without aliases every finding is its own issue. The
 `findings` totals are always the raw number Dependency-Track shows.
 
+The text report starts with what there is to do (`headline`: P1/P2 and KEV, then what a fix
+closes now), read from the last round's `fixes.json`; the totals follow. Containers of one
+host and tag with exactly the same findings (OpenCVE's three Airflow services) are counted
+once in the "without repeats" number; the tables still list each of them.
+
 Reads only the teams' active projects (`team-<team>` tags), like `where`, with the read-only
 vulnflow key. DT endpoints: GET /api/v1/project/tag/{tag}, GET /api/v1/finding/project/{uuid}.
 """
@@ -15,6 +20,8 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from .clients import DependencyTrack, project_label
@@ -56,6 +63,7 @@ class Issue:
 class Stats:
     projects: int = 0
     findings: int = 0
+    repeats: int = 0  # issues of containers that repeat another one's findings exactly
     by_kind: dict[str, Tally] = field(default_factory=dict)
     by_project: dict[str, Tally] = field(default_factory=dict)
     by_component: dict[str, Tally] = field(default_factory=dict)
@@ -123,6 +131,7 @@ def collect(inv: Inventory, dt: DependencyTrack, team: str | None = None) -> Sta
     """Count the open (unsuppressed) findings of the teams' active projects."""
     stats = Stats()
     seen: set[str] = set()
+    sets: set[tuple[str, frozenset[tuple[str, str, str]]]] = set()
     for key, t in sorted(inv.teams.items()):
         if team and key != team:
             continue
@@ -149,7 +158,13 @@ def collect(inv: Inventory, dt: DependencyTrack, team: str | None = None) -> Sta
                 _tally(stats.by_source, source).add(
                     str((f.get("vulnerability") or {}).get("severity") or "UNASSIGNED"), label
                 )
-            for issue in merge_aliases(findings):
+            issues = merge_aliases(findings)
+            if issues and project_kind(p.name) == "container":
+                same = (p.version, _finding_set(findings))  # an agent's version is <tag>+<host>
+                if same in sets:
+                    stats.repeats += len(issues)
+                sets.add(same)
+            for issue in issues:
                 for table, k in (
                     (stats.by_kind, project_kind(p.name)),
                     (stats.by_project, label),
@@ -159,6 +174,39 @@ def collect(inv: Inventory, dt: DependencyTrack, team: str | None = None) -> Sta
                 ):
                     _tally(table, k).add(issue.severity, label)
     return stats
+
+
+def _finding_set(findings: list[dict[str, Any]]) -> frozenset[tuple[str, str, str]]:
+    out = set()
+    for f in findings:
+        comp, vuln = f.get("component") or {}, f.get("vulnerability") or {}
+        out.add((component_name(comp), str(comp.get("version") or ""), str(vuln.get("vulnId") or "")))
+    return frozenset(out)
+
+
+def headline(path: Path, team: str | None = None) -> list[str]:
+    """What there is to do, from the last round's fixes.json (fixfile.py); nothing when the
+    file is missing or unreadable, so `stats` works without a dt2dojo round."""
+    from .fixfile import read
+
+    data, _ = read(path)
+    if not data:
+        return []
+
+    def teams(entry: dict[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in (entry.get("teams") or {}).items() if not team or k == team}
+
+    fixes = [f for f in data.get("fixes") or [] if teams(f)]
+    closes = sum(t["findings"] for f in fixes for t in teams(f).values())
+    urgent = sum(1 for f in fixes if f.get("needs_action"))
+    unfixed = sum(1 for w in data.get("without_fix") or [] if teams(w))
+    at = datetime.fromisoformat(str(data["at"])).strftime("%Y-%m-%d %H:%M UTC")
+    return [
+        f"Needs action: {urgent} fix(es) close a P1/P2 or KEV finding; {unfixed} P1/P2 or KEV "
+        "vulnerabilities have no fix to apply",
+        f"Fixable now: {len(fixes)} fix(es) close {closes} finding(s) (`vulnflow fixes`; round of {at})",
+        "",
+    ]
 
 
 def _ranked(table: dict[str, Tally], top: int, by_spread: bool = False) -> list[tuple[str, Tally]]:
@@ -171,13 +219,19 @@ def _ranked(table: dict[str, Tally], top: int, by_spread: bool = False) -> list[
     return rows[:top] if top > 0 else rows
 
 
-def render(stats: Stats, top: int = 20) -> str:
-    """The report as plain text, one section per table."""
+def render(stats: Stats, top: int = 20, head: list[str] | None = None) -> str:
+    """The report as plain text: `head` (see `headline`), the totals, one section per table."""
     lines = [
+        *(head or []),
         f"{stats.projects} active projects, {stats.findings} open findings, "
         f"{stats.issues} issues after merging aliases, "
-        f"{len(stats.by_vulnerability)} distinct vulnerabilities"
+        f"{len(stats.by_vulnerability)} distinct vulnerabilities",
     ]
+    if stats.repeats:
+        lines.append(
+            f"{stats.issues - stats.repeats} issues without repeats "
+            "(containers on one host with the same tag and findings count once)"
+        )
 
     def section(title: str, rows: list[tuple[str, Tally]], show_projects: bool) -> None:
         lines.extend(["", f"== {title}"])
@@ -218,6 +272,7 @@ def to_json(stats: Stats, top: int = 0) -> dict[str, Any]:
         "projects": stats.projects,
         "findings": stats.findings,
         "issues": stats.issues,
+        "repeats": stats.repeats,
         "vulnerabilities": len(stats.by_vulnerability),
         "by_kind": table(stats.by_kind, 0),
         "by_project": table(stats.by_project, top),

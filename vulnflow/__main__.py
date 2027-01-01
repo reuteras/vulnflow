@@ -1362,6 +1362,25 @@ def _fix_paths(dt: DependencyTrack) -> Callable[[Any], list[str]]:
     return paths
 
 
+DT_WAIT = 300  # seconds a looped round waits for Dependency-Track
+
+
+def _wait_for_dt(dt: DependencyTrack, limit: float = DT_WAIT) -> bool:
+    """After a reboot every container starts at once and the API server needs a while before
+    it answers; a round that starts then loses its first steps (prune, 2027-01-01). Wait
+    until GET /api/version answers; after `limit` the round runs anyway and reports it."""
+    end = time.monotonic() + limit
+    while True:
+        try:
+            if dt.http.get("api/version", expect_ok=False).status < 500:
+                return True
+        except OSError:  # refused or reset: not listening yet
+            pass
+        if time.monotonic() >= end:
+            return False
+        time.sleep(5)
+
+
 def _fixes(a: argparse.Namespace, inv: Inventory) -> int:
     """`fixes`: open findings grouped by what to change (vulnflow/fixes.py), then the
     images to slim: packages their containers never loaded (#225, the last dt2dojo round's
@@ -2432,6 +2451,8 @@ def main(argv: list[str] | None = None) -> int:
                 "  skip  prune (DT_MAINTENANCE_API_KEY not set; ./vulnflow.sh dt-bootstrap creates it)"
             )
         while True:
+            if a.loop:
+                _wait_for_dt(dt)
             machines = load_machines(a.machines, inv.teams)  # reread: edits apply next round
             ranker = _ranker(inv, dt, data_dir, machines)
             if not a.no_finding_watch:
@@ -3020,7 +3041,10 @@ def main(argv: list[str] | None = None) -> int:
         if a.json:
             print(json.dumps(findings_stats.to_json(stats, a.top), indent=2))
         else:
-            print(findings_stats.render(stats, a.top))
+            from .fixfile import FILE
+
+            head = findings_stats.headline(Path(a.data_dir) / FILE, a.team)
+            print(findings_stats.render(stats, a.top, head))
         for msg in stats.errors:
             print(f"  error {msg}", file=sys.stderr)
         return 1 if stats.errors else 0
